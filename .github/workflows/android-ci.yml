@@ -19,13 +19,11 @@ jobs:
           java-version: "17"
           cache: gradle
 
-      - name: Set up Android SDK & NDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install CMake 3.22.1 & NDK
+      - name: Install Android SDK 35, CMake 3.22.1 & NDK 27
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "ndk;27.0.12077973"
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "ndk;27.0.12077973"
 
       - name: Run Automated Unit & Safety Tests
         run: ./gradlew testDebugUnitTest --stacktrace
@@ -33,11 +31,12 @@ jobs:
       - name: Build Debug APK
         run: ./gradlew assembleDebug --stacktrace
 
-      - name: Verify Zero Network Permissions in Merged APK Manifest
+      - name: Verify Zero Network Permissions & Summarize APK
         run: |
-          AAPT2="$ANDROID_HOME/build-tools/35.0.0/aapt2"
+          AAPT2="${ANDROID_HOME}/build-tools/35.0.0/aapt2"
           APK="app/build/outputs/apk/debug/app-debug.apk"
           ls -lh "$APK"
+          sha256sum "$APK"
           PERMS=$("$AAPT2" dump permissions "$APK")
           echo "$PERMS"
           if echo "$PERMS" | grep -qiE "android.permission.(INTERNET|ACCESS_NETWORK_STATE|ACCESS_WIFI_STATE)"; then

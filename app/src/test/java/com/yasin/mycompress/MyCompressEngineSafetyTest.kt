@@ -230,6 +230,10 @@ class MyCompressEngineSafetyTest {
     fun benchmarkMode_reportsPositiveMbPerSec() = runTest {
         val benchmarkGateway = DeviceBenchmarkGateway(context, imageEngine)
         val result = benchmarkGateway.runTenImageBenchmark(turboMode = true, quality = 85)
+        println(
+            "BENCHMARK_RESULT: engine=${result.engineLabel}, speed=${result.throughputMbPerSec} MB/s, " +
+                "input=${result.totalInputBytes} B, output=${result.totalOutputBytes} B, elapsed=${result.elapsedMillis} ms"
+        )
         assertTrue("Expected positive MB/s throughput, got ${result.throughputMbPerSec}", result.throughputMbPerSec > 0f)
         assertTrue(result.totalInputBytes > 0L)
         assertTrue(result.totalOutputBytes > 0L)

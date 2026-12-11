@@ -1,0 +1,402 @@
+package com.yasin.mycompress.engine.image
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.net.Uri
+import android.os.Build
+import androidx.exifinterface.media.ExifInterface
+import com.yasin.mycompress.ui.contract.CompressJobOptions
+import com.yasin.mycompress.ui.contract.MaxResolution
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+data class ImageEncodePlan(
+    val targetDisplayName: String,
+    val targetMimeType: String,
+    val tempSuffix: String,
+    val format: TargetImageFormat
+)
+
+enum class TargetImageFormat {
+    JPEG,
+    PNG,
+    WEBP_LOSSLESS,
+    WEBP_LOSSY
+}
+
+data class ImageEncodeResult(
+    val engineLabel: String,
+    val width: Int,
+    val height: Int,
+    val bytesWritten: Long
+)
+
+class ImageCompressionEngine(
+    private val context: Context
+) {
+
+    fun buildEncodePlan(
+        originalName: String,
+        sourceMimeType: String,
+        options: CompressJobOptions
+    ): ImageEncodePlan {
+        val lowerName = originalName.lowercase()
+        val lowerMime = sourceMimeType.lowercase()
+        val isPng = lowerMime == "image/png" || lowerName.endsWith(".png")
+        val isWebp = lowerMime == "image/webp" || lowerName.endsWith(".webp")
+
+        return when {
+            isPng && options.convertPngToWebp -> ImageEncodePlan(
+                targetDisplayName = replaceExtension(originalName, ".webp"),
+                targetMimeType = "image/webp",
+                tempSuffix = ".webp",
+                format = TargetImageFormat.WEBP_LOSSLESS
+            )
+            isPng -> ImageEncodePlan(
+                targetDisplayName = originalName,
+                targetMimeType = "image/png",
+                tempSuffix = ".png",
+                format = TargetImageFormat.PNG
+            )
+            isWebp -> ImageEncodePlan(
+                targetDisplayName = originalName,
+                targetMimeType = "image/webp",
+                tempSuffix = ".webp",
+                format = if (options.quality >= 98) {
+                    TargetImageFormat.WEBP_LOSSLESS
+                } else {
+                    TargetImageFormat.WEBP_LOSSY
+                }
+            )
+            else -> {
+                val normalizedName = if (lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg")) {
+                    originalName
+                } else {
+                    replaceExtension(originalName, ".jpg")
+                }
+                ImageEncodePlan(
+                    targetDisplayName = normalizedName,
+                    targetMimeType = "image/jpeg",
+                    tempSuffix = ".jpg",
+                    format = TargetImageFormat.JPEG
+                )
+            }
+        }
+    }
+
+    /**
+     * Compresses [sourceUri] into [tempOutputFile] according to [options] (any quality → any quality).
+     * Never modifies [sourceUri]. Recycles all intermediate Bitmaps deterministically to keep RAM low.
+     */
+    fun compressToTempFile(
+        sourceUri: Uri,
+        plan: ImageEncodePlan,
+        options: CompressJobOptions,
+        tempOutputFile: File
+    ): ImageEncodeResult {
+        // Pass 1: Read image bounds without allocating pixel memory
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        openUriStream(sourceUri).use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+        }
+        require(bounds.outWidth > 0 && bounds.outHeight > 0) {
+            "Invalid or unreadable source image dimensions"
+        }
+
+        // Pass 2: Read EXIF orientation & metadata snapshot (if JPEG/WebP/PNG has EXIF)
+        val exifSnapshot = readExifSnapshot(sourceUri)
+
+        // Pass 3: Subsampled decode into ARGB_8888 to bound peak RAM on 50MP–108MP camera photos
+        val sampleSize = computePowerOfTwoSampleSize(
+            srcWidth = bounds.outWidth,
+            srcHeight = bounds.outHeight,
+            maxResolution = options.maxResolution
+        )
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inMutable = false
+        }
+        val decoded = openUriStream(sourceUri).use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        } ?: throw IllegalStateException("Failed to decode source bitmap")
+
+        var working: Bitmap = decoded
+        try {
+            // If user opted to STRIP EXIF, bake any EXIF rotation/flip into the pixels first
+            // so the stripped image never renders sideways.
+            if (!options.keepExif && exifSnapshot.orientation != ExifInterface.ORIENTATION_NORMAL &&
+                exifSnapshot.orientation != ExifInterface.ORIENTATION_UNDEFINED
+            ) {
+                val upright = applyExifOrientationToBitmap(working, exifSnapshot.orientation)
+                if (upright !== working) {
+                    working.recycle()
+                    working = upright
+                }
+            }
+
+            // Exact target long-edge downscale (4K / 1080p / 720p / 480p)
+            val maxEdge = options.maxResolution.maxLongEdgePx
+            if (maxEdge != null) {
+                val currentLongEdge = max(working.width, working.height)
+                if (currentLongEdge > maxEdge) {
+                    val scale = maxEdge.toFloat() / currentLongEdge.toFloat()
+                    val targetW = (working.width * scale).roundToInt().coerceAtLeast(1)
+                    val targetH = (working.height * scale).roundToInt().coerceAtLeast(1)
+                    val scaled = Bitmap.createScaledBitmap(working, targetW, targetH, true)
+                    if (scaled !== working) {
+                        working.recycle()
+                        working = scaled
+                    }
+                }
+            }
+
+            val finalWidth = working.width
+            val finalHeight = working.height
+            val engineUsed = encodeBitmapToTemp(working, plan.format, options, tempOutputFile)
+
+            // Copy EXIF metadata if requested and supported by target container (JPEG / WebP)
+            if (options.keepExif && exifSnapshot.attributes.isNotEmpty() &&
+                (plan.format == TargetImageFormat.JPEG ||
+                    plan.format == TargetImageFormat.WEBP_LOSSLESS ||
+                    plan.format == TargetImageFormat.WEBP_LOSSY)
+            ) {
+                writeExifSnapshot(tempOutputFile, exifSnapshot, finalWidth, finalHeight)
+            }
+
+            return ImageEncodeResult(
+                engineLabel = engineUsed,
+                width = finalWidth,
+                height = finalHeight,
+                bytesWritten = tempOutputFile.length()
+            )
+        } finally {
+            if (!working.isRecycled) {
+                working.recycle()
+            }
+        }
+    }
+
+    /**
+     * Mandatory verification step: confirms [encodedFile] has sane size, valid image header bounds,
+     * and decodes pixel scanlines end-to-end without returning null or throwing.
+     */
+    fun verifyEncodedImage(encodedFile: File): Boolean {
+        if (!encodedFile.exists() || encodedFile.length() < 32L) return false
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(encodedFile.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outMimeType.isNullOrBlank()) {
+            return false
+        }
+
+        val pixelCheckOpts = BitmapFactory.Options().apply {
+            // Subsample verification decode to keep verification fast and RAM-light while reading full scan stream
+            inSampleSize = computeVerificationSampleSize(bounds.outWidth, bounds.outHeight)
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        val decoded = BitmapFactory.decodeFile(encodedFile.absolutePath, pixelCheckOpts) ?: return false
+        val valid = decoded.width > 0 && decoded.height > 0
+        decoded.recycle()
+        return valid
+    }
+
+    private fun encodeBitmapToTemp(
+        bitmap: Bitmap,
+        format: TargetImageFormat,
+        options: CompressJobOptions,
+        tempOutputFile: File
+    ): String {
+        val quality = options.quality.coerceIn(1, 100)
+        return when (format) {
+            TargetImageFormat.JPEG -> {
+                if (!options.turboModeEnabled && MozJpegNative.isNativeLoaded) {
+                    val ok = MozJpegNative.encodeToFile(bitmap, quality, tempOutputFile)
+                    if (!ok) throw IllegalStateException("MozJPEG JNI encode failed")
+                    "MozJPEG JNI"
+                } else {
+                    BufferedOutputStream(FileOutputStream(tempOutputFile), 64 * 1024).use { out ->
+                        val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                        if (!ok) throw IllegalStateException("Turbo JPEG encode failed")
+                        out.flush()
+                    }
+                    "Turbo (libjpeg-turbo)"
+                }
+            }
+            TargetImageFormat.WEBP_LOSSLESS -> {
+                BufferedOutputStream(FileOutputStream(tempOutputFile), 64 * 1024).use { out ->
+                    @Suppress("DEPRECATION")
+                    val compressFormat = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        Bitmap.CompressFormat.WEBP_LOSSLESS
+                    } else {
+                        Bitmap.CompressFormat.WEBP
+                    }
+                    // For WEBP_LOSSLESS on API 30+, quality controls effort (75 = fast strong lossless)
+                    val effortOrQuality = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) 80 else 100
+                    val ok = bitmap.compress(compressFormat, effortOrQuality, out)
+                    if (!ok) throw IllegalStateException("WEBP_LOSSLESS encode failed")
+                    out.flush()
+                }
+                "WebP Lossless"
+            }
+            TargetImageFormat.WEBP_LOSSY -> {
+                BufferedOutputStream(FileOutputStream(tempOutputFile), 64 * 1024).use { out ->
+                    @Suppress("DEPRECATION")
+                    val compressFormat = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        Bitmap.CompressFormat.WEBP_LOSSY
+                    } else {
+                        Bitmap.CompressFormat.WEBP
+                    }
+                    val ok = bitmap.compress(compressFormat, quality, out)
+                    if (!ok) throw IllegalStateException("WEBP_LOSSY encode failed")
+                    out.flush()
+                }
+                "WebP Lossy"
+            }
+            TargetImageFormat.PNG -> {
+                BufferedOutputStream(FileOutputStream(tempOutputFile), 64 * 1024).use { out ->
+                    val ok = bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    if (!ok) throw IllegalStateException("PNG encode failed")
+                    out.flush()
+                }
+                "PNG Lossless"
+            }
+        }
+    }
+
+    private fun openUriStream(uri: Uri): InputStream {
+        return if (uri.scheme == "file") {
+            FileInputStream(File(requireNotNull(uri.path)))
+        } else {
+            requireNotNull(context.contentResolver.openInputStream(uri)) {
+                "Cannot open image input stream for $uri"
+            }
+        }
+    }
+
+    private fun computePowerOfTwoSampleSize(
+        srcWidth: Int,
+        srcHeight: Int,
+        maxResolution: MaxResolution
+    ): Int {
+        val targetMax = maxResolution.maxLongEdgePx ?: return 1
+        val longEdge = max(srcWidth, srcHeight)
+        var sample = 1
+        while (longEdge / (sample * 2) >= targetMax) {
+            sample *= 2
+        }
+        return sample
+    }
+
+    private fun computeVerificationSampleSize(width: Int, height: Int): Int {
+        val longEdge = max(width, height)
+        var sample = 1
+        while (longEdge / sample > 1024) {
+            sample *= 2
+        }
+        return sample
+    }
+
+    private data class ExifSnapshot(
+        val orientation: Int = ExifInterface.ORIENTATION_NORMAL,
+        val attributes: Map<String, String> = emptyMap()
+    )
+
+    private fun readExifSnapshot(uri: Uri): ExifSnapshot {
+        return runCatching {
+            openUriStream(uri).use { stream ->
+                val exif = ExifInterface(stream)
+                val orientation = exif.getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+                val copied = buildMap {
+                    for (tag in PRESERVED_EXIF_TAGS) {
+                        val value = exif.getAttribute(tag)
+                        if (!value.isNullOrEmpty()) {
+                            put(tag, value)
+                        }
+                    }
+                }
+                ExifSnapshot(orientation = orientation, attributes = copied)
+            }
+        }.getOrDefault(ExifSnapshot())
+    }
+
+    private fun writeExifSnapshot(
+        targetFile: File,
+        snapshot: ExifSnapshot,
+        width: Int,
+        height: Int
+    ) {
+        runCatching {
+            val outExif = ExifInterface(targetFile)
+            for ((tag, value) in snapshot.attributes) {
+                outExif.setAttribute(tag, value)
+            }
+            outExif.setAttribute(ExifInterface.TAG_IMAGE_WIDTH, width.toString())
+            outExif.setAttribute(ExifInterface.TAG_IMAGE_LENGTH, height.toString())
+            outExif.saveAttributes()
+        }
+    }
+
+    private fun applyExifOrientationToBitmap(source: Bitmap, orientation: Int): Bitmap {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.preScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.preScale(-1f, 1f)
+            }
+            else -> return source
+        }
+        return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+    }
+
+    private fun replaceExtension(name: String, newExt: String): String {
+        val dot = name.lastIndexOf('.')
+        return if (dot > 0) name.substring(0, dot) + newExt else name + newExt
+    }
+
+    private companion object {
+        val PRESERVED_EXIF_TAGS = listOf(
+            ExifInterface.TAG_ORIENTATION,
+            ExifInterface.TAG_DATETIME,
+            ExifInterface.TAG_DATETIME_ORIGINAL,
+            ExifInterface.TAG_DATETIME_DIGITIZED,
+            ExifInterface.TAG_OFFSET_TIME,
+            ExifInterface.TAG_OFFSET_TIME_ORIGINAL,
+            ExifInterface.TAG_MAKE,
+            ExifInterface.TAG_MODEL,
+            ExifInterface.TAG_FOCAL_LENGTH,
+            ExifInterface.TAG_F_NUMBER,
+            ExifInterface.TAG_EXPOSURE_TIME,
+            ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY,
+            ExifInterface.TAG_WHITE_BALANCE,
+            ExifInterface.TAG_FLASH,
+            ExifInterface.TAG_GPS_LATITUDE,
+            ExifInterface.TAG_GPS_LATITUDE_REF,
+            ExifInterface.TAG_GPS_LONGITUDE,
+            ExifInterface.TAG_GPS_LONGITUDE_REF,
+            ExifInterface.TAG_GPS_ALTITUDE,
+            ExifInterface.TAG_GPS_ALTITUDE_REF,
+            ExifInterface.TAG_GPS_TIMESTAMP,
+            ExifInterface.TAG_GPS_DATESTAMP,
+            ExifInterface.TAG_COLOR_SPACE
+        )
+    }
+}

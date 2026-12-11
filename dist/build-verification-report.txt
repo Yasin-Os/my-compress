@@ -1,0 +1,25 @@
+=== APK Build Summary ===
+-rw-r--r-- 1 runner runner 15M Dec 11 04:10 app/build/outputs/apk/debug/app-debug.apk
+02962fa5be40ce5ce23fcd48f37f186e18802529261a043a1ec401089604db47  app/build/outputs/apk/debug/app-debug.apk
+
+=== Merged APK Permissions (aapt2 dump permissions) ===
+package: com.yasin.mycompress
+uses-permission: name='android.permission.READ_MEDIA_IMAGES'
+uses-permission: name='android.permission.READ_MEDIA_VIDEO'
+uses-permission: name='android.permission.READ_MEDIA_VISUAL_USER_SELECTED'
+uses-permission: name='android.permission.READ_EXTERNAL_STORAGE' maxSdkVersion='32'
+uses-permission: name='android.permission.WRITE_EXTERNAL_STORAGE' maxSdkVersion='29'
+uses-permission: name='android.permission.POST_NOTIFICATIONS'
+permission: com.yasin.mycompress.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+uses-permission: name='com.yasin.mycompress.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
+VERIFIED: ZERO network permissions present in app-debug.apk.
+
+=== Unit Tests & Benchmark Throughput ===
+MyCompressEngineSafetyTest > zstdSingleAndTarZstd_compressVerifyAndTrashRestoresWithin7Days FAILED
+    java.io.IOException at MyCompressEngineSafetyTest.kt:108
+MyCompressEngineSafetyTest > trashAutoPurge_cleansItemsAfter7Days PASSED
+MyCompressEngineSafetyTest > failedVerification_keepsOriginalByteIdentical PASSED
+MyCompressEngineSafetyTest > benchmarkMode_reportsPositiveMbPerSec STANDARD_OUT
+    BENCHMARK_RESULT: engine=Turbo (libjpeg-turbo), speed=22.845182 MB/s, input=13162027 B, output=6729468 B, elapsed=549 ms
+MyCompressEngineSafetyTest > benchmarkMode_reportsPositiveMbPerSec PASSED
+MyCompressEngineSafetyTest > imageQ85Batch_reEncodesAndVerifiesWithZeroLostOriginals PASSED

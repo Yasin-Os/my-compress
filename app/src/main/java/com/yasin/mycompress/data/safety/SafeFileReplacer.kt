@@ -41,9 +41,6 @@ object UriSafetyGuard {
         "com.android.externalstorage.documents/tree/primary%3AAndroid%2Fobb"
     )
 
-    /**
-     * Ensures we never touch system folders, other apps' private folders, or own internal DB/prefs.
-     */
     fun isSafeUserSelectedUri(context: Context, uri: Uri): Boolean {
         val scheme = uri.scheme?.lowercase() ?: return false
         val uriText = uri.toString()
@@ -70,17 +67,22 @@ object UriSafetyGuard {
     }
 
     /**
-     * Detects files that already live inside a `MyCompress/Photos|Videos|Archives` output folder
-     * so target-folder auto-compress and whole-folder picks never re-compress their own outputs.
+     * Skips files that already live inside the dedicated `Compressed/Photos|Videos|Archives`
+     * output folders (or legacy v0.2 `MyCompress/Photos|Videos|Archives`) so folder picks and
+     * auto-compress never re-compress already-transferred outputs.
      */
-    fun isInsideMyCompressOutputFolder(uriOrPath: String): Boolean {
+    fun isInsideCompressedOutputFolder(uriOrPath: String): Boolean {
         val decoded = runCatching { Uri.decode(uriOrPath) }.getOrDefault(uriOrPath)
-        return decoded.contains("/MyCompress/Photos", ignoreCase = true) ||
-            decoded.contains("/MyCompress/Videos", ignoreCase = true) ||
-            decoded.contains("/MyCompress/Archives", ignoreCase = true) ||
-            decoded.contains(":MyCompress/Photos", ignoreCase = true) ||
-            decoded.contains(":MyCompress/Videos", ignoreCase = true) ||
-            decoded.contains(":MyCompress/Archives", ignoreCase = true)
+        for (root in listOf("Compressed", "MyCompress")) {
+            for (cat in OutputCategory.entries) {
+                if (decoded.contains("/$root/${cat.folderName}", ignoreCase = true) ||
+                    decoded.contains(":$root/${cat.folderName}", ignoreCase = true)
+                ) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 }
 
@@ -97,16 +99,15 @@ sealed interface CommitOutcome {
 }
 
 /**
- * Mandatory two-phase safety coordinator (v0.2):
- * 1. Allocates isolated temp files in `cacheDir/compress_staging`.
- * 2. Runs caller's post-compression verification (Bitmap decode, MediaMetadataRetriever frame decode,
- *    or Zstd XXH64 / Zip CRC32 check) + size sanity check.
- * 3. Writes verified output into visible file-manager category folders:
- *      `<base>/MyCompress/Photos/`, `<base>/MyCompress/Videos/`, or `<base>/MyCompress/Archives/`
- *    (defaulting to public `Download/MyCompress/<Category>/` or user-chosen SAF `outputBaseTreeUri`).
- * 4. Only after verified output is committed on disk, applies [OriginalsPolicy] (7-day Trash backup
- *    staged BEFORE deletion, Keep Original, or Delete After Verify).
- *    Never throws uncaught exceptions — any failure leaves the original untouched.
+ * Mandatory two-phase safety & self-creating destination transfer coordinator (v0.3):
+ * 1. Stages temporary output in `cacheDir/compress_staging`.
+ * 2. Enforces STRICT smaller-than-original guarantee across ALL media types (Photos, Videos, Archives):
+ *    if `outputBytes >= effectiveOriginalBytes`, deletes temp output immediately, does NOT touch Trash,
+ *    does NOT touch the original file, and returns [CommitOutcome.SkippedNoGain] ("Already small · Original kept").
+ * 3. Runs post-compression decode / checksum verification.
+ * 4. Automatically creates and transfers verified output into `<base>/Compressed/{Photos|Videos|Archives}/`
+ *    (defaulting to public `Download/Compressed/<Category>/`).
+ * 5. Only after verified transfer succeeds, applies [OriginalsPolicy] (7-day Trash backup staged first).
  */
 class SafeFileReplacer(
     private val context: Context,
@@ -135,7 +136,7 @@ class SafeFileReplacer(
         outputCategory: OutputCategory,
         outputBaseTreeUri: Uri? = null,
         tempFile: File,
-        requireSmallerThanOriginal: Boolean,
+        requireSmallerThanOriginal: Boolean = true,
         originalsPolicy: OriginalsPolicy,
         verifyTempOutput: suspend (File) -> Boolean
     ): CommitOutcome = withContext(Dispatchers.IO) {
@@ -149,14 +150,20 @@ class SafeFileReplacer(
             }
 
             val outputBytes = tempFile.length()
-            if (outputBytes < MIN_SANE_OUTPUT_BYTES ||
-                (originalSizeBytes > 0L && outputBytes > originalSizeBytes * 4L + 2_097_152L)
-            ) {
+            val effectiveOriginalBytes = if (originalSizeBytes > 0L) {
+                originalSizeBytes
+            } else {
+                probeSourceByteLength(sourceUri)
+            }
+
+            if (outputBytes < MIN_SANE_OUTPUT_BYTES) {
                 return@withContext CommitOutcome.FailedVerification("Output failed size sanity ($outputBytes B)")
             }
 
-            if (requireSmallerThanOriginal && originalSizeBytes > 0L && outputBytes >= originalSizeBytes) {
-                return@withContext CommitOutcome.SkippedNoGain("Already compact — original kept")
+            // HARD v0.3 RULE: Never commit an output that is equal to or larger than the original!
+            // Applies unconditionally when requireSmallerThanOriginal = true (default for all media types).
+            if (requireSmallerThanOriginal && effectiveOriginalBytes > 0L && outputBytes >= effectiveOriginalBytes) {
+                return@withContext CommitOutcome.SkippedNoGain("Already small · Original kept")
             }
 
             val verified = runCatching { verifyTempOutput(tempFile) }.getOrDefault(false)
@@ -172,7 +179,7 @@ class SafeFileReplacer(
                         parentTreeUri = parentTreeUri,
                         originalName = originalName,
                         mimeType = sourceMimeType,
-                        expectedSizeBytes = originalSizeBytes
+                        expectedSizeBytes = effectiveOriginalBytes
                     )
                 }
                 if (backupAttempt.isFailure) {
@@ -182,8 +189,8 @@ class SafeFileReplacer(
                 }
             }
 
-            // Step 2: Write verified compressed file into visible MyCompress/<Category>/ folder.
-            val committedUri = writeVerifiedToCategoryFolder(
+            // Step 2: Auto-create `Compressed/<Category>/` destination folder and transfer verified file.
+            val committedUri = writeVerifiedToCompressedFolder(
                 sourceUri = sourceUri,
                 parentTreeUri = parentTreeUri,
                 outputBaseTreeUri = outputBaseTreeUri,
@@ -192,7 +199,9 @@ class SafeFileReplacer(
                 mimeType = targetMimeType,
                 tempFile = tempFile,
                 expectedBytes = outputBytes
-            ) ?: return@withContext CommitOutcome.FailedVerification("Could not write to MyCompress/${outputCategory.folderName}")
+            ) ?: return@withContext CommitOutcome.FailedVerification(
+                "Could not transfer to $ROOT_FOLDER_NAME/${outputCategory.folderName}"
+            )
 
             // Step 3: Remove original ONLY if policy is Trash or Delete-after-verify.
             var pendingMediaDeleteUri: Uri? = null
@@ -221,10 +230,17 @@ class SafeFileReplacer(
         }
     }
 
-    /**
-     * Builds an Android 11+ (API 30+) system delete-consent IntentSender via MediaStore.createDeleteRequest.
-     * Resolves Android 13–15 PhotoPicker URIs to external MediaStore URIs first so createDeleteRequest never throws.
-     */
+    private fun probeSourceByteLength(sourceUri: Uri): Long {
+        if (sourceUri.scheme == "file") {
+            return runCatching { File(requireNotNull(sourceUri.path)).length() }.getOrDefault(0L)
+        }
+        return runCatching {
+            context.contentResolver.openAssetFileDescriptor(sourceUri, "r")?.use { afd ->
+                afd.length.coerceAtLeast(0L)
+            } ?: 0L
+        }.getOrDefault(0L)
+    }
+
     fun buildMediaStoreDeleteConsentSender(uris: Collection<Uri>): IntentSender? {
         if (uris.isEmpty() || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val resolvedMediaUris = uris.mapNotNull { rawUri ->
@@ -250,7 +266,7 @@ class SafeFileReplacer(
         return uri
     }
 
-    private fun writeVerifiedToCategoryFolder(
+    private fun writeVerifiedToCompressedFolder(
         sourceUri: Uri,
         parentTreeUri: Uri?,
         outputBaseTreeUri: Uri?,
@@ -260,7 +276,7 @@ class SafeFileReplacer(
         tempFile: File,
         expectedBytes: Long
     ): Uri? {
-        // 1. Direct file:// path (used in JVM/Robolectric unit tests) -> <parent>/MyCompress/<Category>/
+        // 1. Direct file:// path (unit tests) -> auto-creates <parent>/Compressed/<Category>/
         if (sourceUri.scheme == "file") {
             val srcFile = File(requireNotNull(sourceUri.path))
             val categoryDir = File(File(srcFile.parentFile, ROOT_FOLDER_NAME), outputCategory.folderName).apply {
@@ -281,9 +297,9 @@ class SafeFileReplacer(
             }.getOrNull()
         }
 
-        // 2. User-chosen custom SAF Base Folder -> <base>/MyCompress/<Category>/
+        // 2. User-chosen custom SAF Base Folder -> auto-creates <base>/Compressed/<Category>/
         if (outputBaseTreeUri != null) {
-            val writtenInCustomBase = writeIntoSafCategoryTree(
+            val writtenInCustomBase = writeIntoSafCompressedTree(
                 baseTreeUri = outputBaseTreeUri,
                 outputCategory = outputCategory,
                 displayName = displayName,
@@ -294,7 +310,7 @@ class SafeFileReplacer(
             if (writtenInCustomBase != null) return writtenInCustomBase
         }
 
-        // 3. Default visible file-manager location: Internal Storage > Download > MyCompress > <Category> (Android 10–15+)
+        // 3. Default self-created destination: Internal Storage > Download > Compressed > <Category> (Android 10–15+)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val mediaStoreUri = runCatching {
                 val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -320,9 +336,9 @@ class SafeFileReplacer(
             if (mediaStoreUri != null) return mediaStoreUri
         }
 
-        // 4. Fallback to SAF parent folder tree (<parent>/MyCompress/<Category>/) if available
+        // 4. Fallback to SAF parent folder tree -> auto-creates <parent>/Compressed/<Category>/
         if (parentTreeUri != null) {
-            val writtenInParent = writeIntoSafCategoryTree(
+            val writtenInParent = writeIntoSafCompressedTree(
                 baseTreeUri = parentTreeUri,
                 outputCategory = outputCategory,
                 displayName = displayName,
@@ -333,7 +349,7 @@ class SafeFileReplacer(
             if (writtenInParent != null) return writtenInParent
         }
 
-        // 5. Legacy Android 8.0–9 (API 26–28) public Download/MyCompress/<Category>/ fallback
+        // 5. Legacy Android 8.0–9 (API 26–28) public Download/Compressed/<Category>/ fallback
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             return runCatching {
                 @Suppress("DEPRECATION")
@@ -358,7 +374,7 @@ class SafeFileReplacer(
         return null
     }
 
-    private fun writeIntoSafCategoryTree(
+    private fun writeIntoSafCompressedTree(
         baseTreeUri: Uri,
         outputCategory: OutputCategory,
         displayName: String,
@@ -478,7 +494,8 @@ class SafeFileReplacer(
     }
 
     companion object {
-        const val ROOT_FOLDER_NAME = "MyCompress"
+        const val ROOT_FOLDER_NAME = "Compressed"
+        const val LEGACY_ROOT_FOLDER_NAME = "MyCompress"
         private const val MIN_SANE_OUTPUT_BYTES = 12L
         private const val STREAM_BUFFER_BYTES = 64 * 1024
     }

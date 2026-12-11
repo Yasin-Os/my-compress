@@ -7,6 +7,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.yasin.mycompress.diagnostics.CrashReporter
 import com.yasin.mycompress.engine.autocompress.DefaultAutoCompressGateway
+import com.yasin.mycompress.ui.contract.AccentPalette
+import com.yasin.mycompress.ui.contract.AppThemeMode
 import com.yasin.mycompress.ui.contract.ArchiveFormat
 import com.yasin.mycompress.ui.contract.AutoCompressGateway
 import com.yasin.mycompress.ui.contract.BatchCompressionGateway
@@ -439,13 +441,21 @@ class MyCompressViewModel(
     // Output Category Folder & Persisted Settings Actions
     // ========================================================================
 
+    fun updateThemeMode(mode: AppThemeMode) {
+        persistSettings { it.copy(themeMode = mode) }
+    }
+
+    fun updateAccentPalette(palette: AccentPalette) {
+        persistSettings { it.copy(accentPalette = palette) }
+    }
+
     fun onOutputBaseFolderPicked(treeUri: Uri?) {
         if (treeUri == null) return
         val folderName = DefaultAutoCompressGateway.resolveReadableFolderName(treeUri, null)
-        val label = if (folderName.endsWith("MyCompress", ignoreCase = true)) {
+        val label = if (folderName.endsWith("Compressed", ignoreCase = true)) {
             folderName
         } else {
-            "$folderName/MyCompress"
+            "$folderName/Compressed"
         }
         persistSettings {
             it.copy(
@@ -453,17 +463,19 @@ class MyCompressViewModel(
                 outputBaseLabel = label
             )
         }
-        _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage("Output folder set to $label"))
+        _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage("Destination set to $label"))
     }
 
     fun resetOutputBaseFolderToDefault() {
         persistSettings {
             it.copy(
                 outputBaseTreeUri = null,
-                outputBaseLabel = "Download/MyCompress"
+                outputBaseLabel = CompressSettings.DEFAULT_COMPRESSED_FOLDER_LABEL
             )
         }
-        _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage("Output reset to Download/MyCompress"))
+        _uiEvents.tryEmit(
+            MyCompressUiEvent.ShowMessage("Destination reset to ${CompressSettings.DEFAULT_COMPRESSED_FOLDER_LABEL}")
+        )
     }
 
     fun updateDefaultPreset(preset: QualityPreset) {

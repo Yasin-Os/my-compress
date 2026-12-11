@@ -10,6 +10,8 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.yasin.mycompress.ui.contract.AccentPalette
+import com.yasin.mycompress.ui.contract.AppThemeMode
 import com.yasin.mycompress.ui.contract.ArchiveFormat
 import com.yasin.mycompress.ui.contract.CompressSettings
 import com.yasin.mycompress.ui.contract.MaxResolution
@@ -37,7 +39,23 @@ class DataStoreSettingsGateway(
         }
         .map { prefs ->
             val rawVideoBitrate = prefs[KEY_CUSTOM_VIDEO_BITRATE] ?: -1
+            val customBaseUri = prefs[KEY_OUTPUT_BASE_URI]?.takeIf { it.isNotBlank() }
+            val storedLabel = prefs[KEY_OUTPUT_BASE_LABEL]?.takeIf { it.isNotBlank() }
+            val normalizedLabel = when {
+                customBaseUri == null -> CompressSettings.DEFAULT_COMPRESSED_FOLDER_LABEL
+                storedLabel == null -> CompressSettings.DEFAULT_COMPRESSED_FOLDER_LABEL
+                storedLabel.endsWith("/MyCompress", ignoreCase = true) ->
+                    storedLabel.dropLast("/MyCompress".length) + "/Compressed"
+                else -> storedLabel
+            }
+
             CompressSettings(
+                themeMode = prefs[KEY_THEME_MODE]
+                    ?.let { runCatching { AppThemeMode.valueOf(it) }.getOrNull() }
+                    ?: AppThemeMode.SYSTEM,
+                accentPalette = prefs[KEY_ACCENT_PALETTE]
+                    ?.let { runCatching { AccentPalette.valueOf(it) }.getOrNull() }
+                    ?: AccentPalette.EMERALD,
                 defaultPreset = prefs[KEY_PRESET]
                     ?.let { runCatching { QualityPreset.valueOf(it) }.getOrNull() }
                     ?: QualityPreset.BALANCED,
@@ -58,9 +76,8 @@ class DataStoreSettingsGateway(
                     ?: OriginalsPolicy.MOVE_TO_TRASH_7_DAYS,
                 notificationsEnabled = prefs[KEY_NOTIFICATIONS] ?: true,
                 skipDuplicatesByDefault = prefs[KEY_SKIP_DUPLICATES] ?: true,
-                outputBaseTreeUri = prefs[KEY_OUTPUT_BASE_URI]?.takeIf { it.isNotBlank() },
-                outputBaseLabel = prefs[KEY_OUTPUT_BASE_LABEL]?.takeIf { it.isNotBlank() }
-                    ?: "Download/MyCompress",
+                outputBaseTreeUri = customBaseUri,
+                outputBaseLabel = normalizedLabel,
                 calibratedMozJpegSavingRatioQ82 = (prefs[KEY_CAL_MOZJPEG_RATIO] ?: 0.62f)
                     .coerceIn(0.25f, 0.85f),
                 calibratedTurboSavingRatioQ82 = (prefs[KEY_CAL_TURBO_RATIO] ?: 0.50f)
@@ -72,6 +89,8 @@ class DataStoreSettingsGateway(
 
     override suspend fun updateSettings(settings: CompressSettings) {
         context.settingsDataStore.edit { prefs ->
+            prefs[KEY_THEME_MODE] = settings.themeMode.name
+            prefs[KEY_ACCENT_PALETTE] = settings.accentPalette.name
             prefs[KEY_PRESET] = settings.defaultPreset.name
             prefs[KEY_CUSTOM_QUALITY] = settings.customQuality.coerceIn(10, 100)
             prefs[KEY_MAX_RES] = settings.defaultMaxResolution.name
@@ -96,7 +115,9 @@ class DataStoreSettingsGateway(
     override suspend fun exportBackupJson(): String {
         val s = settings.first()
         return JSONObject().apply {
-            put("schemaVersion", 2)
+            put("schemaVersion", 3)
+            put("themeMode", s.themeMode.name)
+            put("accentPalette", s.accentPalette.name)
             put("defaultPreset", s.defaultPreset.name)
             put("customQuality", s.customQuality)
             put("defaultMaxResolution", s.defaultMaxResolution.name)
@@ -127,6 +148,12 @@ class DataStoreSettingsGateway(
                 obj.optInt("customVideoBitrateKbps", -1).takeIf { it > 0 }
             }
             val restored = current.copy(
+                themeMode = runCatching {
+                    AppThemeMode.valueOf(obj.optString("themeMode", current.themeMode.name))
+                }.getOrDefault(current.themeMode),
+                accentPalette = runCatching {
+                    AccentPalette.valueOf(obj.optString("accentPalette", current.accentPalette.name))
+                }.getOrDefault(current.accentPalette),
                 defaultPreset = runCatching {
                     QualityPreset.valueOf(obj.optString("defaultPreset", current.defaultPreset.name))
                 }.getOrDefault(current.defaultPreset),
@@ -156,6 +183,8 @@ class DataStoreSettingsGateway(
     }
 
     private companion object {
+        val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
+        val KEY_ACCENT_PALETTE = stringPreferencesKey("accent_palette")
         val KEY_PRESET = stringPreferencesKey("default_preset")
         val KEY_CUSTOM_QUALITY = intPreferencesKey("custom_quality")
         val KEY_MAX_RES = stringPreferencesKey("default_max_resolution")

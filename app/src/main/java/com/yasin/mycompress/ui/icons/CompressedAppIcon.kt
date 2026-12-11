@@ -277,6 +277,38 @@ object MyCompressIcons {
         }
     }
 
+    val Home: ImageVector by lazy {
+        strokeIcon("Home") {
+            moveTo(3.5f, 10.5f)
+            lineTo(12f, 3.5f)
+            lineTo(20.5f, 10.5f)
+            moveTo(6f, 9f)
+            lineTo(6f, 19.5f)
+            lineTo(18f, 19.5f)
+            lineTo(18f, 9f)
+            moveTo(10f, 19.5f)
+            lineTo(10f, 14f)
+            lineTo(14f, 14f)
+            lineTo(14f, 19.5f)
+        }
+    }
+
+    val History: ImageVector by lazy {
+        strokeIcon("History") {
+            moveTo(4.5f, 12f)
+            quadTo(4.5f, 5f, 12f, 5f)
+            quadTo(19.5f, 5f, 19.5f, 12f)
+            quadTo(19.5f, 19f, 12f, 19f)
+            quadTo(6.5f, 19f, 5f, 15f)
+            moveTo(4f, 8.5f)
+            lineTo(4.5f, 12.2f)
+            lineTo(8.2f, 11.5f)
+            moveTo(12f, 8.5f)
+            lineTo(12f, 12.3f)
+            lineTo(15f, 14f)
+        }
+    }
+
     private inline fun strokeIcon(
         name: String,
         crossinline builder: androidx.compose.ui.graphics.vector.PathBuilder.() -> Unit

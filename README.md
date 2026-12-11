@@ -1,48 +1,41 @@
-# My Compress (v0.2)
+# My Compress (v0.3)
 
 **100% On-Device · Unlimited & Free Forever · Zero Internet Permission**
 
-`My Compress` (`com.yasin.mycompress`) is a fast, lightweight, privacy-first Android storage saver built with **Kotlin**, **Jetpack Compose (Material 3)**, **Mozilla MozJPEG JNI** (+ **libjpeg-turbo** Turbo Mode), **AndroidX Media3 Transformer (Hardware H.265/HEVC & H.264)**, **WorkManager**, and **Zstandard (`zstd-jni`)**.
+`My Compress` (`com.yasin.mycompress`) is a fast, ~5 MB privacy-first Android storage saver built with **Kotlin**, **Jetpack Compose (Material 3)**, **Mozilla MozJPEG JNI** (+ **libjpeg-turbo** Turbo Mode), **AndroidX Media3 Transformer (Hardware H.265/HEVC & H.264)**, **WorkManager**, and **Zstandard (`zstd-jni`)**.
 
-## What's New in v0.2
+## What's New in v0.3
 
-- **Hardware Video Compression (4K & Any-to-Any):**
-  - Powered by **Media3 Transformer** targeting hardware **H.265/HEVC** first with automatic hardware **H.264/AVC** fallback.
-  - Supports quality presets, custom bitrates (`Auto`, `2 / 4 / 6 / 8 Mbps`), and 4K → `1080p` / `720p` / `480p` downscaling while preserving portrait/landscape aspect ratios.
-  - Same mandatory two-phase safety: encodes to staging temp file → verifies MP4 header, dimensions, duration & sync-frame decode → outputs to `MyCompress/Videos/` → backs up original to 7-day Trash.
-- **Target-Folder Auto-Compress (WorkManager + Reboot Survival):**
-  - Watch one or more SAF folders with persistable permissions, per-folder On/Off switches, strict **only-new-files** tracking, optional *Charging Only* / *Phone Idle* rules, quiet notifications, and TECNO HiOS background/autostart guidance.
-- **Live MB-Saved Preview:**
-  - Every preset chip (`Original 95%`, `High 88%`, `Balanced 82%`, `Small 68%`) and the custom slider display live estimated space saved (`−XX MB`) calibrated from on-device Benchmark results.
-- **Visible Category Output Folders:**
-  - Compressed files appear directly in your phone's file manager under `<base>/MyCompress/Photos/`, `MyCompress/Videos/`, and `MyCompress/Archives/` (default `Download/MyCompress/`, customizable in Settings).
-- **Honest Dual-Engine Speed Benchmark:**
-  - Measures and reports **MozJPEG JNI** and **Turbo Mode (`libjpeg-turbo`)** `MB/s` and `% saved` side-by-side across 10 photographic sample images.
-- **Smaller Split APK + 60fps UI + Launch Squash Animation:**
-  - Per-ABI APK splits (`arm64-v8a` primary for TECNO Spark 40 Pro+) + R8 dead-code shrinking + resource shrinking + stripped 16 KB page-aligned native libraries.
-  - Lightweight <550 ms skippable launcher-icon squash splash animation.
-- **Crash Flight-Recorder & Feature Completeness:**
-  - On-device `CrashReporter` saving stack traces + screen/action/file breadcrumbs to private app storage, viewable and shareable from *Settings → Crash Logs*.
-  - Fast SHA-256 duplicate detection, Open/Share compressed outputs, 3-way storage breakdown (`Photos` / `Videos` / `Archives`), and offline JSON settings backup/restore.
+- **Never Commit a Bigger Output (Strict Smaller-Size Gate + Video Bitrate Cap):**
+  - Across **Photos, Videos, and Archives**, if a compressed output is not strictly smaller than the original, it is immediately discarded — the original stays 100% untouched, `0 B` saved is recorded, nothing is sent to Trash, and the item is marked `Skipped · Already small · Original kept`.
+  - Auto video bitrate now reserves audio headroom and caps strictly below the source clip's actual bitrate so small clips (such as `823 KB` `406×720` videos) never bloat.
+- **Self-Created `Compressed/` Destination Folder + "Open Folder" Confirmation:**
+  - Verified outputs automatically transfer into `<base>/Compressed/Photos/`, `Compressed/Videos/`, and `Compressed/Archives/` (default `Download/Compressed/`, changeable in *Settings → Safety & Trash*) without the user creating any folders manually.
+  - Post-batch confirmation clearly shows where files were saved alongside a 1-tap **Open Folder** action.
+- **Decluttered Home + 3-Tab Bottom Navigation (`Home` · `Activity` · `Settings`):**
+  - **Home** fits cleanly at a glance: compact Space Saved header, one primary **Photos & Videos** action (+ `Files` / `Folder` pills), active batch strip, and a tidy 2-row Auto-Compress & Speed Test card.
+  - **Activity** tab cleanly houses **History**, **Batch Queue**, and **7-Day Trash** with 1-tap **Open Folder**, **Open**, **Share**, and **Restore**.
+  - **Settings** is organized into 7 clear sections: **Appearance**, **Photos**, **Videos**, **Archives**, **Auto-Compress**, **Safety & Trash**, and **Backup & Diagnostics**.
+- **Persisted Theme & Accent Color Customization:**
+  - **System / Light / Dark** modes + 6 Material 3 accent palettes (**Emerald**, **Ocean**, **Violet**, **Amber**, **Rose**, **Wallpaper**).
+- **Expressive ~1.06 s Launch Animation & Fast Lazy Startup:**
+  - Choreographed 4-stage Compose vector & Canvas press-chevron squeeze, radial pulse ring, and physics spring rebound (~1.06 s, skippable anytime on tap) with lazy engine initialization for instant cold start.
 
 ## Build & Install (Android Studio / TECNO Spark 40 Pro+)
 
 1. **Open in Android Studio (Ladybug / Meerkat+) or Antigravity:**
-   - Open the `my-compress` root folder.
-   - Install **Android SDK 35**, **CMake 3.22.1**, and **NDK 27.0.12077973** via *SDK Manager → SDK Tools*.
+   - Open the `my-compress` root folder with **Android SDK 35**, **CMake 3.22.1**, and **NDK 27.0.12077973**.
 2. **Build & Run Unit Tests from Terminal:**
    ```bash
    ./gradlew testDebugUnitTest assembleDebug
    ```
-   Primary 64-bit ARM APK path (for TECNO Spark 40 Pro+ / Helio G200):
+   Primary 64-bit ARM APK (`~5.0 MB`, for TECNO Spark 40 Pro+ / Helio G200):
    ```text
    app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
    ```
-   (CI also publishes a verified copy at `dist/my-compress-v0.2-arm64-v8a-debug.apk` on branch `v0.2`.)
+   (CI publishes a verified copy at `dist/my-compress-v0.3-arm64-v8a-debug.apk` on branch `v0.3`.)
 3. **Install on TECNO Spark 40 Pro+ (Android 15):**
-   - Via ADB:
-     ```bash
-     adb install -r app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
-     ```
-   - Or download `dist/my-compress-v0.2-arm64-v8a-debug.apk` from branch `v0.2` (or the `my-compress-v0.2-debug-apks` GitHub Actions artifact) onto the phone and tap to install.
-   - For reliable background Target-Folder Auto-Compress on TECNO HiOS: tap *Settings → Allow* under Background Battery, and enable *My Compress* in *Phone Master → Auto-start*.
+   ```bash
+   adb install -r app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
+   ```
+   Or download `dist/my-compress-v0.3-arm64-v8a-debug.apk` directly from branch `v0.3` on GitHub and tap to install.

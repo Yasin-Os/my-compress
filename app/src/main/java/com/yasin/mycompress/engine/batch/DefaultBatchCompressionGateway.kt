@@ -154,11 +154,11 @@ class DefaultBatchCompressionGateway(
                         val childName = child.name ?: continue
                         if (childName.startsWith(".")) continue
                         val childUriStr = child.uri.toString()
-                        if (UriSafetyGuard.isInsideMyCompressOutputFolder(childUriStr)) continue
+                        if (UriSafetyGuard.isInsideCompressedOutputFolder(childUriStr)) continue
 
                         if (child.isDirectory) {
-                            // Do not recurse into our own MyCompress output subfolder inside a watched/picked folder
-                            if (childName.equals(SafeFileReplacer.ROOT_FOLDER_NAME, ignoreCase = true) &&
+                            if ((childName.equals(SafeFileReplacer.ROOT_FOLDER_NAME, ignoreCase = true) ||
+                                    childName.equals(SafeFileReplacer.LEGACY_ROOT_FOLDER_NAME, ignoreCase = true)) &&
                                 hasMyCompressCategorySubdir(child)
                             ) {
                                 continue
@@ -562,7 +562,7 @@ class DefaultBatchCompressionGateway(
                 outputCategory = OutputCategory.PHOTOS,
                 outputBaseTreeUri = outputBaseTreeUri,
                 tempFile = tempFile,
-                requireSmallerThanOriginal = false,
+                requireSmallerThanOriginal = true,
                 originalsPolicy = settings.originalsPolicy,
                 verifyTempOutput = { candidate -> imageEngine.verifyEncodedImage(candidate) }
             )
@@ -623,7 +623,7 @@ class DefaultBatchCompressionGateway(
                 outputCategory = OutputCategory.VIDEOS,
                 outputBaseTreeUri = outputBaseTreeUri,
                 tempFile = tempFile,
-                requireSmallerThanOriginal = false,
+                requireSmallerThanOriginal = true,
                 originalsPolicy = settings.originalsPolicy,
                 verifyTempOutput = { candidate -> videoEngine.verifyEncodedVideo(candidate) }
             )
@@ -763,10 +763,14 @@ class DefaultBatchCompressionGateway(
             }
             is CommitOutcome.SkippedNoGain -> item.copy(
                 status = FileJobStatus.SKIPPED,
+                compressedSizeBytes = null,
+                outputUriString = null,
                 statusNote = outcome.reason
             )
             is CommitOutcome.FailedVerification -> item.copy(
                 status = FileJobStatus.FAILED,
+                compressedSizeBytes = null,
+                outputUriString = null,
                 statusNote = "${outcome.reason} · Original kept"
             )
         }

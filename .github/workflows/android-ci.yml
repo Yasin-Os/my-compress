@@ -1,8 +1,8 @@
-name: Android v0.2 Build & Verify
+name: Android v0.3 Build & Verify
 
 on:
   push:
-    branches: [ "v0.2" ]
+    branches: [ "v0.3" ]
   workflow_dispatch:
 
 permissions:
@@ -16,7 +16,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          ref: v0.2
+          ref: v0.3
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -35,6 +35,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
+          rm -f dist/last-assemble-tail.txt dist/last-test-tail.txt
           ./gradlew assembleDebug 2>&1 | tee dist/assemble-log.txt
 
       - name: Verify Zero Network Permissions, 16KB Page Alignment & APK Size Breakdown
@@ -43,12 +44,13 @@ jobs:
           AAPT2="${ANDROID_HOME}/build-tools/35.0.0/aapt2"
           READELF="${ANDROID_HOME}/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
           ARM64_APK="app/build/outputs/apk/debug/app-arm64-v8a-debug.apk"
-          cp "$ARM64_APK" dist/my-compress-v0.2-arm64-v8a-debug.apk
+          cp "$ARM64_APK" dist/my-compress-v0.3-arm64-v8a-debug.apk
 
           python3 - <<'PY' > dist/size-breakdown.txt
           import zipfile, os
-          apk_path = "dist/my-compress-v0.2-arm64-v8a-debug.apk"
+          apk_path = "dist/my-compress-v0.3-arm64-v8a-debug.apk"
           v01_bytes = 14695114
+          v02_bytes = 5195971
           total_file = os.path.getsize(apk_path)
           cats = {"dex": 0, "native_so": 0, "res_arsc": 0, "meta_inf": 0, "other": 0}
           cats_uncomp = {k: 0 for k in cats}
@@ -71,35 +73,34 @@ jobs:
                   cats[k] += c
                   cats_uncomp[k] += u
 
-          saved_bytes = v01_bytes - total_file
-          saved_pct = (saved_bytes / v01_bytes) * 100.0
-          print("=== APK Size Comparison (v0.1 vs v0.2 arm64-v8a) ===")
+          print("=== APK Size Progression (v0.1 -> v0.2 -> v0.3 arm64-v8a) ===")
           print(f"v0.1 universal debug APK : {v01_bytes:,} B ({v01_bytes/(1024*1024):.2f} MB)")
-          print(f"v0.2 arm64-v8a debug APK : {total_file:,} B ({total_file/(1024*1024):.2f} MB)")
-          print(f"Size reduction           : -{saved_bytes:,} B (-{saved_pct:.1f}%)")
+          print(f"v0.2 arm64-v8a debug APK : {v02_bytes:,} B ({v02_bytes/(1024*1024):.2f} MB)")
+          print(f"v0.3 arm64-v8a debug APK : {total_file:,} B ({total_file/(1024*1024):.2f} MB)")
+          print(f"Delta vs v0.2            : {total_file - v02_bytes:+,} B ({(total_file - v02_bytes)/1024:+.1f} KB)")
           print("")
-          print("=== v0.2 APK Entry Breakdown (Compressed in ZIP / Uncompressed) ===")
+          print("=== v0.3 APK Entry Breakdown (Compressed in ZIP / Uncompressed) ===")
           for k in ["dex", "native_so", "res_arsc", "meta_inf", "other"]:
               print(f"  {k:<12}: {cats[k]:>10,} B ({cats[k]/1024:>7.1f} KB) | uncomp {cats_uncomp[k]:>10,} B")
           print("")
           print("=== Native .so Libraries (arm64-v8a) ===")
           for name, c, u in sorted(so_details):
               print(f"  {name}: zip={c:,} B ({c/1024:.1f} KB), raw={u:,} B ({u/1024:.1f} KB)")
-          assert total_file < v01_bytes, f"Expected v0.2 APK ({total_file}) < v0.1 ({v01_bytes})"
+          assert total_file < 6_500_000, f"Expected v0.3 APK ({total_file}) to stay ~5 MB (<6.5 MB)"
           PY
 
           {
-            echo "=== My Compress v0.2.0 Build Verification ==="
+            echo "=== My Compress v0.3.0 Build Verification ==="
             ls -lh app/build/outputs/apk/debug/*.apk
-            sha256sum dist/my-compress-v0.2-arm64-v8a-debug.apk
+            sha256sum dist/my-compress-v0.3-arm64-v8a-debug.apk
             echo ""
             cat dist/size-breakdown.txt
             echo ""
             echo "=== Merged APK Permissions (aapt2 dump permissions) ==="
-            "$AAPT2" dump permissions dist/my-compress-v0.2-arm64-v8a-debug.apk
+            "$AAPT2" dump permissions dist/my-compress-v0.3-arm64-v8a-debug.apk
             echo ""
             echo "=== Android 15 16KB ELF Alignment Check (libmozjpeg.so) ==="
-            unzip -p dist/my-compress-v0.2-arm64-v8a-debug.apk lib/arm64-v8a/libmozjpeg.so > /tmp/libmozjpeg.so
+            unzip -p dist/my-compress-v0.3-arm64-v8a-debug.apk lib/arm64-v8a/libmozjpeg.so > /tmp/libmozjpeg.so
             "$READELF" -l /tmp/libmozjpeg.so | grep -E "Type|LOAD"
             rm -f /tmp/libmozjpeg.so dist/size-breakdown.txt
           } | tee dist/build-verification-report.txt
@@ -108,9 +109,9 @@ jobs:
             echo "ERROR: Forbidden network permission found in merged APK!" | tee -a dist/build-verification-report.txt
             exit 1
           fi
-          echo "VERIFIED: ZERO network permissions present in my-compress-v0.2-arm64-v8a-debug.apk." | tee -a dist/build-verification-report.txt
+          echo "VERIFIED: ZERO network permissions present in my-compress-v0.3-arm64-v8a-debug.apk." | tee -a dist/build-verification-report.txt
 
-      - name: Run Automated Unit & Safety Tests
+      - name: Run Automated Unit & Regression Safety Tests
         run: |
           set -euo pipefail
           ./gradlew testDebugUnitTest 2>&1 | tee dist/test-log.txt
@@ -124,23 +125,23 @@ jobs:
       - name: Upload Split Debug APK Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: my-compress-v0.2-debug-apks
+          name: my-compress-v0.3-debug-apks
           path: |
-            dist/my-compress-v0.2-arm64-v8a-debug.apk
+            dist/my-compress-v0.3-arm64-v8a-debug.apk
             app/build/outputs/apk/debug/app-armeabi-v7a-debug.apk
             app/build/outputs/apk/debug/app-x86_64-debug.apk
             dist/build-verification-report.txt
           if-no-files-found: error
 
-      - name: Publish Built arm64 Debug APK & Verification Report to v0.2 dist/
+      - name: Publish Built arm64 Debug APK & Verification Report to v0.3 dist/
         if: always()
         run: |
-          if [ -f dist/assemble-log.txt ]; then tail -n 140 dist/assemble-log.txt > dist/last-assemble-tail.txt && rm -f dist/assemble-log.txt; fi
-          if [ -f dist/test-log.txt ]; then tail -n 140 dist/test-log.txt > dist/last-test-tail.txt && rm -f dist/test-log.txt; fi
+          if [ -f dist/assemble-log.txt ]; then tail -n 120 dist/assemble-log.txt > dist/last-assemble-tail.txt && rm -f dist/assemble-log.txt; fi
+          if [ -f dist/test-log.txt ]; then tail -n 120 dist/test-log.txt > dist/last-test-tail.txt && rm -f dist/test-log.txt; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add dist/
           if ! git diff --cached --quiet; then
-            git commit -m "chore(v0.2): publish arm64 debug APK and verification report [skip ci]"
-            git push origin v0.2
+            git commit -m "chore(v0.3): publish arm64 debug APK and verification report [skip ci]"
+            git push origin v0.3
           fi

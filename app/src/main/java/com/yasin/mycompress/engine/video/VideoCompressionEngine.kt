@@ -71,15 +71,20 @@ class VideoCompressionEngine(
                 ?.toLongOrNull()?.coerceAtLeast(1L) ?: 10_000L
             val metaBitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
                 ?.toIntOrNull()
-
-            val computedBitrate = if (metaBitrate != null && metaBitrate > 50_000) {
-                metaBitrate
-            } else if (fallbackSizeBytes > 0L) {
+            val fileDerivedBps = if (fallbackSizeBytes > 0L && durationMs > 0L) {
                 ((fallbackSizeBytes * 8L * 1000L) / durationMs)
-                    .coerceIn(300_000L, 120_000_000L)
+                    .coerceIn(40_000L, 120_000_000L)
                     .toInt()
             } else {
-                12_000_000
+                null
+            }
+
+            val computedBitrate = when {
+                metaBitrate != null && metaBitrate > 30_000 && fileDerivedBps != null ->
+                    minOf(metaBitrate, fileDerivedBps)
+                fileDerivedBps != null -> fileDerivedBps
+                metaBitrate != null && metaBitrate > 30_000 -> metaBitrate
+                else -> 8_000_000
             }
 
             val swapped = rotation == 90 || rotation == 270
@@ -305,13 +310,17 @@ class VideoCompressionEngine(
         options: CompressJobOptions,
         isHevc: Boolean
     ): Int {
+        // Reserve audio stream budget (~64–96 kbps) so total MP4 (video + AAC audio) stays under source bitrate
+        val audioReserveBps = minOf(96_000, probed.sourceBitrateBps / 4)
+        val sourceVideoBudgetBps = (probed.sourceBitrateBps - audioReserveBps).coerceAtLeast(64_000)
+
         options.customVideoBitrateKbps?.let { kbps ->
-            return (kbps.coerceIn(300, 50_000) * 1000)
+            val requested = kbps.coerceIn(150, 50_000) * 1000
+            // Even with a custom preset chip, never exceed source video budget
+            return minOf(requested, (sourceVideoBudgetBps * 0.92).toInt().coerceAtLeast(64_000))
         }
 
         val q = options.quality.coerceIn(10, 100)
-        // Reference H.265 bits-per-pixel-at-30fps curve:
-        // Q95 -> ~8.5 Mbps @ 1080p, Q88 -> ~5.6 Mbps @ 1080p, Q82 -> ~4.0 Mbps @ 1080p, Q68 -> ~2.1 Mbps @ 1080p
         val pixelsRatio = (targetW.toDouble() * targetH.toDouble()) / (1920.0 * 1080.0)
         val base1080pHevcBps = when {
             q >= 93 -> 8_500_000
@@ -320,18 +329,18 @@ class VideoCompressionEngine(
             q >= 65 -> 2_200_000
             else -> (1_000_000 + (q * 18_000))
         }
-        val codecMultiplier = if (isHevc) 1.0 else 1.28
-        val resolutionScaled = (base1080pHevcBps * pixelsRatio.coerceIn(0.18, 4.2) * codecMultiplier).toInt()
+        val codecMultiplier = if (isHevc) 1.0 else 1.25
+        val resolutionScaled = (base1080pHevcBps * pixelsRatio.coerceIn(0.10, 4.2) * codecMultiplier).toInt()
 
-        // Also bound relative to source bitrate so we don't inflate an already-low-bitrate clip
+        // Strictly cap Auto bitrate below source video budget so small already-compressed videos never bloat
         val maxFractionOfSource = when {
-            q >= 93 -> 0.78
-            q >= 86 -> 0.60
-            q >= 78 -> 0.46
-            else -> 0.32
+            q >= 93 -> 0.80
+            q >= 86 -> 0.64
+            q >= 78 -> 0.50
+            else -> 0.36
         }
-        val sourceCapped = (probed.sourceBitrateBps * maxFractionOfSource).toInt().coerceAtLeast(450_000)
-        return minOf(resolutionScaled, sourceCapped).coerceIn(400_000, 45_000_000)
+        val sourceCapped = (sourceVideoBudgetBps * maxFractionOfSource).toInt().coerceAtLeast(64_000)
+        return minOf(resolutionScaled, sourceCapped).coerceIn(64_000, 45_000_000)
     }
 
     private fun makeEven(px: Int): Int {

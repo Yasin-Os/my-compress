@@ -2,25 +2,38 @@ package com.yasin.mycompress.ui.navigation
 
 import android.content.IntentSender
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.yasin.mycompress.diagnostics.CrashReporter
 import com.yasin.mycompress.ui.contract.MyCompressUiEvent
+import com.yasin.mycompress.ui.contract.MyCompressUiState
+import com.yasin.mycompress.ui.icons.MyCompressIcons
+import com.yasin.mycompress.ui.screens.ActivityScreen
 import com.yasin.mycompress.ui.screens.CompressScreen
 import com.yasin.mycompress.ui.screens.HomeScreen
 import com.yasin.mycompress.ui.screens.SettingsScreen
@@ -28,18 +41,21 @@ import com.yasin.mycompress.ui.viewmodel.MyCompressViewModel
 
 object Routes {
     const val HOME = "home"
-    const val COMPRESS = "compress"
+    const val ACTIVITY = "activity"
     const val SETTINGS = "settings"
+    const val COMPRESS = "compress"
 }
 
 @Composable
 fun MyCompressNavHost(
     viewModel: MyCompressViewModel,
+    state: MyCompressUiState? = null,
     onPickPhotosAndVideos: () -> Unit,
     onPickAnyFiles: () -> Unit,
     onPickFolderForBatch: () -> Unit,
     onPickAutoCompressFolder: () -> Unit,
     onPickOutputBaseFolder: () -> Unit,
+    onOpenCompressedFolder: (String?, String?) -> Unit,
     onExportSettingsBackup: () -> Unit,
     onImportSettingsBackup: () -> Unit,
     onOpenCompressedFile: (String, String) -> Unit,
@@ -50,8 +66,12 @@ fun MyCompressNavHost(
     onLaunchDeleteConsent: (IntentSender) -> Unit,
     navController: NavHostController = rememberNavController()
 ) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val liveState by viewModel.uiState.collectAsStateWithLifecycle()
+    val effectiveState = state ?: liveState
     val snackbarHostState = remember { SnackbarHostState() }
+    val navBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = navBackStackEntry?.destination?.route ?: Routes.HOME
+    val showBottomBar = currentRoute != Routes.COMPRESS
 
     DisposableEffect(navController) {
         val listener = NavController.OnDestinationChangedListener { _, destination, _ ->
@@ -83,98 +103,161 @@ fun MyCompressNavHost(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        NavHost(
-            navController = navController,
-            startDestination = Routes.HOME
-        ) {
-            composable(Routes.HOME) {
-                HomeScreen(
-                    state = state,
-                    onPickPhotosAndVideos = onPickPhotosAndVideos,
-                    onPickAnyFiles = onPickAnyFiles,
-                    onPickFolder = onPickFolderForBatch,
-                    onAddAutoCompressFolder = onPickAutoCompressFolder,
-                    onRunAutoScanNow = viewModel::runAutoCompressScanNow,
-                    onOpenCompressSetup = {
-                        navController.navigate(Routes.COMPRESS) { launchSingleTop = true }
-                    },
-                    onOpenSettings = {
-                        navController.navigate(Routes.SETTINGS) { launchSingleTop = true }
-                    },
-                    onPauseBatch = viewModel::pauseBatch,
-                    onResumeBatch = viewModel::resumeBatch,
-                    onCancelBatch = viewModel::cancelBatch,
-                    onClearBatch = viewModel::clearBatchList,
-                    onRunBenchmark = viewModel::runBenchmark,
-                    onRestoreTrashItem = viewModel::restoreFromTrash,
-                    onOpenCompressedFile = onOpenCompressedFile,
-                    onShareCompressedFile = onShareCompressedFile
-                )
+    fun navigateTopTab(route: String) {
+        if (currentRoute == route) return
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
             }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
 
-            composable(Routes.COMPRESS) {
-                CompressScreen(
-                    state = state,
-                    onNavigateBack = { navController.popBackStack() },
-                    onSelectPreset = viewModel::selectJobPreset,
-                    onCustomQualityChange = viewModel::setJobCustomQuality,
-                    onSelectMaxResolution = viewModel::setJobMaxResolution,
-                    onSelectVideoBitrateKbps = viewModel::setJobVideoBitrateKbps,
-                    onToggleTurboMode = viewModel::setJobTurboMode,
-                    onTogglePngToWebp = viewModel::setJobConvertPngToWebp,
-                    onToggleKeepExif = viewModel::setJobKeepExif,
-                    onToggleSkipDuplicates = viewModel::setJobSkipDuplicates,
-                    onSelectArchiveFormat = viewModel::setJobArchiveFormat,
-                    onStartBatch = viewModel::startBatch,
-                    onPauseBatch = viewModel::pauseBatch,
-                    onResumeBatch = viewModel::resumeBatch,
-                    onCancelBatch = viewModel::cancelBatch,
-                    onOpenCompressedFile = onOpenCompressedFile,
-                    onShareCompressedFile = onShareCompressedFile
-                )
-            }
+    val openDestinationAction = {
+        onOpenCompressedFolder(
+            effectiveState.settings.outputBaseTreeUri,
+            effectiveState.lastCommittedOutputUri
+        )
+    }
 
-            composable(Routes.SETTINGS) {
-                SettingsScreen(
-                    state = state,
-                    onNavigateBack = { navController.popBackStack() },
-                    onPickOutputBaseFolder = onPickOutputBaseFolder,
-                    onResetOutputBaseFolder = viewModel::resetOutputBaseFolderToDefault,
-                    onAddWatchedFolder = onPickAutoCompressFolder,
-                    onToggleWatchedFolder = viewModel::setWatchedFolderEnabled,
-                    onRemoveWatchedFolder = viewModel::removeWatchedFolder,
-                    onToggleAutoChargingOnly = viewModel::updateAutoChargingOnly,
-                    onToggleAutoIdleOnly = viewModel::updateAutoIdleOnly,
-                    onRequestBatteryOptimizationExemption = onRequestBatteryOptimizationExemption,
-                    onSelectDefaultPreset = viewModel::updateDefaultPreset,
-                    onDefaultCustomQualityChange = viewModel::updateDefaultCustomQuality,
-                    onSelectDefaultMaxResolution = viewModel::updateDefaultMaxResolution,
-                    onSelectDefaultVideoBitrateKbps = viewModel::updateDefaultVideoBitrateKbps,
-                    onToggleDefaultTurboMode = viewModel::updateDefaultTurboMode,
-                    onToggleDefaultPngToWebp = viewModel::updateDefaultConvertPngToWebp,
-                    onToggleDefaultKeepExif = viewModel::updateDefaultKeepExif,
-                    onToggleDefaultSkipDuplicates = viewModel::updateDefaultSkipDuplicates,
-                    onArchiveLevelChange = viewModel::updateArchiveLevel,
-                    onSelectArchiveFormat = viewModel::updateArchiveFormat,
-                    onSelectOriginalsPolicy = viewModel::updateOriginalsPolicy,
-                    onToggleNotifications = { enabled ->
-                        if (enabled) onRequestNotificationPermissionIfNeeded()
-                        viewModel.updateNotificationsEnabled(enabled)
-                    },
-                    onExportSettingsBackup = onExportSettingsBackup,
-                    onImportSettingsBackup = onImportSettingsBackup,
-                    onShareCrashLogs = onShareCrashLogs,
-                    onRestoreTrashItem = viewModel::restoreFromTrash
-                )
+    Scaffold(
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        bottomBar = {
+            if (showBottomBar) {
+                NavigationBar {
+                    NavigationBarItem(
+                        selected = currentRoute == Routes.HOME,
+                        onClick = { navigateTopTab(Routes.HOME) },
+                        icon = { Icon(MyCompressIcons.Home, contentDescription = "Home") },
+                        label = { Text("Home") }
+                    )
+                    NavigationBarItem(
+                        selected = currentRoute == Routes.ACTIVITY,
+                        onClick = { navigateTopTab(Routes.ACTIVITY) },
+                        icon = {
+                            BadgedBox(
+                                badge = {
+                                    if (effectiveState.trashItems.isNotEmpty()) {
+                                        Badge { Text(effectiveState.trashItems.size.toString()) }
+                                    }
+                                }
+                            ) {
+                                Icon(MyCompressIcons.History, contentDescription = "Activity")
+                            }
+                        },
+                        label = { Text("Activity") }
+                    )
+                    NavigationBarItem(
+                        selected = currentRoute == Routes.SETTINGS,
+                        onClick = { navigateTopTab(Routes.SETTINGS) },
+                        icon = { Icon(MyCompressIcons.Settings, contentDescription = "Settings") },
+                        label = { Text("Settings") }
+                    )
+                }
             }
         }
+    ) { outerPadding ->
+        val tabBottomPadding = PaddingValues(bottom = outerPadding.calculateBottomPadding())
+        Box(modifier = Modifier.fillMaxSize()) {
+            NavHost(
+                navController = navController,
+                startDestination = Routes.HOME
+            ) {
+                composable(Routes.HOME) {
+                    HomeScreen(
+                        state = effectiveState,
+                        bottomBarPadding = tabBottomPadding,
+                        onPickPhotosAndVideos = onPickPhotosAndVideos,
+                        onPickAnyFiles = onPickAnyFiles,
+                        onPickFolder = onPickFolderForBatch,
+                        onAddAutoCompressFolder = onPickAutoCompressFolder,
+                        onRunAutoScanNow = viewModel::runAutoCompressScanNow,
+                        onOpenCompressSetup = {
+                            navController.navigate(Routes.COMPRESS) { launchSingleTop = true }
+                        },
+                        onOpenCompressedFolder = openDestinationAction,
+                        onPauseBatch = viewModel::pauseBatch,
+                        onResumeBatch = viewModel::resumeBatch,
+                        onClearBatch = viewModel::clearBatchList,
+                        onRunBenchmark = viewModel::runBenchmark
+                    )
+                }
 
-        SnackbarHost(
-            hostState = snackbarHostState,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-        )
+                composable(Routes.ACTIVITY) {
+                    ActivityScreen(
+                        state = effectiveState,
+                        bottomBarPadding = tabBottomPadding,
+                        onOpenCompressedFolder = openDestinationAction,
+                        onOpenCompressedFile = onOpenCompressedFile,
+                        onShareCompressedFile = onShareCompressedFile,
+                        onRestoreTrashItem = viewModel::restoreFromTrash,
+                        onClearBatch = viewModel::clearBatchList
+                    )
+                }
+
+                composable(Routes.SETTINGS) {
+                    SettingsScreen(
+                        state = effectiveState,
+                        bottomBarPadding = tabBottomPadding,
+                        onSelectThemeMode = viewModel::updateThemeMode,
+                        onSelectAccentPalette = viewModel::updateAccentPalette,
+                        onPickOutputBaseFolder = onPickOutputBaseFolder,
+                        onResetOutputBaseFolder = viewModel::resetOutputBaseFolderToDefault,
+                        onOpenCompressedFolder = openDestinationAction,
+                        onAddWatchedFolder = onPickAutoCompressFolder,
+                        onToggleWatchedFolder = viewModel::setWatchedFolderEnabled,
+                        onRemoveWatchedFolder = viewModel::removeWatchedFolder,
+                        onToggleAutoChargingOnly = viewModel::updateAutoChargingOnly,
+                        onToggleAutoIdleOnly = viewModel::updateAutoIdleOnly,
+                        onRequestBatteryOptimizationExemption = onRequestBatteryOptimizationExemption,
+                        onSelectDefaultPreset = viewModel::updateDefaultPreset,
+                        onDefaultCustomQualityChange = viewModel::updateDefaultCustomQuality,
+                        onSelectDefaultMaxResolution = viewModel::updateDefaultMaxResolution,
+                        onSelectDefaultVideoBitrateKbps = viewModel::updateDefaultVideoBitrateKbps,
+                        onToggleDefaultTurboMode = viewModel::updateDefaultTurboMode,
+                        onToggleDefaultPngToWebp = viewModel::updateDefaultConvertPngToWebp,
+                        onToggleDefaultKeepExif = viewModel::updateDefaultKeepExif,
+                        onToggleDefaultSkipDuplicates = viewModel::updateDefaultSkipDuplicates,
+                        onArchiveLevelChange = viewModel::updateArchiveLevel,
+                        onSelectArchiveFormat = viewModel::updateArchiveFormat,
+                        onSelectOriginalsPolicy = viewModel::updateOriginalsPolicy,
+                        onToggleNotifications = { enabled ->
+                            if (enabled) onRequestNotificationPermissionIfNeeded()
+                            viewModel.updateNotificationsEnabled(enabled)
+                        },
+                        onExportSettingsBackup = onExportSettingsBackup,
+                        onImportSettingsBackup = onImportSettingsBackup,
+                        onShareCrashLogs = onShareCrashLogs,
+                        onRestoreTrashItem = viewModel::restoreFromTrash
+                    )
+                }
+
+                composable(Routes.COMPRESS) {
+                    Box(modifier = Modifier.padding(bottom = 0.dp)) {
+                        CompressScreen(
+                            state = effectiveState,
+                            onNavigateBack = { navController.popBackStack() },
+                            onSelectPreset = viewModel::selectJobPreset,
+                            onCustomQualityChange = viewModel::setJobCustomQuality,
+                            onSelectMaxResolution = viewModel::setJobMaxResolution,
+                            onSelectVideoBitrateKbps = viewModel::setJobVideoBitrateKbps,
+                            onToggleTurboMode = viewModel::setJobTurboMode,
+                            onTogglePngToWebp = viewModel::setJobConvertPngToWebp,
+                            onToggleKeepExif = viewModel::setJobKeepExif,
+                            onToggleSkipDuplicates = viewModel::setJobSkipDuplicates,
+                            onSelectArchiveFormat = viewModel::setJobArchiveFormat,
+                            onStartBatch = viewModel::startBatch,
+                            onPauseBatch = viewModel::pauseBatch,
+                            onResumeBatch = viewModel::resumeBatch,
+                            onCancelBatch = viewModel::cancelBatch,
+                            onOpenCompressedFolder = openDestinationAction,
+                            onOpenCompressedFile = onOpenCompressedFile,
+                            onShareCompressedFile = onShareCompressedFile
+                        )
+                    }
+                }
+            }
+        }
     }
 }

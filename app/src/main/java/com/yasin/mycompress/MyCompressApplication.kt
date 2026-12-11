@@ -22,17 +22,64 @@ import kotlinx.coroutines.launch
 
 class MyCompressApplication : Application() {
 
-    lateinit var database: MyCompressDatabase
-        private set
+    val database: MyCompressDatabase by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        MyCompressDatabase.getInstance(this)
+    }
 
-    lateinit var settingsGateway: DataStoreSettingsGateway
-        private set
+    val settingsGateway: DataStoreSettingsGateway by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        DataStoreSettingsGateway(this)
+    }
 
-    lateinit var autoCompressGateway: DefaultAutoCompressGateway
-        private set
+    private val trashGateway: TrashManagerGateway by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        TrashManagerGateway(this, database.dao())
+    }
 
-    lateinit var viewModelFactory: MyCompressViewModel.Factory
-        private set
+    private val safeFileReplacer: SafeFileReplacer by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        SafeFileReplacer(this, trashGateway)
+    }
+
+    private val imageEngine: ImageCompressionEngine by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        ImageCompressionEngine(this)
+    }
+
+    private val videoEngine: VideoCompressionEngine by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        VideoCompressionEngine(this)
+    }
+
+    private val archiveEngine: ArchiveCompressionEngine by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        ArchiveCompressionEngine(this)
+    }
+
+    private val batchGateway: DefaultBatchCompressionGateway by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        DefaultBatchCompressionGateway(
+            context = this,
+            imageEngine = imageEngine,
+            videoEngine = videoEngine,
+            archiveEngine = archiveEngine,
+            safeFileReplacer = safeFileReplacer,
+            dao = database.dao()
+        )
+    }
+
+    val autoCompressGateway: DefaultAutoCompressGateway by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        DefaultAutoCompressGateway(
+            context = this,
+            dao = database.dao(),
+            settingsGateway = settingsGateway,
+            batchGateway = batchGateway
+        )
+    }
+
+    val viewModelFactory: MyCompressViewModel.Factory by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        MyCompressViewModel.Factory(
+            batchGateway = batchGateway,
+            storageGateway = DeviceStorageStatsGateway(database.dao()),
+            settingsGateway = settingsGateway,
+            trashGateway = trashGateway,
+            autoCompressGateway = autoCompressGateway,
+            benchmarkGateway = DeviceBenchmarkGateway(this, imageEngine)
+        )
+    }
 
     private val appInitScope = CoroutineScope(
         SupervisorJob() +
@@ -41,46 +88,10 @@ class MyCompressApplication : Application() {
     )
 
     override fun onCreate() {
-        // Install global uncaught-exception flight recorder before anything else runs
         CrashReporter.install(this)
         super.onCreate()
 
-        database = MyCompressDatabase.getInstance(this)
-        val dao = database.dao()
-
-        settingsGateway = DataStoreSettingsGateway(this)
-        val storageGateway = DeviceStorageStatsGateway(dao)
-        val trashGateway = TrashManagerGateway(this, dao)
-        val safeFileReplacer = SafeFileReplacer(this, trashGateway)
-
-        val imageEngine = ImageCompressionEngine(this)
-        val videoEngine = VideoCompressionEngine(this)
-        val archiveEngine = ArchiveCompressionEngine(this)
-        val benchmarkGateway = DeviceBenchmarkGateway(this, imageEngine)
-        val batchGateway = DefaultBatchCompressionGateway(
-            context = this,
-            imageEngine = imageEngine,
-            videoEngine = videoEngine,
-            archiveEngine = archiveEngine,
-            safeFileReplacer = safeFileReplacer,
-            dao = dao
-        )
-        autoCompressGateway = DefaultAutoCompressGateway(
-            context = this,
-            dao = dao,
-            settingsGateway = settingsGateway,
-            batchGateway = batchGateway
-        )
-
-        viewModelFactory = MyCompressViewModel.Factory(
-            batchGateway = batchGateway,
-            storageGateway = storageGateway,
-            settingsGateway = settingsGateway,
-            trashGateway = trashGateway,
-            autoCompressGateway = autoCompressGateway,
-            benchmarkGateway = benchmarkGateway
-        )
-
+        // Defer WorkManager schedule sync onto background IO thread so cold startup is instant
         appInitScope.launch {
             val s = settingsGateway.settings.first()
             autoCompressGateway.syncWorkSchedule(s.autoChargingOnly, s.autoIdleOnly)

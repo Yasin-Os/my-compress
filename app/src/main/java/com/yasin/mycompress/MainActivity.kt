@@ -2,11 +2,13 @@ package com.yasin.mycompress
 
 import android.Manifest
 import android.app.Activity
+import android.app.DownloadManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.DocumentsContract
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -22,6 +24,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yasin.mycompress.diagnostics.CrashReporter
 import com.yasin.mycompress.engine.autocompress.BatteryOptimizationHelper
 import com.yasin.mycompress.ui.components.LaunchSquashSplash
@@ -120,19 +123,25 @@ class MainActivity : ComponentActivity() {
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { /* App works 100% if declined */ }
+    ) { /* App runs 100% if declined */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
         setContent {
-            MyCompressTheme {
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+            MyCompressTheme(
+                themeMode = uiState.settings.themeMode,
+                accentPalette = uiState.settings.accentPalette
+            ) {
                 var showSplash by rememberSaveable { mutableStateOf(savedInstanceState == null) }
 
                 Box(modifier = Modifier.fillMaxSize()) {
                     MyCompressNavHost(
                         viewModel = viewModel,
+                        state = uiState,
                         onPickPhotosAndVideos = {
                             launchSafely("photo & video picker") {
                                 pickVisualMediaLauncher.launch(
@@ -158,9 +167,16 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onPickOutputBaseFolder = {
-                            launchSafely("output folder picker") {
+                            launchSafely("destination folder picker") {
                                 openOutputBaseFolderLauncher.launch(null)
                             }
+                        },
+                        onOpenCompressedFolder = { customTreeUriStr, lastOutputFileUriStr ->
+                            openCompressedDestinationFolderSafely(
+                                customTreeUriStr = customTreeUriStr,
+                                lastOutputFileUriStr = lastOutputFileUriStr,
+                                label = uiState.settings.outputBaseLabel
+                            )
                         },
                         onExportSettingsBackup = {
                             launchSafely("backup export") {
@@ -229,6 +245,63 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Opens the self-created `Compressed/` destination folder in the phone's File Manager
+     * with multi-tier fallbacks for SAF custom folders, Android 10–15 DocumentsUI, and OEM Downloads viewers.
+     */
+    private fun openCompressedDestinationFolderSafely(
+        customTreeUriStr: String?,
+        lastOutputFileUriStr: String?,
+        label: String
+    ) {
+        // 1. User-chosen SAF base folder
+        if (!customTreeUriStr.isNullOrBlank()) {
+            val openedCustom = runCatching {
+                val treeUri = Uri.parse(customTreeUriStr)
+                val docUri = DocumentsContract.buildDocumentUriUsingTree(
+                    treeUri,
+                    DocumentsContract.getTreeDocumentId(treeUri)
+                )
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(docUri, DocumentsContract.Document.MIME_TYPE_DIR)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (openedCustom) return
+        }
+
+        // 2. Default public Download/Compressed directory via ExternalStorage DocumentsProvider
+        val openedCompressedDir = runCatching {
+            val dirUri = DocumentsContract.buildDocumentUri(
+                "com.android.externalstorage.documents",
+                "primary:Download/Compressed"
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(dirUri, DocumentsContract.Document.MIME_TYPE_DIR)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (openedCompressedDir) return
+
+        // 3. Universal Android Downloads viewer (opens Download/ where Compressed/ sits)
+        val openedDownloads = runCatching {
+            startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
+            true
+        }.getOrDefault(false)
+        if (openedDownloads) return
+
+        // 4. Fallback: open most recent output file or show exact path
+        if (!lastOutputFileUriStr.isNullOrBlank()) {
+            openCompressedFileSafely(lastOutputFileUriStr, "*/*")
+        } else {
+            viewModel.showUserMessage("Files are saved in $label")
+        }
+    }
+
     private fun openCompressedFileSafely(uriStr: String, mimeType: String) {
         runCatching {
             val uri = Uri.parse(uriStr)
@@ -272,7 +345,7 @@ class MainActivity : ComponentActivity() {
         runCatching {
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "My Compress v0.2 Diagnostic Crash Log")
+                putExtra(Intent.EXTRA_SUBJECT, "My Compress v0.3 Diagnostic Crash Log")
                 putExtra(Intent.EXTRA_TEXT, logText)
             }
             startActivity(Intent.createChooser(intent, "Share crash log"))

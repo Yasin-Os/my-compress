@@ -7,22 +7,43 @@ import kotlinx.coroutines.flow.Flow
 import kotlin.math.pow
 
 /**
- * Target quality presets for any-to-any photo and video compression.
+ * App-wide light / dark / system theme mode persisted in DataStore.
+ */
+enum class AppThemeMode(val label: String) {
+    SYSTEM("System"),
+    LIGHT("Light"),
+    DARK("Dark")
+}
+
+/**
+ * Curated Material 3 accent color presets persisted in DataStore.
+ */
+enum class AccentPalette(val label: String, val swatchHex: Long) {
+    EMERALD("Emerald", 0xFF006B5A),
+    OCEAN("Ocean", 0xFF0061A4),
+    VIOLET("Violet", 0xFF6750A4),
+    AMBER("Amber", 0xFF8B5000),
+    ROSE("Rose", 0xFF9C4146),
+    DYNAMIC("Wallpaper", 0xFF3B6939)
+}
+
+/**
+ * Target quality presets for photo and video compression.
  */
 enum class QualityPreset(
     val label: String,
     val defaultQuality: Int,
     val shortHint: String
 ) {
-    ORIGINAL("Original", 95, "95% · Near-original detail"),
-    HIGH("High", 88, "88% · Sharp quality"),
-    BALANCED("Balanced", 82, "82% · Best space/quality balance"),
-    SMALL("Small", 68, "68% · Maximum space saved"),
-    CUSTOM("Custom", 82, "Custom quality %")
+    ORIGINAL("Original", 95, "95% · Near-original"),
+    HIGH("High", 88, "88% · Sharp detail"),
+    BALANCED("Balanced", 82, "82% · Recommended"),
+    SMALL("Small", 68, "68% · Max space saved"),
+    CUSTOM("Custom", 82, "Custom %")
 }
 
 /**
- * Target maximum long-edge resolution for both photo and video downscaling (4K fully supported).
+ * Target maximum long-edge resolution for photo and video downscaling (4K fully supported).
  */
 enum class MaxResolution(
     val label: String,
@@ -42,13 +63,13 @@ enum class ArchiveFormat(
     val label: String,
     val extension: String
 ) {
-    ZSTD_SINGLE("Zstd (.zst)", ".zst"),
-    TAR_ZSTD("Tar+Zstd (.tar.zst)", ".tar.zst"),
-    ZIP_FALLBACK("ZIP (.zip)", ".zip")
+    ZSTD_SINGLE(".zst", ".zst"),
+    TAR_ZSTD(".tar.zst", ".tar.zst"),
+    ZIP_FALLBACK(".zip", ".zip")
 }
 
 /**
- * Visible file-manager output sub-folder categories under the chosen base folder (default: Download/MyCompress/).
+ * Auto-created category sub-folders inside the dedicated `Compressed/` destination folder.
  */
 enum class OutputCategory(val folderName: String) {
     PHOTOS("Photos"),
@@ -57,29 +78,26 @@ enum class OutputCategory(val folderName: String) {
 }
 
 /**
- * Safety policy governing original files after temp-file verification passes.
+ * Safety policy governing original files after temp-file verification and smaller-size check pass.
  */
 enum class OriginalsPolicy(
     val title: String,
     val shortHint: String
 ) {
     MOVE_TO_TRASH_7_DAYS(
-        title = "Move to 7-day Trash (Default)",
-        shortHint = "Keeps originals recoverable for 7 days, then auto-cleans."
+        title = "7-day Trash (Default)",
+        shortHint = "Recoverable for 7 days, then auto-cleaned."
     ),
     KEEP_ORIGINAL(
         title = "Keep original",
-        shortHint = "Leaves original untouched and saves compressed copy in MyCompress/."
+        shortHint = "Keeps original and saves smaller copy in Compressed/."
     ),
     DELETE_AFTER_VERIFY(
         title = "Delete after verify",
-        shortHint = "Deletes original only after output passes decode/checksum check."
+        shortHint = "Deletes original after verified smaller output is saved."
     )
 }
 
-/**
- * Classification of user-picked files. Videos (including 4K) are now compressed via Media3 HW H.265/H.264!
- */
 enum class MediaKind {
     IMAGE,
     VIDEO,
@@ -90,8 +108,8 @@ enum class MediaKind {
 enum class FileJobStatus(val label: String) {
     QUEUED("Queued"),
     RUNNING("Compressing"),
-    DONE("Done"),
-    FAILED("Failed · Kept original"),
+    DONE("Saved"),
+    FAILED("Failed · Kept"),
     SKIPPED("Skipped")
 }
 
@@ -112,7 +130,6 @@ data class CompressJobOptions(
     val turboModeEnabled: Boolean = false,
     val convertPngToWebp: Boolean = false,
     val keepExif: Boolean = true,
-    /** Optional explicit video bitrate override in kbps; null = automatic from quality & resolution. */
     val customVideoBitrateKbps: Int? = null,
     val preferHevcHardware: Boolean = true,
     val archiveZstdLevel: Int = 3,
@@ -122,6 +139,8 @@ data class CompressJobOptions(
 
 @Immutable
 data class CompressSettings(
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val accentPalette: AccentPalette = AccentPalette.EMERALD,
     val defaultPreset: QualityPreset = QualityPreset.BALANCED,
     val customQuality: Int = 82,
     val defaultMaxResolution: MaxResolution = MaxResolution.ORIGINAL,
@@ -134,13 +153,11 @@ data class CompressSettings(
     val originalsPolicy: OriginalsPolicy = OriginalsPolicy.MOVE_TO_TRASH_7_DAYS,
     val notificationsEnabled: Boolean = true,
     val skipDuplicatesByDefault: Boolean = true,
-    /** User-chosen SAF tree URI for MyCompress/Photos|Videos|Archives; null = public Download/MyCompress/. */
+    /** User-chosen SAF base tree URI for `Compressed/Photos|Videos|Archives`; null = `Download/Compressed`. */
     val outputBaseTreeUri: String? = null,
-    val outputBaseLabel: String = "Download/MyCompress",
-    /** Calibrated MozJPEG saving ratio at Q82 (default 0.62 from TECNO Spark 40 Pro+ benchmark). */
+    val outputBaseLabel: String = DEFAULT_COMPRESSED_FOLDER_LABEL,
     val calibratedMozJpegSavingRatioQ82: Float = 0.62f,
     val calibratedTurboSavingRatioQ82: Float = 0.50f,
-    /** Auto-compress conditions */
     val autoChargingOnly: Boolean = false,
     val autoIdleOnly: Boolean = false
 ) {
@@ -159,6 +176,10 @@ data class CompressSettings(
         archiveFormat = archiveFormat,
         skipDuplicates = skipDuplicatesByDefault
     )
+
+    companion object {
+        const val DEFAULT_COMPRESSED_FOLDER_LABEL = "Download/Compressed"
+    }
 }
 
 @Immutable
@@ -218,7 +239,7 @@ data class CompressFileItem(
         get() = duplicateOfName != null
 
     val savedBytes: Long
-        get() = if (status == FileJobStatus.DONE && compressedSizeBytes != null) {
+        get() = if (status == FileJobStatus.DONE && compressedSizeBytes != null && compressedSizeBytes < originalSizeBytes) {
             (originalSizeBytes - compressedSizeBytes).coerceAtLeast(0L)
         } else {
             0L
@@ -279,8 +300,8 @@ data class BatchProgressSnapshot(
 }
 
 /**
- * Pure, instant O(N) live savings estimator calibrated from on-device Benchmark ratios.
- * Updates live as selection, preset, quality slider, resolution, or video bitrate changes.
+ * Pure O(N) live savings estimator calibrated from on-device Benchmark ratios.
+ * Accounts for already-low-bitrate videos so estimates stay realistic and never negative.
  */
 object SavingsEstimator {
 
@@ -306,7 +327,6 @@ object SavingsEstimator {
             settings.calibratedMozJpegSavingRatioQ82
         }.coerceIn(0.25f, 0.85f)
 
-        // Quality curve anchored at Q82 = basePhotoRatioQ82 (e.g. 0.62 saved at Q82, ~0.28 at Q95, ~0.76 at Q68)
         val qualityDelta = (82 - q) / 100f
         val photoSavingRatio = (basePhotoRatioQ82 + qualityDelta * 1.15f)
             .let { base -> base + (1f - base) * resScaleSavingsBoost }
@@ -357,14 +377,14 @@ object SavingsEstimator {
         val customKbps = options.customVideoBitrateKbps
         val durationSec = (item.durationMillis ?: 0L) / 1000.0
         if (customKbps != null && durationSec > 0.5 && item.originalSizeBytes > 0L) {
-            val estOutputBytes = ((customKbps + 128) * 1000.0 / 8.0) * durationSec
+            val estOutputBytes = ((customKbps + 96) * 1000.0 / 8.0) * durationSec
+            if (estOutputBytes >= item.originalSizeBytes.toDouble()) return 0f
             val savedFrac = 1.0 - (estOutputBytes / item.originalSizeBytes.toDouble())
-            return savedFrac.toFloat().coerceIn(0.05f, 0.90f)
+            return savedFrac.toFloat().coerceIn(0f, 0.90f)
         }
-        // Hardware H.265/HEVC saving curve: Q95 ~30%, Q88 ~48%, Q82 ~60%, Q68 ~75% + resolution downscale gain
         val normalized = ((100 - quality).coerceIn(3, 90) / 18f).pow(0.72f) * 0.60f
         val combined = normalized + (1f - normalized) * (resBoost * 0.85f)
-        return combined.coerceIn(0.18f, 0.88f)
+        return combined.coerceIn(0.15f, 0.88f)
     }
 }
 
@@ -406,8 +426,34 @@ data class MyCompressUiState(
     val duplicateCount: Int
         get() = files.count { it.isDuplicate }
 
-    val alreadyCompressedSkippedCount: Int
-        get() = files.count { it.kind == MediaKind.ALREADY_COMPRESSED }
+    val savedDoneCount: Int
+        get() = files.count { it.status == FileJobStatus.DONE }
+
+    val skippedAlreadySmallCount: Int
+        get() = files.count {
+            it.status == FileJobStatus.SKIPPED &&
+                it.statusNote?.contains("Already small", ignoreCase = true) == true
+        }
+
+    val lastCommittedOutputUri: String?
+        get() = files.lastOrNull { it.status == FileJobStatus.DONE && !it.outputUriString.isNullOrBlank() }
+            ?.outputUriString
+            ?: recentHistory.firstOrNull { it.outputUriString.isNotBlank() }?.outputUriString
+
+    val batchDestinationSummary: String
+        get() {
+            val base = settings.outputBaseLabel
+            val cats = buildList {
+                if (files.any { it.status == FileJobStatus.DONE && it.kind == MediaKind.IMAGE }) add(OutputCategory.PHOTOS.folderName)
+                if (files.any { it.status == FileJobStatus.DONE && it.kind == MediaKind.VIDEO }) add(OutputCategory.VIDEOS.folderName)
+                if (files.any { it.status == FileJobStatus.DONE && it.kind == MediaKind.ARCHIVE_CANDIDATE }) add(OutputCategory.ARCHIVES.folderName)
+            }
+            return when (cats.size) {
+                0 -> base
+                1 -> "$base/${cats.first()}"
+                else -> "$base/{${cats.joinToString(", ")}}"
+            }
+        }
 
     val totalSelectedBytes: Long
         get() = files.sumOf { it.originalSizeBytes }
@@ -429,10 +475,6 @@ sealed interface MyCompressUiEvent {
     data object OpenCompressSetup : MyCompressUiEvent
     data class RequestSystemDeleteConsent(val intentSender: IntentSender) : MyCompressUiEvent
 }
-
-// ============================================================================
-// Engine, Storage, Settings, Auto-Compress, Trash, and Benchmark Interfaces
-// ============================================================================
 
 interface BatchCompressionGateway {
     val batchProgress: Flow<BatchProgressSnapshot>

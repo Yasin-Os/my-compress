@@ -12,10 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -23,7 +20,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -34,21 +30,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.yasin.mycompress.ui.components.FileJobRow
 import com.yasin.mycompress.ui.components.FormatUtils
-import com.yasin.mycompress.ui.components.HistoryLogRow
-import com.yasin.mycompress.ui.components.SectionHeader
-import com.yasin.mycompress.ui.components.TrashBottomSheet
 import com.yasin.mycompress.ui.contract.BatchRunState
 import com.yasin.mycompress.ui.contract.MyCompressUiState
 import com.yasin.mycompress.ui.icons.MyCompressIcons
@@ -59,32 +48,19 @@ import kotlin.math.roundToInt
 @Composable
 fun HomeScreen(
     state: MyCompressUiState,
+    bottomBarPadding: PaddingValues = PaddingValues(),
     onPickPhotosAndVideos: () -> Unit,
     onPickAnyFiles: () -> Unit,
     onPickFolder: () -> Unit,
     onAddAutoCompressFolder: () -> Unit,
     onRunAutoScanNow: () -> Unit,
     onOpenCompressSetup: () -> Unit,
-    onOpenSettings: () -> Unit,
+    onOpenCompressedFolder: () -> Unit,
     onPauseBatch: () -> Unit,
     onResumeBatch: () -> Unit,
-    onCancelBatch: () -> Unit,
     onClearBatch: () -> Unit,
-    onRunBenchmark: () -> Unit,
-    onRestoreTrashItem: (String) -> Unit,
-    onOpenCompressedFile: (String, String) -> Unit,
-    onShareCompressedFile: (String, String) -> Unit
+    onRunBenchmark: () -> Unit
 ) {
-    var showTrashSheet by remember { mutableStateOf(false) }
-
-    if (showTrashSheet) {
-        TrashBottomSheet(
-            items = state.trashItems,
-            onRestore = onRestoreTrashItem,
-            onDismiss = { showTrashSheet = false }
-        )
-    }
-
     Scaffold(
         topBar = {
             TopAppBar(
@@ -92,43 +68,15 @@ fun HomeScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             imageVector = MyCompressIcons.SqueezedFileLogo,
-                            contentDescription = "My Compress",
+                            contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(26.dp)
                         )
                         Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                text = "My Compress",
-                                style = MaterialTheme.typography.titleLarge
-                            )
-                            Text(
-                                text = "On-device · Unlimited · Free",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { showTrashSheet = true }) {
-                        BadgedBox(
-                            badge = {
-                                if (state.trashItems.isNotEmpty()) {
-                                    Badge { Text(state.trashItems.size.toString()) }
-                                }
-                            }
-                        ) {
-                            Icon(
-                                imageVector = MyCompressIcons.Trash,
-                                contentDescription = "7-day Trash"
-                            )
-                        }
-                    }
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(
-                            imageVector = MyCompressIcons.Settings,
-                            contentDescription = "Settings"
+                        Text(
+                            text = "My Compress",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 },
@@ -141,17 +89,19 @@ fun HomeScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(top = innerPadding.calculateTopPadding())
+                .padding(bottom = bottomBarPadding.calculateBottomPadding()),
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            item(key = "storage_overview") {
-                StorageOverviewCard(state = state)
+            item(key = "compact_stats_header") {
+                CompactStatsHeaderCard(state = state)
             }
 
-            item(key = "compress_now_actions") {
-                CompressNowEntryCard(
+            item(key = "primary_compress_hero") {
+                PrimaryActionCard(
                     isInspecting = state.isInspectingSelection,
+                    destinationLabel = state.settings.outputBaseLabel,
                     onPickPhotosAndVideos = onPickPhotosAndVideos,
                     onPickAnyFiles = onPickAnyFiles,
                     onPickFolder = onPickFolder
@@ -159,87 +109,40 @@ fun HomeScreen(
             }
 
             if (state.files.isNotEmpty()) {
-                item(key = "active_batch_controls") {
-                    BatchProgressCard(
+                item(key = "compact_batch_strip") {
+                    CompactBatchStatusCard(
                         state = state,
                         onOpenCompressSetup = onOpenCompressSetup,
+                        onOpenCompressedFolder = onOpenCompressedFolder,
                         onPauseBatch = onPauseBatch,
                         onResumeBatch = onResumeBatch,
-                        onCancelBatch = onCancelBatch,
                         onClearBatch = onClearBatch
                     )
                 }
             }
 
-            item(key = "auto_compress_card") {
-                AutoCompressSummaryCard(
+            item(key = "tidy_status_section") {
+                TidyToolsCard(
                     state = state,
-                    onAddFolder = onAddAutoCompressFolder,
-                    onScanNow = onRunAutoScanNow,
-                    onManageInSettings = onOpenSettings
-                )
-            }
-
-            item(key = "benchmark_card") {
-                DualBenchmarkCard(
-                    state = state,
+                    onAddAutoFolder = onAddAutoCompressFolder,
+                    onScanAutoNow = onRunAutoScanNow,
                     onRunBenchmark = onRunBenchmark
                 )
-            }
-
-            if (state.files.isNotEmpty()) {
-                item(key = "files_header") {
-                    SectionHeader(
-                        title = "Current Batch (${state.files.size})",
-                        subtitle = "${state.imageCount} photos · ${state.videoCount} videos · ${state.archiveCandidateCount} files"
-                    )
-                }
-                items(
-                    items = state.files,
-                    key = { "batch_${it.id}" },
-                    contentType = { "batch_${it.kind}" }
-                ) { fileItem ->
-                    FileJobRow(
-                        item = fileItem,
-                        onOpenOutput = onOpenCompressedFile,
-                        onShareOutput = onShareCompressedFile
-                    )
-                }
-            }
-
-            if (state.recentHistory.isNotEmpty()) {
-                item(key = "history_header") {
-                    SectionHeader(
-                        title = "Recent History (${state.recentHistory.size})",
-                        subtitle = "Saved in ${state.settings.outputBaseLabel}/{Photos, Videos, Archives}"
-                    )
-                }
-                items(
-                    items = state.recentHistory.take(30),
-                    key = { "hist_${it.id}" },
-                    contentType = { "history_row" }
-                ) { historyItem ->
-                    HistoryLogRow(
-                        item = historyItem,
-                        onOpenOutput = onOpenCompressedFile,
-                        onShareOutput = onShareCompressedFile
-                    )
-                }
             }
         }
     }
 }
 
 @Composable
-private fun StorageOverviewCard(state: MyCompressUiState) {
-    val totalStr = remember(state.storageOverview.totalBytes) {
-        FormatUtils.formatBytes(state.storageOverview.totalBytes)
+private fun CompactStatsHeaderCard(state: MyCompressUiState) {
+    val savedStr = remember(state.savedTotals.totalSavedBytes) {
+        FormatUtils.formatBytes(state.savedTotals.totalSavedBytes)
     }
     val freeStr = remember(state.storageOverview.freeBytes) {
         FormatUtils.formatBytes(state.storageOverview.freeBytes)
     }
-    val savedStr = remember(state.savedTotals.totalSavedBytes) {
-        FormatUtils.formatBytes(state.savedTotals.totalSavedBytes)
+    val totalStr = remember(state.storageOverview.totalBytes) {
+        FormatUtils.formatBytes(state.storageOverview.totalBytes)
     }
     val photosStr = remember(state.savedTotals.imageSavedBytes) {
         FormatUtils.formatCompactMb(state.savedTotals.imageSavedBytes)
@@ -262,48 +165,37 @@ private fun StorageOverviewCard(state: MyCompressUiState) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.Bottom
             ) {
+                Column {
+                    Text(
+                        text = "Space saved",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                    )
+                    Text(
+                        text = savedStr,
+                        style = MaterialTheme.typography.headlineLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
                 Text(
-                    text = "Space saved",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                )
-                Text(
-                    text = "${state.savedTotals.totalCompressedFiles} compressed",
+                    text = "${state.savedTotals.totalCompressedFiles} files",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                 )
             }
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = savedStr,
-                style = MaterialTheme.typography.headlineLarge,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onPrimaryContainer
-            )
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                SavedBreakdownPill(
-                    label = "Photos",
-                    value = photosStr,
-                    modifier = Modifier.weight(1f)
-                )
-                SavedBreakdownPill(
-                    label = "Videos",
-                    value = videosStr,
-                    modifier = Modifier.weight(1f)
-                )
-                SavedBreakdownPill(
-                    label = "Archives",
-                    value = archivesStr,
-                    modifier = Modifier.weight(1f)
-                )
+                StatChip("Photos", photosStr, Modifier.weight(1f))
+                StatChip("Videos", videosStr, Modifier.weight(1f))
+                StatChip("Archives", archivesStr, Modifier.weight(1f))
             }
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -312,35 +204,23 @@ private fun StorageOverviewCard(state: MyCompressUiState) {
                 progress = { state.storageOverview.usedFraction },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(8.dp)
+                    .height(7.dp)
                     .clip(RoundedCornerShape(50)),
                 color = MaterialTheme.colorScheme.primary,
                 trackColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.16f)
             )
             Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "$freeStr free of $totalStr",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                )
-                Text(
-                    text = state.settings.outputBaseLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                )
-            }
+            Text(
+                text = "$freeStr free of $totalStr",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f)
+            )
         }
     }
 }
 
 @Composable
-private fun SavedBreakdownPill(
+private fun StatChip(
     label: String,
     value: String,
     modifier: Modifier = Modifier
@@ -348,13 +228,13 @@ private fun SavedBreakdownPill(
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.09f)
+        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.08f)
     ) {
-        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
             )
             Text(
                 text = value,
@@ -367,53 +247,67 @@ private fun SavedBreakdownPill(
 }
 
 @Composable
-private fun CompressNowEntryCard(
+private fun PrimaryActionCard(
     isInspecting: Boolean,
+    destinationLabel: String,
     onPickPhotosAndVideos: () -> Unit,
     onPickAnyFiles: () -> Unit,
     onPickFolder: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         tonalElevation = 2.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(18.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                SectionHeader(
-                    title = "Compress Now",
-                    subtitle = "Photos, 4K videos & files · Verified before replace",
-                    modifier = Modifier.weight(1f)
+                Text(
+                    text = "Compress",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
                 )
                 if (isInspecting) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.2.dp
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                } else {
+                    Text(
+                        text = "→ $destinationLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
+
             Spacer(modifier = Modifier.height(12.dp))
+
             Button(
                 onClick = onPickPhotosAndVideos,
                 enabled = !isInspecting,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
+                    .height(52.dp)
             ) {
                 Icon(imageVector = MyCompressIcons.Photo, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Pick Photos & Videos")
+                Text(
+                    text = "Photos & Videos",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
-            Spacer(modifier = Modifier.height(8.dp))
+
+            Spacer(modifier = Modifier.height(10.dp))
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 FilledTonalButton(
                     onClick = onPickAnyFiles,
@@ -423,11 +317,7 @@ private fun CompressNowEntryCard(
                         .weight(1f)
                         .height(44.dp)
                 ) {
-                    Icon(
-                        imageVector = MyCompressIcons.ArchiveFile,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Icon(MyCompressIcons.ArchiveFile, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Files")
                 }
@@ -439,11 +329,7 @@ private fun CompressNowEntryCard(
                         .weight(1f)
                         .height(44.dp)
                 ) {
-                    Icon(
-                        imageVector = MyCompressIcons.Folder,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Icon(MyCompressIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Folder")
                 }
@@ -453,161 +339,90 @@ private fun CompressNowEntryCard(
 }
 
 @Composable
-private fun BatchProgressCard(
+private fun CompactBatchStatusCard(
     state: MyCompressUiState,
     onOpenCompressSetup: () -> Unit,
+    onOpenCompressedFolder: () -> Unit,
     onPauseBatch: () -> Unit,
     onResumeBatch: () -> Unit,
-    onCancelBatch: () -> Unit,
     onClearBatch: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            val headline = when (state.batchState) {
-                BatchRunState.READY -> "Ready · ≈ ${FormatUtils.formatBytes(state.estimatedSavedBytesCurrent)} est. saved"
+        Column(modifier = Modifier.padding(14.dp)) {
+            val title = when (state.batchState) {
+                BatchRunState.READY -> "${state.files.size} selected · ≈ −${FormatUtils.formatCompactMb(state.estimatedSavedBytesCurrent)}"
                 BatchRunState.RUNNING -> "Compressing ${state.completedCount}/${state.totalActionableCount}"
                 BatchRunState.PAUSED -> "Paused ${state.completedCount}/${state.totalActionableCount}"
-                BatchRunState.COMPLETED -> "Done · Saved ${FormatUtils.formatBytes(state.batchSavedBytes)}"
-                BatchRunState.CANCELLED -> "Cancelled · Originals untouched"
+                BatchRunState.COMPLETED -> if (state.savedDoneCount > 0) {
+                    "Saved ${FormatUtils.formatBytes(state.batchSavedBytes)} → ${state.batchDestinationSummary}"
+                } else {
+                    "Already small · Originals kept"
+                }
+                BatchRunState.CANCELLED -> "Cancelled · Originals kept"
                 BatchRunState.IDLE -> "Idle"
             }
+
             Text(
-                text = headline,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
-            Spacer(modifier = Modifier.height(8.dp))
-            LinearProgressIndicator(
-                progress = { state.progressFraction },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(8.dp)
-                    .clip(RoundedCornerShape(50))
-            )
+
+            if (state.batchState == BatchRunState.RUNNING || state.batchState == BatchRunState.PAUSED) {
+                Spacer(modifier = Modifier.height(8.dp))
+                LinearProgressIndicator(
+                    progress = { state.progressFraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(50))
+                )
+            }
+
             Spacer(modifier = Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 when (state.batchState) {
                     BatchRunState.READY -> {
-                        Button(
-                            onClick = onOpenCompressSetup,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Quality & Start")
+                        Button(onClick = onOpenCompressSetup, modifier = Modifier.weight(1f)) {
+                            Text("Start")
                         }
-                        OutlinedButton(onClick = onClearBatch) {
-                            Text("Clear")
-                        }
+                        TextButton(onClick = onClearBatch) { Text("Clear") }
                     }
                     BatchRunState.RUNNING -> {
-                        FilledTonalButton(
-                            onClick = onPauseBatch,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(MyCompressIcons.Pause, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Pause")
-                        }
-                        OutlinedButton(onClick = onCancelBatch) {
-                            Text("Cancel")
+                        FilledTonalButton(onClick = onPauseBatch) { Text("Pause") }
+                        OutlinedButton(onClick = onOpenCompressSetup, modifier = Modifier.weight(1f)) {
+                            Text("View")
                         }
                     }
                     BatchRunState.PAUSED -> {
-                        Button(
-                            onClick = onResumeBatch,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(MyCompressIcons.Play, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Resume")
-                        }
-                        OutlinedButton(onClick = onCancelBatch) {
-                            Text("Cancel")
+                        Button(onClick = onResumeBatch) { Text("Resume") }
+                        OutlinedButton(onClick = onOpenCompressSetup, modifier = Modifier.weight(1f)) {
+                            Text("View")
                         }
                     }
-                    BatchRunState.COMPLETED, BatchRunState.CANCELLED, BatchRunState.IDLE -> {
-                        FilledTonalButton(
-                            onClick = onOpenCompressSetup,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Details")
-                        }
-                        TextButton(onClick = onClearBatch) {
-                            Text("Dismiss")
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AutoCompressSummaryCard(
-    state: MyCompressUiState,
-    onAddFolder: () -> Unit,
-    onScanNow: () -> Unit,
-    onManageInSettings: () -> Unit
-) {
-    val activeFolders = state.watchedFolders.count { it.enabled }
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        tonalElevation = 1.dp,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                SectionHeader(
-                    title = "Auto-Compress Folders",
-                    subtitle = if (state.watchedFolders.isEmpty()) {
-                        "Auto-compress new files arriving in chosen folders"
-                    } else {
-                        "$activeFolders/${state.watchedFolders.size} active · New files only"
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-                if (state.watchedFolders.isNotEmpty()) {
-                    TextButton(onClick = onManageInSettings) {
-                        Text("Manage")
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilledTonalButton(
-                    onClick = onAddFolder,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(MyCompressIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Add Target Folder")
-                }
-                if (activeFolders > 0) {
-                    OutlinedButton(
-                        onClick = onScanNow,
-                        enabled = !state.isAutoScanRunning,
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        if (state.isAutoScanRunning) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    BatchRunState.COMPLETED -> {
+                        if (state.savedDoneCount > 0) {
+                            Button(onClick = onOpenCompressedFolder, modifier = Modifier.weight(1f)) {
+                                Icon(MyCompressIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Open Folder")
+                            }
                         } else {
-                            Text("Scan Now")
+                            FilledTonalButton(onClick = onOpenCompressSetup, modifier = Modifier.weight(1f)) {
+                                Text("Details")
+                            }
                         }
+                        TextButton(onClick = onClearBatch) { Text("Dismiss") }
+                    }
+                    BatchRunState.CANCELLED, BatchRunState.IDLE -> {
+                        TextButton(onClick = onClearBatch) { Text("Dismiss") }
                     }
                 }
             }
@@ -616,75 +431,145 @@ private fun AutoCompressSummaryCard(
 }
 
 @Composable
-private fun DualBenchmarkCard(
+private fun TidyToolsCard(
     state: MyCompressUiState,
+    onAddAutoFolder: () -> Unit,
+    onScanAutoNow: () -> Unit,
     onRunBenchmark: () -> Unit
 ) {
+    val activeFolders = state.watchedFolders.filter { it.enabled }
     val bench = state.benchmark
+
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         tonalElevation = 1.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Row 1: Auto-Compress
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
-                    imageVector = MyCompressIcons.SpeedBolt,
+                    imageVector = MyCompressIcons.Folder,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(22.dp)
                 )
-                Spacer(modifier = Modifier.width(10.dp))
+                Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Phone Speed Benchmark",
+                        text = "Auto-Compress",
                         style = MaterialTheme.typography.titleSmall
                     )
                     Text(
-                        text = bench.message ?: "Measures MozJPEG & Turbo MB/s on 10 photos",
+                        text = if (activeFolders.isEmpty()) {
+                            "Watch folders for new files"
+                        } else {
+                            "${activeFolders.size} active (${activeFolders.first().displayName})"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Spacer(modifier = Modifier.width(8.dp))
-                FilledTonalButton(
-                    onClick = onRunBenchmark,
-                    enabled = !bench.isRunning,
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    if (bench.isRunning) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    } else {
-                        Text("Run")
+                if (activeFolders.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = onScanAutoNow,
+                        enabled = !state.isAutoScanRunning,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        if (state.isAutoScanRunning) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        } else {
+                            Text("Scan")
+                        }
+                    }
+                } else {
+                    FilledTonalButton(
+                        onClick = onAddAutoFolder,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Add")
                     }
                 }
             }
 
-            val res = bench.lastResult
-            if (res != null) {
-                Spacer(modifier = Modifier.height(10.dp))
+            // Row 2: Speed Benchmark
+            Column {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    EngineSpeedChip(
-                        title = "MozJPEG JNI",
-                        speedText = String.format(Locale.US, "%.1f MB/s", res.mozJpegMbPerSec),
-                        savedText = "−${(res.mozJpegSavingRatio * 100f).roundToInt()}% · ${res.mozJpegElapsedMs} ms",
-                        modifier = Modifier.weight(1f)
+                    Icon(
+                        imageVector = MyCompressIcons.SpeedBolt,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
                     )
-                    EngineSpeedChip(
-                        title = "Turbo Mode",
-                        speedText = String.format(Locale.US, "%.1f MB/s", res.turboMbPerSec),
-                        savedText = "−${(res.turboSavingRatio * 100f).roundToInt()}% · ${res.turboElapsedMs} ms",
-                        modifier = Modifier.weight(1f)
-                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Speed Test",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        val res = bench.lastResult
+                        Text(
+                            text = if (bench.isRunning) {
+                                "Testing 10 photos…"
+                            } else if (res != null) {
+                                String.format(
+                                    Locale.US,
+                                    "MozJPEG %.1f · Turbo %.1f MB/s",
+                                    res.mozJpegMbPerSec,
+                                    res.turboMbPerSec
+                                )
+                            } else {
+                                "MozJPEG vs Turbo MB/s"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = onRunBenchmark,
+                        enabled = !bench.isRunning,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        if (bench.isRunning) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        } else {
+                            Text("Test")
+                        }
+                    }
+                }
+
+                val res = bench.lastResult
+                if (res != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        MiniSpeedBadge(
+                            label = "MozJPEG",
+                            value = String.format(Locale.US, "%.1f MB/s (−%d%%)", res.mozJpegMbPerSec, (res.mozJpegSavingRatio * 100f).roundToInt()),
+                            modifier = Modifier.weight(1f)
+                        )
+                        MiniSpeedBadge(
+                            label = "Turbo",
+                            value = String.format(Locale.US, "%.1f MB/s (−%d%%)", res.turboMbPerSec, (res.turboSavingRatio * 100f).roundToInt()),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
@@ -692,34 +577,23 @@ private fun DualBenchmarkCard(
 }
 
 @Composable
-private fun EngineSpeedChip(
-    title: String,
-    speedText: String,
-    savedText: String,
+private fun MiniSpeedBadge(
+    label: String,
+    value: String,
     modifier: Modifier = Modifier
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
     ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                text = speedText,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Text(
-                text = savedText,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(value, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
         }
     }
 }

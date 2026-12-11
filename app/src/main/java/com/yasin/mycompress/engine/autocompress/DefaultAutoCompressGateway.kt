@@ -329,10 +329,11 @@ class DefaultAutoCompressGateway(
                 val name = child.name ?: continue
                 if (name.startsWith(".")) continue
                 val uriStr = child.uri.toString()
-                if (UriSafetyGuard.isInsideMyCompressOutputFolder(uriStr)) continue
+                if (UriSafetyGuard.isInsideCompressedOutputFolder(uriStr)) continue
 
                 if (child.isDirectory) {
-                    if (name.equals(SafeFileReplacer.ROOT_FOLDER_NAME, ignoreCase = true) &&
+                    if ((name.equals(SafeFileReplacer.ROOT_FOLDER_NAME, ignoreCase = true) ||
+                            name.equals(SafeFileReplacer.LEGACY_ROOT_FOLDER_NAME, ignoreCase = true)) &&
                         isOutputContainerDir(child)
                     ) {
                         continue

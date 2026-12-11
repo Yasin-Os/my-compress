@@ -35,7 +35,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          ./gradlew assembleDebug --stacktrace 2>&1 | tee dist/assemble-log.txt
+          ./gradlew assembleDebug 2>&1 | tee dist/assemble-log.txt
 
       - name: Verify Zero Network Permissions, 16KB Page Alignment & APK Size Breakdown
         run: |
@@ -113,7 +113,7 @@ jobs:
       - name: Run Automated Unit & Safety Tests
         run: |
           set -euo pipefail
-          ./gradlew testDebugUnitTest --stacktrace 2>&1 | tee dist/test-log.txt
+          ./gradlew testDebugUnitTest 2>&1 | tee dist/test-log.txt
           {
             echo ""
             echo "=== Unit Tests & Benchmark Throughput ==="

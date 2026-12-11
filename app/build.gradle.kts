@@ -26,16 +26,12 @@ android {
         vectorDrawables {
             useSupportLibrary = true
         }
+        resourceConfigurations += "en"
         externalNativeBuild {
             cmake {
-                cppFlags += listOf("-Oz", "-ffunction-sections", "-fdata-sections")
+                cppFlags += "-Oz"
             }
         }
-    }
-
-    androidResources {
-        // Drop ~80 unused AndroidX translation tables to keep resources.arsc compact
-        localeFilters += listOf("en")
     }
 
     // Per-ABI APK splits: arm64-v8a primary APK for TECNO Spark 40 Pro+ (cuts x86_64 & armeabi-v7a bloat)

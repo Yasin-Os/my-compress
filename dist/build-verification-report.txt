@@ -1,8 +1,8 @@
 === My Compress v0.3.0 Build Verification ===
--rw-r--r-- 1 runner runner 5.1M Dec 11 13:55 app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
--rw-r--r-- 1 runner runner 4.9M Dec 11 13:55 app/build/outputs/apk/debug/app-armeabi-v7a-debug.apk
--rw-r--r-- 1 runner runner 5.4M Dec 11 13:55 app/build/outputs/apk/debug/app-x86_64-debug.apk
-c7ce15311ba2250b75bca4e077a2ca1dd3b9bd6414b897653637739017ed8da9  dist/my-compress-v0.3-arm64-v8a-debug.apk
+-rw-r--r-- 1 runner runner 5.1M Dec 11 14:03 app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
+-rw-r--r-- 1 runner runner 4.9M Dec 11 14:03 app/build/outputs/apk/debug/app-armeabi-v7a-debug.apk
+-rw-r--r-- 1 runner runner 5.4M Dec 11 14:03 app/build/outputs/apk/debug/app-x86_64-debug.apk
+0fa3622057f61254756fa037e3d3ec0a3ed3c704bc02baa6f994e28494fe14e6  dist/my-compress-v0.3-arm64-v8a-debug.apk
 
 === APK Size Progression (v0.1 -> v0.2 -> v0.3 arm64-v8a) ===
 v0.1 universal debug APK : 14,695,114 B (14.01 MB)
@@ -44,3 +44,21 @@ uses-permission: name='com.yasin.mycompress.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMIS
   LOAD           0x042b50 0x0000000000046b50 0x0000000000046b50 0x000890 0x000890 RW  0x4000
   LOAD           0x0433e0 0x000000000004b3e0 0x000000000004b3e0 0x000110 0x000158 RW  0x4000
 VERIFIED: ZERO network permissions present in my-compress-v0.3-arm64-v8a-debug.apk.
+
+=== Unit Tests & Benchmark Throughput ===
+MyCompressEngineSafetyTest > liveSavingsEstimator_scalesAcrossPresetsVideoBitrateAndDuplicates PASSED
+MyCompressEngineSafetyTest > settingsPersistenceAndBackupJson_persistThemeModeAccentPaletteAndV03Preferences PASSED
+MyCompressEngineSafetyTest > dualBenchmarkMode_reportsSeparateMozJpegAndTurboMbPerSec STANDARD_OUT
+    BENCHMARK_RESULT: mozjpeg=24.29 MB/s (saved=49.6%, 680 ms) | turbo=35.97 MB/s (saved=49.6%, 459 ms)
+MyCompressEngineSafetyTest > dualBenchmarkMode_reportsSeparateMozJpegAndTurboMbPerSec PASSED
+MyCompressEngineSafetyTest > trashAutoPurge_cleansItemsAfter7Days PASSED
+MyCompressEngineSafetyTest > crashReporterDuplicateDetectionAndCorruptInput_neverCrash PASSED
+MyCompressEngineSafetyTest > failedVerification_keepsOriginalByteIdentical PASSED
+MyCompressEngineSafetyTest > videoEngine_4kDownscaleAndSmallClipSourceBitrateCap_preventVideoBloat PASSED
+MyCompressEngineSafetyTest > imageQ85Batch_reEncodesAndVerifiesWithZeroLostOriginals PASSED
+MyCompressEngineSafetyTest > hundredTwentyTwoSampleJpgsAtQ85_autoTransferIntoCompressedPhotosFolderWithZeroFailures STANDARD_OUT
+    BATCH_122_Q85_RESULT: count=122, failures=0, compressedPhotosOutputs=122, orig=30357626 B, compressed=16038242 B, ratio=0.53
+MyCompressEngineSafetyTest > hundredTwentyTwoSampleJpgsAtQ85_autoTransferIntoCompressedPhotosFolderWithZeroFailures PASSED
+MyCompressEngineSafetyTest > biggerOrEqualOutput_acrossVideoPhotoAndArchive_isSkippedWithAlreadySmallAndZeroTrash PASSED
+MyCompressEngineSafetyTest > zstdSingleAndTarZstd_autoTransfersToSelfCreatedCompressedArchivesFolderAndRestoresTrash PASSED
+BUILD SUCCESSFUL in 41s

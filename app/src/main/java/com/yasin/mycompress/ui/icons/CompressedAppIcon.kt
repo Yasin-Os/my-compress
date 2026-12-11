@@ -247,6 +247,36 @@ object MyCompressIcons {
         }
     }
 
+    val Share: ImageVector by lazy {
+        strokeIcon("Share") {
+            moveTo(16f, 5f)
+            lineTo(19f, 5f)
+            lineTo(19f, 8f)
+            moveTo(10f, 14f)
+            lineTo(19f, 5f)
+            moveTo(19f, 13f)
+            lineTo(19f, 19f)
+            lineTo(5f, 19f)
+            lineTo(5f, 5f)
+            lineTo(11f, 5f)
+        }
+    }
+
+    val OpenFile: ImageVector by lazy {
+        strokeIcon("OpenFile") {
+            moveTo(14f, 4f)
+            lineTo(20f, 4f)
+            lineTo(20f, 10f)
+            moveTo(20f, 4f)
+            lineTo(11f, 13f)
+            moveTo(11f, 6f)
+            lineTo(5f, 6f)
+            lineTo(5f, 19f)
+            lineTo(18f, 19f)
+            lineTo(18f, 13f)
+        }
+    }
+
     private inline fun strokeIcon(
         name: String,
         crossinline builder: androidx.compose.ui.graphics.vector.PathBuilder.() -> Unit

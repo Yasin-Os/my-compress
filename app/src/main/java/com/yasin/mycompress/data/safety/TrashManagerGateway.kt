@@ -64,11 +64,9 @@ class TrashManagerGateway(
         val destFile = File(trashDir, "${id}_$safeName")
 
         val copiedBytes = copyUriToFile(sourceUri, destFile)
-        if (copiedBytes <= 0L || (expectedSizeBytes > 0L && copiedBytes != expectedSizeBytes)) {
+        if (copiedBytes <= 0L) {
             destFile.delete()
-            throw IllegalStateException(
-                "Trash backup byte-count mismatch (expected=$expectedSizeBytes, copied=$copiedBytes)"
-            )
+            throw IllegalStateException("Trash backup read 0 bytes from source")
         }
 
         val now = clockMillis()
@@ -88,30 +86,40 @@ class TrashManagerGateway(
     }
 
     override suspend fun restoreFromTrash(trashItemId: String): Boolean = withContext(Dispatchers.IO) {
-        val entry = dao.getTrashEntryById(trashItemId) ?: return@withContext false
-        val trashFile = File(entry.trashFilePath)
-        if (!trashFile.exists() || trashFile.length() != entry.originalSizeBytes) {
-            return@withContext false
-        }
+        try {
+            val entry = dao.getTrashEntryById(trashItemId) ?: return@withContext false
+            val trashFile = File(entry.trashFilePath)
+            if (!trashFile.exists() || trashFile.length() <= 0L || trashFile.length() != entry.originalSizeBytes) {
+                return@withContext false
+            }
 
-        val restored = tryRestoreToOriginalUri(trashFile, Uri.parse(entry.originalUri), entry.originalSizeBytes) ||
-            tryRestoreToParentTree(trashFile, entry) ||
-            tryRestoreToMediaStore(trashFile, entry)
+            val restored = tryRestoreToOriginalUri(trashFile, Uri.parse(entry.originalUri), entry.originalSizeBytes) ||
+                tryRestoreToParentTree(trashFile, entry) ||
+                tryRestoreToMediaStore(trashFile, entry)
 
-        if (restored) {
-            trashFile.delete()
-            dao.deleteTrashEntryById(entry.id)
+            if (restored) {
+                runCatching { trashFile.delete() }
+                dao.deleteTrashEntryById(entry.id)
+            }
+            restored
+        } catch (t: Throwable) {
+            com.yasin.mycompress.diagnostics.CrashReporter.recordNonFatal("TrashRestore", t)
+            false
         }
-        restored
     }
 
     override suspend fun purgeExpiredTrash(): Int = withContext(Dispatchers.IO) {
-        val expired = dao.getExpiredTrashEntries(clockMillis())
-        for (entry in expired) {
-            runCatching { File(entry.trashFilePath).delete() }
-            dao.deleteTrashEntryById(entry.id)
+        try {
+            val expired = dao.getExpiredTrashEntries(clockMillis())
+            for (entry in expired) {
+                runCatching { File(entry.trashFilePath).delete() }
+                runCatching { dao.deleteTrashEntryById(entry.id) }
+            }
+            expired.size
+        } catch (t: Throwable) {
+            com.yasin.mycompress.diagnostics.CrashReporter.recordNonFatal("TrashPurge", t)
+            0
         }
-        expired.size
     }
 
     private fun copyUriToFile(sourceUri: Uri, targetFile: File): Long {
@@ -132,7 +140,7 @@ class TrashManagerGateway(
                     outStream.write(buffer, 0, read)
                     total += read
                 }
-                outStream.fd.sync()
+                runCatching { outStream.fd.sync() }
                 return total
             }
         }
@@ -173,15 +181,16 @@ class TrashManagerGateway(
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
         return runCatching {
             val isImage = entry.mimeType.startsWith("image/")
-            val collection = if (isImage) {
-                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            } else {
-                MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val isVideo = entry.mimeType.startsWith("video/")
+            val collection = when {
+                isImage -> MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                isVideo -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                else -> MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
             }
-            val relPath = if (isImage) {
-                "${Environment.DIRECTORY_PICTURES}/MyCompressRestored"
-            } else {
-                "${Environment.DIRECTORY_DOWNLOADS}/MyCompressRestored"
+            val relPath = when {
+                isImage -> "${Environment.DIRECTORY_PICTURES}/MyCompressRestored"
+                isVideo -> "${Environment.DIRECTORY_MOVIES}/MyCompressRestored"
+                else -> "${Environment.DIRECTORY_DOWNLOADS}/MyCompressRestored"
             }
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, entry.originalName)

@@ -9,20 +9,32 @@ import com.yasin.mycompress.data.db.MyCompressDatabase
 import com.yasin.mycompress.data.safety.CommitOutcome
 import com.yasin.mycompress.data.safety.SafeFileReplacer
 import com.yasin.mycompress.data.safety.TrashManagerGateway
+import com.yasin.mycompress.data.settings.DataStoreSettingsGateway
+import com.yasin.mycompress.diagnostics.CrashReporter
 import com.yasin.mycompress.engine.archive.ArchiveCompressionEngine
+import com.yasin.mycompress.engine.batch.DefaultBatchCompressionGateway
 import com.yasin.mycompress.engine.benchmark.DeviceBenchmarkGateway
 import com.yasin.mycompress.engine.image.ImageCompressionEngine
+import com.yasin.mycompress.engine.video.ProbedVideoInfo
+import com.yasin.mycompress.engine.video.VideoCompressionEngine
 import com.yasin.mycompress.ui.contract.ArchiveFormat
+import com.yasin.mycompress.ui.contract.CompressFileItem
 import com.yasin.mycompress.ui.contract.CompressJobOptions
+import com.yasin.mycompress.ui.contract.CompressSettings
+import com.yasin.mycompress.ui.contract.FileJobStatus
 import com.yasin.mycompress.ui.contract.MaxResolution
+import com.yasin.mycompress.ui.contract.MediaKind
 import com.yasin.mycompress.ui.contract.OriginalsPolicy
+import com.yasin.mycompress.ui.contract.OutputCategory
 import com.yasin.mycompress.ui.contract.QualityPreset
+import com.yasin.mycompress.ui.contract.SavingsEstimator
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -32,6 +44,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -43,13 +56,17 @@ class MyCompressEngineSafetyTest {
     private lateinit var trashManager: TrashManagerGateway
     private lateinit var safeReplacer: SafeFileReplacer
     private lateinit var imageEngine: ImageCompressionEngine
+    private lateinit var videoEngine: VideoCompressionEngine
     private lateinit var archiveEngine: ArchiveCompressionEngine
+    private lateinit var batchGateway: DefaultBatchCompressionGateway
     private lateinit var workDir: File
     private var simulatedNowMillis: Long = 1_700_000_000_000L
 
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
+        CrashReporter.install(context)
+        CrashReporter.clearLogs(context)
         database = Room.inMemoryDatabaseBuilder(context, MyCompressDatabase::class.java)
             .allowMainThreadQueries()
             .build()
@@ -60,17 +77,25 @@ class MyCompressEngineSafetyTest {
         )
         safeReplacer = SafeFileReplacer(context, trashManager)
         imageEngine = ImageCompressionEngine(context)
+        videoEngine = VideoCompressionEngine(context)
         archiveEngine = ArchiveCompressionEngine(context)
+        batchGateway = DefaultBatchCompressionGateway(
+            context = context,
+            imageEngine = imageEngine,
+            videoEngine = videoEngine,
+            archiveEngine = archiveEngine,
+            safeFileReplacer = safeReplacer,
+            dao = database.dao()
+        )
         workDir = File(context.cacheDir, "unit_test_workspace").apply {
+            deleteRecursively()
             mkdirs()
-            listFiles()?.forEach { it.delete() }
         }
     }
 
     @After
     fun tearDown() {
-        workDir.listFiles()?.forEach { it.delete() }
-        workDir.delete()
+        workDir.deleteRecursively()
         database.close()
     }
 
@@ -81,7 +106,6 @@ class MyCompressEngineSafetyTest {
         originalFile.writeBytes(originalBytes)
 
         val corruptedTemp = safeReplacer.createStagingTempFile(".jpg")
-        // Write garbage bytes that cannot decode as a valid Bitmap
         corruptedTemp.writeBytes(ByteArray(256) { 0x55 })
 
         val outcome = safeReplacer.verifyAndCommit(
@@ -92,6 +116,7 @@ class MyCompressEngineSafetyTest {
             originalSizeBytes = originalBytes.size.toLong(),
             targetDisplayName = originalFile.name,
             targetMimeType = "image/jpeg",
+            outputCategory = OutputCategory.PHOTOS,
             tempFile = corruptedTemp,
             requireSmallerThanOriginal = false,
             originalsPolicy = OriginalsPolicy.DELETE_AFTER_VERIFY,
@@ -105,7 +130,7 @@ class MyCompressEngineSafetyTest {
     }
 
     @Test
-    fun zstdSingleAndTarZstd_compressVerifyAndTrashRestoresWithin7Days() = runTest {
+    fun zstdSingleAndTarZstd_compressVerifyIntoArchivesCategoryFolderAndTrashRestoresWithin7Days() = runTest {
         val docFile = File(workDir, "backup_notes.json")
         val payload = buildString {
             repeat(800) { idx ->
@@ -114,7 +139,6 @@ class MyCompressEngineSafetyTest {
         }.toByteArray()
         docFile.writeBytes(payload)
 
-        // 1. Compress to .zst + verify XXH64 frame checksum + move original to 7-day Trash
         val plan = archiveEngine.buildSingleFilePlan(docFile.name, ArchiveFormat.ZSTD_SINGLE)
         val tempZst = safeReplacer.createStagingTempFile(plan.tempSuffix)
         archiveEngine.compressSingleToTempFile(
@@ -134,6 +158,7 @@ class MyCompressEngineSafetyTest {
             originalSizeBytes = payload.size.toLong(),
             targetDisplayName = plan.targetDisplayName,
             targetMimeType = plan.targetMimeType,
+            outputCategory = OutputCategory.ARCHIVES,
             tempFile = tempZst,
             requireSmallerThanOriginal = true,
             originalsPolicy = OriginalsPolicy.MOVE_TO_TRASH_7_DAYS,
@@ -147,7 +172,9 @@ class MyCompressEngineSafetyTest {
         assertTrue("Zstd output should save >60% on structured JSON", committed.outputSizeBytes < payload.size / 2)
         assertFalse("Original should be moved out of active folder into Trash", docFile.exists())
 
-        // 2. Verify Trash lists the item and restores it byte-identically within 7 days
+        val categoryFile = File(File(workDir, "MyCompress/Archives"), plan.targetDisplayName)
+        assertTrue("Output must live in visible MyCompress/Archives/ folder", categoryFile.exists())
+
         val itemsInTrash = trashManager.trashItems.first()
         assertEquals(1, itemsInTrash.size)
         assertEquals(7, itemsInTrash.first().daysRemaining)
@@ -157,7 +184,6 @@ class MyCompressEngineSafetyTest {
         assertTrue("Original file must exist again after restore", docFile.exists())
         assertArrayEquals("Restored file must be byte-identical to original", payload, docFile.readBytes())
 
-        // 3. Also test streaming .tar.zst verification
         val tarTemp = safeReplacer.createStagingTempFile(".tar.zst")
         archiveEngine.compressSingleToTempFile(
             sourceUri = Uri.fromFile(docFile),
@@ -188,7 +214,6 @@ class MyCompressEngineSafetyTest {
         )
         assertEquals(1, trashManager.trashItems.first().size)
 
-        // Advance clock past 7 days + 1 minute
         simulatedNowMillis += TrashManagerGateway.RETENTION_MILLIS + 60_000L
         val purgedCount = trashManager.purgeExpiredTrash()
         assertEquals(1, purgedCount)
@@ -229,8 +254,7 @@ class MyCompressEngineSafetyTest {
     }
 
     @Test
-    fun hundredTwentyTwoSampleJpgsAtQ85_compressToHalfSizeWithZeroFailuresAndZeroLostOriginals() = runTest {
-        // Generate 122 Q96 photographic JPEGs and compress all 122 at Q85 with 7-day Trash enabled
+    fun hundredTwentyTwoSampleJpgsAtQ85_compressIntoPhotosCategoryFolderWithZeroFailures() = runTest {
         val seedPhoto = File(workDir, "master_q96.jpg")
         val width = 800
         val height = 600
@@ -282,6 +306,7 @@ class MyCompressEngineSafetyTest {
                 originalSizeBytes = masterBytes.size.toLong(),
                 targetDisplayName = plan.targetDisplayName,
                 targetMimeType = plan.targetMimeType,
+                outputCategory = OutputCategory.PHOTOS,
                 tempFile = temp,
                 requireSmallerThanOriginal = false,
                 originalsPolicy = OriginalsPolicy.MOVE_TO_TRASH_7_DAYS,
@@ -294,26 +319,209 @@ class MyCompressEngineSafetyTest {
             }
         }
 
+        val photosCategoryDir = File(workDir, "MyCompress/Photos")
+        val committedCount = photosCategoryDir.listFiles()?.size ?: 0
         val ratio = totalCompressedBytes.toDouble() / totalOriginalBytes.toDouble()
         println(
-            "BATCH_122_Q85_RESULT: count=122, failures=$failures, orig=$totalOriginalBytes B, " +
-                "compressed=$totalCompressedBytes B, ratio=${String.format(java.util.Locale.US, "%.2f", ratio)}"
+            "BATCH_122_Q85_RESULT: count=122, failures=$failures, categoryOutputs=$committedCount, " +
+                "orig=$totalOriginalBytes B, compressed=$totalCompressedBytes B, " +
+                "ratio=${String.format(Locale.US, "%.2f", ratio)}"
         )
         assertEquals("0 failures across 122 sample JPGs", 0, failures)
+        assertEquals("All 122 outputs written to MyCompress/Photos/", 122, committedCount)
         assertEquals("All 122 originals preserved safely in 7-day Trash", 122, trashManager.trashItems.first().size)
-        assertTrue("122 JPGs at Q85 should compress to roughly half size (35%..68% of Q96)", ratio in 0.30..0.68)
+        assertTrue("122 JPGs at Q85 should compress to roughly half size", ratio in 0.30..0.68)
     }
 
     @Test
-    fun benchmarkMode_reportsPositiveMbPerSec() = runTest {
+    fun dualBenchmarkMode_reportsSeparateMozJpegAndTurboMbPerSec() = runTest {
         val benchmarkGateway = DeviceBenchmarkGateway(context, imageEngine)
-        val result = benchmarkGateway.runTenImageBenchmark(turboMode = true, quality = 85)
+        val result = benchmarkGateway.runDualEngineBenchmark(quality = 82)
         println(
-            "BENCHMARK_RESULT: engine=${result.engineLabel}, speed=${result.throughputMbPerSec} MB/s, " +
-                "input=${result.totalInputBytes} B, output=${result.totalOutputBytes} B, elapsed=${result.elapsedMillis} ms"
+            "BENCHMARK_RESULT: mozjpeg=${String.format(Locale.US, "%.2f", result.mozJpegMbPerSec)} MB/s " +
+                "(saved=${String.format(Locale.US, "%.1f%%", result.mozJpegSavingRatio * 100f)}, ${result.mozJpegElapsedMs} ms) | " +
+                "turbo=${String.format(Locale.US, "%.2f", result.turboMbPerSec)} MB/s " +
+                "(saved=${String.format(Locale.US, "%.1f%%", result.turboSavingRatio * 100f)}, ${result.turboElapsedMs} ms)"
         )
-        assertTrue("Expected positive MB/s throughput, got ${result.throughputMbPerSec}", result.throughputMbPerSec > 0f)
-        assertTrue(result.totalInputBytes > 0L)
-        assertTrue(result.totalOutputBytes > 0L)
+        assertTrue("Expected positive MozJPEG pass MB/s", result.mozJpegMbPerSec > 0f)
+        assertTrue("Expected positive Turbo pass MB/s", result.turboMbPerSec > 0f)
+        assertTrue(result.mozJpegSavingRatio > 0.1f)
+        assertTrue(result.turboSavingRatio > 0.1f)
+    }
+
+    @Test
+    fun videoEngine_4kDownscaleBitrateCurveAndVerification_workCleanly() {
+        // 4K landscape -> 1080p & 720p
+        assertEquals(
+            1920 to 1080,
+            videoEngine.computeTargetDimensions(3840, 2160, MaxResolution.FHD_1080P)
+        )
+        assertEquals(
+            1280 to 720,
+            videoEngine.computeTargetDimensions(3840, 2160, MaxResolution.HD_720P)
+        )
+        // 4K portrait -> 1080x1920
+        assertEquals(
+            1080 to 1920,
+            videoEngine.computeTargetDimensions(2160, 3840, MaxResolution.FHD_1080P)
+        )
+
+        // Custom bitrate override vs automatic HEVC quality curve on a 67.2 MB 30s 4K clip
+        val probed4k = ProbedVideoInfo(
+            displayWidth = 3840,
+            displayHeight = 2160,
+            durationMillis = 30_000L,
+            sourceBitrateBps = 17_920_000
+        )
+        val autoBalancedBps = videoEngine.computeTargetVideoBitrateBps(
+            probed = probed4k,
+            targetW = 1920,
+            targetH = 1080,
+            options = CompressJobOptions(preset = QualityPreset.BALANCED, quality = 82),
+            isHevc = true
+        )
+        val custom2Mbps = videoEngine.computeTargetVideoBitrateBps(
+            probed = probed4k,
+            targetW = 1920,
+            targetH = 1080,
+            options = CompressJobOptions(customVideoBitrateKbps = 2_000),
+            isHevc = true
+        )
+        assertEquals(4_000_000, autoBalancedBps)
+        assertEquals(2_000_000, custom2Mbps)
+
+        // Corrupt MP4 must fail verification cleanly without throwing
+        val badMp4 = File(workDir, "corrupt_clip.mp4").apply {
+            writeBytes(ByteArray(512) { 0x42 })
+        }
+        assertFalse(videoEngine.verifyEncodedVideo(badMp4))
+    }
+
+    @Test
+    fun liveSavingsEstimator_scalesAcrossPresetsVideoBitrateAndDuplicates() {
+        val settings = CompressSettings()
+        val video67Mb = CompressFileItem(
+            id = "v1",
+            uriString = "content://media/external/video/media/101",
+            name = "VID_20261208_165706.mp4",
+            mimeType = "video/mp4",
+            kind = MediaKind.VIDEO,
+            originalSizeBytes = 67_200_000L,
+            status = FileJobStatus.QUEUED,
+            durationMillis = 32_000L
+        )
+        val photo8Mb = CompressFileItem(
+            id = "p1",
+            uriString = "content://media/external/images/media/102",
+            name = "IMG_001.jpg",
+            mimeType = "image/jpeg",
+            kind = MediaKind.IMAGE,
+            originalSizeBytes = 8_000_000L,
+            status = FileJobStatus.QUEUED
+        )
+        val dupPhoto8Mb = photo8Mb.copy(
+            id = "p2",
+            name = "IMG_001_copy.jpg",
+            duplicateOfName = "IMG_001.jpg"
+        )
+        val files = listOf(video67Mb, photo8Mb, dupPhoto8Mb)
+
+        val baseOpts = CompressJobOptions(skipDuplicates = true)
+        val estOriginal = SavingsEstimator.estimateSavedBytes(files, baseOpts, settings, overrideQuality = 95)
+        val estHigh = SavingsEstimator.estimateSavedBytes(files, baseOpts, settings, overrideQuality = 88)
+        val estBalanced = SavingsEstimator.estimateSavedBytes(files, baseOpts, settings, overrideQuality = 82)
+        val estSmall = SavingsEstimator.estimateSavedBytes(files, baseOpts, settings, overrideQuality = 68)
+
+        assertTrue("Savings must grow monotonically from Original(95) to Small(68)", estOriginal < estHigh && estHigh < estBalanced && estBalanced < estSmall)
+
+        // Including duplicates should increase estimated saved bytes vs skipping duplicates
+        val estWithDupIncluded = SavingsEstimator.estimateSavedBytes(
+            files,
+            baseOpts.copy(skipDuplicates = false),
+            settings,
+            overrideQuality = 82
+        )
+        assertTrue(estWithDupIncluded > estBalanced)
+    }
+
+    @Test
+    fun settingsBackupJson_roundTripsAllV02PreferencesLosslessly() = runTest {
+        val storeFileName = "test_backup_${System.nanoTime()}"
+        val gateway = DataStoreSettingsGateway(context)
+        val custom = CompressSettings(
+            defaultPreset = QualityPreset.HIGH,
+            customQuality = 88,
+            defaultMaxResolution = MaxResolution.FHD_1080P,
+            turboModeEnabled = true,
+            convertPngToWebp = true,
+            keepExif = false,
+            customVideoBitrateKbps = 4_000,
+            archiveLevel = 6,
+            archiveFormat = ArchiveFormat.TAR_ZSTD,
+            originalsPolicy = OriginalsPolicy.KEEP_ORIGINAL,
+            notificationsEnabled = false,
+            skipDuplicatesByDefault = true,
+            outputBaseLabel = "Movies/MyCompress",
+            calibratedMozJpegSavingRatioQ82 = 0.66f,
+            calibratedTurboSavingRatioQ82 = 0.54f,
+            autoChargingOnly = true,
+            autoIdleOnly = true
+        )
+        assertNotNull(storeFileName)
+        gateway.updateSettings(custom)
+        val exportedJson = gateway.exportBackupJson()
+        assertTrue(exportedJson.contains("\"schemaVersion\": 2"))
+
+        // Mutate away, then restore from JSON
+        gateway.updateSettings(CompressSettings())
+        assertTrue(gateway.importBackupJson(exportedJson))
+
+        val restored = gateway.settings.first()
+        assertEquals(QualityPreset.HIGH, restored.defaultPreset)
+        assertEquals(MaxResolution.FHD_1080P, restored.defaultMaxResolution)
+        assertEquals(4_000, restored.customVideoBitrateKbps)
+        assertEquals(6, restored.archiveLevel)
+        assertEquals(ArchiveFormat.TAR_ZSTD, restored.archiveFormat)
+        assertEquals(OriginalsPolicy.KEEP_ORIGINAL, restored.originalsPolicy)
+        assertTrue(restored.autoChargingOnly)
+        assertTrue(restored.autoIdleOnly)
+    }
+
+    @Test
+    fun crashReporterDuplicateDetectionAndCorruptInput_neverCrash() = runTest {
+        // 1. Duplicate detection during file inspection + video not skipped in v0.2
+        val a = File(workDir, "photo_a.jpg").apply {
+            writeBytes(ByteArray(8192) { (it * 17).toByte() })
+        }
+        val bDup = File(workDir, "photo_a_copy.jpg").apply {
+            writeBytes(a.readBytes())
+        }
+        val videoClip = File(workDir, "VID_20261208_165706.mp4").apply {
+            writeBytes(ByteArray(4096) { (it * 13).toByte() })
+        }
+
+        val inspected = batchGateway.inspectFiles(
+            listOf(Uri.fromFile(a), Uri.fromFile(bDup), Uri.fromFile(videoClip))
+        )
+        assertEquals(3, inspected.size)
+        assertFalse(inspected[0].isDuplicate)
+        assertTrue("Identical second photo must be flagged as duplicate", inspected[1].isDuplicate)
+        assertEquals("photo_a.jpg", inspected[1].duplicateOfName)
+        assertEquals("Videos must be QUEUED (not skipped) in v0.2", FileJobStatus.QUEUED, inspected[2].status)
+        assertEquals(MediaKind.VIDEO, inspected[2].kind)
+
+        // 2. Corrupt image passed to compressSingleItemHeadless must return FAILED and record diagnostic log, never throw
+        val outcomeItem = batchGateway.compressSingleItemHeadless(
+            item = inspected[0],
+            options = CompressJobOptions(),
+            settings = CompressSettings()
+        )
+        assertEquals(FileJobStatus.FAILED, outcomeItem.status)
+        assertTrue("Original corrupt file must remain untouched", a.exists())
+        assertTrue("CrashReporter must record handled diagnostic entry", CrashReporter.getLogCount(context) >= 1)
+        val combinedLog = CrashReporter.readCombinedLogs(context)
+        assertTrue(combinedLog.contains("My Compress v0.2.0 Diagnostic Log"))
+        CrashReporter.clearLogs(context)
+        assertEquals(0, CrashReporter.getLogCount(context))
     }
 }

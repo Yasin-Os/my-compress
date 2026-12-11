@@ -5,16 +5,19 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.yasin.mycompress.diagnostics.CrashReporter
+import com.yasin.mycompress.engine.autocompress.DefaultAutoCompressGateway
 import com.yasin.mycompress.ui.contract.ArchiveFormat
+import com.yasin.mycompress.ui.contract.AutoCompressGateway
 import com.yasin.mycompress.ui.contract.BatchCompressionGateway
 import com.yasin.mycompress.ui.contract.BatchProgressSnapshot
 import com.yasin.mycompress.ui.contract.BatchRunState
 import com.yasin.mycompress.ui.contract.BenchmarkGateway
-import com.yasin.mycompress.ui.contract.BenchmarkResult
 import com.yasin.mycompress.ui.contract.BenchmarkState
 import com.yasin.mycompress.ui.contract.CompressFileItem
 import com.yasin.mycompress.ui.contract.CompressJobOptions
 import com.yasin.mycompress.ui.contract.CompressSettings
+import com.yasin.mycompress.ui.contract.DualBenchmarkResult
 import com.yasin.mycompress.ui.contract.HistoryLogItem
 import com.yasin.mycompress.ui.contract.MaxResolution
 import com.yasin.mycompress.ui.contract.MediaKind
@@ -28,6 +31,8 @@ import com.yasin.mycompress.ui.contract.StorageOverview
 import com.yasin.mycompress.ui.contract.StorageStatsGateway
 import com.yasin.mycompress.ui.contract.TrashGateway
 import com.yasin.mycompress.ui.contract.TrashItem
+import com.yasin.mycompress.ui.contract.WatchedFolderItem
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -39,15 +44,23 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.roundToInt
 
 class MyCompressViewModel(
     private val batchGateway: BatchCompressionGateway = UnwiredBatchGateway,
     private val storageGateway: StorageStatsGateway = UnwiredStorageGateway,
     private val settingsGateway: SettingsGateway = UnwiredSettingsGateway,
     private val trashGateway: TrashGateway = UnwiredTrashGateway,
+    private val autoCompressGateway: AutoCompressGateway = UnwiredAutoCompressGateway,
     private val benchmarkGateway: BenchmarkGateway = UnwiredBenchmarkGateway
 ) : ViewModel() {
+
+    private val vmErrorHandler = CrashReporter.coroutineExceptionHandler("ViewModel") {
+        _uiState.update { state -> state.copy(isInspectingSelection = false, isAutoScanRunning = false) }
+        _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage("Action failed safely — originals untouched."))
+    }
 
     private val _uiState = MutableStateFlow(MyCompressUiState())
     val uiState: StateFlow<MyCompressUiState> = _uiState.asStateFlow()
@@ -63,23 +76,23 @@ class MyCompressViewModel(
     init {
         observeGateways()
         refreshStorageStats()
-        viewModelScope.launch {
+        viewModelScope.launch(vmErrorHandler) {
             runCatching { trashGateway.purgeExpiredTrash() }
         }
     }
 
     private fun observeGateways() {
-        viewModelScope.launch {
+        viewModelScope.launch(vmErrorHandler) {
             storageGateway.savedTotals.collect { totals ->
                 _uiState.update { it.copy(savedTotals = totals) }
             }
         }
-        viewModelScope.launch {
+        viewModelScope.launch(vmErrorHandler) {
             storageGateway.recentHistory.collect { history ->
                 _uiState.update { it.copy(recentHistory = history) }
             }
         }
-        viewModelScope.launch {
+        viewModelScope.launch(vmErrorHandler) {
             settingsGateway.settings.collect { settings ->
                 _uiState.update { current ->
                     val updatedJobOptions = if (!hasInitializedJobFromSettings &&
@@ -94,7 +107,7 @@ class MyCompressViewModel(
                 }
             }
         }
-        viewModelScope.launch {
+        viewModelScope.launch(vmErrorHandler) {
             batchGateway.batchProgress.collect { snapshot ->
                 _uiState.update { current ->
                     current.copy(
@@ -110,24 +123,37 @@ class MyCompressViewModel(
                 }
             }
         }
-        viewModelScope.launch {
+        viewModelScope.launch(vmErrorHandler) {
             batchGateway.deleteConsentRequests.collect { intentSender ->
                 _uiEvents.tryEmit(MyCompressUiEvent.RequestSystemDeleteConsent(intentSender))
             }
         }
-        viewModelScope.launch {
+        viewModelScope.launch(vmErrorHandler) {
             trashGateway.trashItems.collect { items ->
                 _uiState.update { it.copy(trashItems = items) }
             }
         }
+        viewModelScope.launch(vmErrorHandler) {
+            autoCompressGateway.watchedFolders.collect { folders ->
+                _uiState.update { it.copy(watchedFolders = folders) }
+            }
+        }
+    }
+
+    fun showUserMessage(message: String) {
+        _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage(message))
+    }
+
+    fun updateBatteryOptimizationStatus(ignored: Boolean) {
+        _uiState.update { it.copy(isBatteryOptimizationIgnored = ignored) }
     }
 
     // ========================================================================
-    // Storage & Selection Actions (Unlimited file count & file size)
+    // Storage & Selection Actions (Unlimited photos, 4K+ videos, & files)
     // ========================================================================
 
     fun refreshStorageStats() {
-        viewModelScope.launch {
+        viewModelScope.launch(vmErrorHandler) {
             val overview = runCatching { storageGateway.getDeviceStorageOverview() }
                 .getOrDefault(StorageOverview())
             _uiState.update { it.copy(storageOverview = overview) }
@@ -136,34 +162,37 @@ class MyCompressViewModel(
 
     fun onFilesPicked(uris: List<Uri>) {
         if (uris.isEmpty()) return
-        viewModelScope.launch {
+        viewModelScope.launch(vmErrorHandler) {
             _uiState.update { it.copy(isInspectingSelection = true) }
             val inspected = runCatching { batchGateway.inspectFiles(uris) }
+                .onFailure { CrashReporter.recordNonFatal("onFilesPicked", it) }
                 .getOrElse {
+                    _uiState.update { s -> s.copy(isInspectingSelection = false) }
                     _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage("Could not read selected files."))
-                    emptyList()
+                    return@launch
                 }
-            applyInspectedSelection(inspected)
+            applyInspectedSelection(inspected, emptyHint = "No readable files in selection.")
         }
     }
 
     fun onFolderPicked(treeUri: Uri?) {
         if (treeUri == null) return
-        viewModelScope.launch {
+        viewModelScope.launch(vmErrorHandler) {
             _uiState.update { it.copy(isInspectingSelection = true) }
             val inspected = runCatching { batchGateway.inspectFolder(treeUri) }
+                .onFailure { CrashReporter.recordNonFatal("onFolderPicked", it) }
                 .getOrElse {
-                    _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage("Could not read selected folder."))
-                    emptyList()
+                    _uiState.update { s -> s.copy(isInspectingSelection = false) }
+                    _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage("Could not open folder."))
+                    return@launch
                 }
-            applyInspectedSelection(inspected)
+            applyInspectedSelection(inspected, emptyHint = "Selected folder is empty.")
         }
     }
 
-    private fun applyInspectedSelection(items: List<CompressFileItem>) {
-        val actionable = items.count {
-            it.kind == MediaKind.IMAGE || it.kind == MediaKind.ARCHIVE_CANDIDATE
-        }
+    private fun applyInspectedSelection(items: List<CompressFileItem>, emptyHint: String) {
+        val options = _uiState.value.settings.toJobOptions()
+        val actionable = countActionableItems(items, options.skipDuplicates)
         _uiState.update { current ->
             current.copy(
                 isInspectingSelection = false,
@@ -172,18 +201,27 @@ class MyCompressViewModel(
                 completedCount = 0,
                 totalActionableCount = actionable,
                 batchSavedBytes = 0L,
-                jobOptions = current.settings.toJobOptions()
+                jobOptions = options
             )
         }
         if (items.isNotEmpty()) {
             _uiEvents.tryEmit(MyCompressUiEvent.OpenCompressSetup)
         } else {
-            _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage("No files found in selection."))
+            _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage(emptyHint))
+        }
+    }
+
+    private fun countActionableItems(items: List<CompressFileItem>, skipDuplicates: Boolean): Int {
+        return items.count { item ->
+            val compressibleKind = item.kind == MediaKind.IMAGE ||
+                item.kind == MediaKind.VIDEO ||
+                item.kind == MediaKind.ARCHIVE_CANDIDATE
+            compressibleKind && !(skipDuplicates && item.isDuplicate)
         }
     }
 
     // ========================================================================
-    // Per-Batch Compress Screen Option Updates
+    // Per-Batch Compress Screen Option Updates (Live MB-Saved Preview)
     // ========================================================================
 
     fun selectJobPreset(preset: QualityPreset) {
@@ -203,7 +241,7 @@ class MyCompressViewModel(
     }
 
     fun setJobCustomQuality(quality: Int) {
-        val clamped = quality.coerceIn(1, 100)
+        val clamped = quality.coerceIn(10, 100)
         _uiState.update { current ->
             current.copy(
                 jobOptions = current.jobOptions.copy(
@@ -217,6 +255,12 @@ class MyCompressViewModel(
     fun setJobMaxResolution(maxResolution: MaxResolution) {
         _uiState.update { current ->
             current.copy(jobOptions = current.jobOptions.copy(maxResolution = maxResolution))
+        }
+    }
+
+    fun setJobVideoBitrateKbps(bitrateKbps: Int?) {
+        _uiState.update { current ->
+            current.copy(jobOptions = current.jobOptions.copy(customVideoBitrateKbps = bitrateKbps))
         }
     }
 
@@ -238,6 +282,16 @@ class MyCompressViewModel(
         }
     }
 
+    fun setJobSkipDuplicates(skipDuplicates: Boolean) {
+        _uiState.update { current ->
+            val newActionable = countActionableItems(current.files, skipDuplicates)
+            current.copy(
+                totalActionableCount = newActionable,
+                jobOptions = current.jobOptions.copy(skipDuplicates = skipDuplicates)
+            )
+        }
+    }
+
     fun setJobArchiveFormat(format: ArchiveFormat) {
         _uiState.update { current ->
             current.copy(jobOptions = current.jobOptions.copy(archiveFormat = format))
@@ -251,32 +305,31 @@ class MyCompressViewModel(
     fun startBatch() {
         val snapshot = _uiState.value
         if (snapshot.files.isEmpty()) return
-        if (snapshot.totalActionableCount == 0) {
+        val actionable = countActionableItems(snapshot.files, snapshot.jobOptions.skipDuplicates)
+        if (actionable == 0) {
             _uiEvents.tryEmit(
-                MyCompressUiEvent.ShowMessage(
-                    "No compressible photos or files in selection (videos come in v0.3)."
-                )
+                MyCompressUiEvent.ShowMessage("All selected files are already compressed or duplicates.")
             )
             return
         }
-        viewModelScope.launch {
-            _uiState.update { it.copy(batchState = BatchRunState.RUNNING) }
+        viewModelScope.launch(vmErrorHandler) {
+            _uiState.update { it.copy(batchState = BatchRunState.RUNNING, totalActionableCount = actionable) }
             runCatching {
                 batchGateway.startBatch(
                     items = snapshot.files,
                     options = snapshot.jobOptions,
-                    originalsPolicy = snapshot.settings.originalsPolicy,
-                    notificationsEnabled = snapshot.settings.notificationsEnabled
+                    settings = snapshot.settings
                 )
-            }.onFailure {
+            }.onFailure { err ->
+                CrashReporter.recordNonFatal("startBatch", err)
                 _uiState.update { state -> state.copy(batchState = BatchRunState.READY) }
-                _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage("Failed to start compression batch."))
+                _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage("Could not start compression."))
             }
         }
     }
 
     fun pauseBatch() {
-        viewModelScope.launch {
+        viewModelScope.launch(vmErrorHandler) {
             runCatching { batchGateway.pauseBatch() }
             _uiState.update { current ->
                 if (current.batchState == BatchRunState.RUNNING) {
@@ -289,7 +342,7 @@ class MyCompressViewModel(
     }
 
     fun resumeBatch() {
-        viewModelScope.launch {
+        viewModelScope.launch(vmErrorHandler) {
             runCatching { batchGateway.resumeBatch() }
             _uiState.update { current ->
                 if (current.batchState == BatchRunState.PAUSED) {
@@ -302,7 +355,7 @@ class MyCompressViewModel(
     }
 
     fun cancelBatch() {
-        viewModelScope.launch {
+        viewModelScope.launch(vmErrorHandler) {
             runCatching { batchGateway.cancelBatch() }
             _uiState.update { current ->
                 current.copy(batchState = BatchRunState.CANCELLED)
@@ -312,7 +365,7 @@ class MyCompressViewModel(
     }
 
     fun clearBatchList() {
-        viewModelScope.launch {
+        viewModelScope.launch(vmErrorHandler) {
             runCatching { batchGateway.clearBatch() }
             _uiState.update { current ->
                 current.copy(
@@ -327,14 +380,91 @@ class MyCompressViewModel(
     }
 
     fun onSystemDeleteConsentResult(granted: Boolean) {
-        viewModelScope.launch {
+        viewModelScope.launch(vmErrorHandler) {
             runCatching { batchGateway.onSystemDeleteConsentResult(granted) }
         }
     }
 
     // ========================================================================
-    // Persisted Settings Actions
+    // Target-Folder Auto-Compress Actions
     // ========================================================================
+
+    fun onAutoCompressFolderPicked(treeUri: Uri?) {
+        if (treeUri == null) return
+        viewModelScope.launch(vmErrorHandler) {
+            val added = autoCompressGateway.addTargetFolder(treeUri, compressExistingNow = false)
+            if (added != null) {
+                _uiEvents.tryEmit(
+                    MyCompressUiEvent.ShowMessage("Auto-compress watching ${added.displayName} (new files only).")
+                )
+            } else {
+                _uiEvents.tryEmit(
+                    MyCompressUiEvent.ShowMessage("Cannot watch restricted system folder.")
+                )
+            }
+        }
+    }
+
+    fun setWatchedFolderEnabled(folderId: String, enabled: Boolean) {
+        viewModelScope.launch(vmErrorHandler) {
+            autoCompressGateway.setFolderEnabled(folderId, enabled)
+        }
+    }
+
+    fun removeWatchedFolder(folderId: String) {
+        viewModelScope.launch(vmErrorHandler) {
+            autoCompressGateway.removeTargetFolder(folderId)
+            _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage("Removed folder from auto-compress."))
+        }
+    }
+
+    fun runAutoCompressScanNow() {
+        if (_uiState.value.isAutoScanRunning) return
+        viewModelScope.launch(vmErrorHandler) {
+            _uiState.update { it.copy(isAutoScanRunning = true) }
+            val compressedCount = runCatching { autoCompressGateway.runImmediateScan() }
+                .getOrDefault(0)
+            _uiState.update { it.copy(isAutoScanRunning = false) }
+            refreshStorageStats()
+            val msg = if (compressedCount > 0) {
+                "Auto-compressed $compressedCount new file(s)."
+            } else {
+                "No new files found in watched folders."
+            }
+            _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage(msg))
+        }
+    }
+
+    // ========================================================================
+    // Output Category Folder & Persisted Settings Actions
+    // ========================================================================
+
+    fun onOutputBaseFolderPicked(treeUri: Uri?) {
+        if (treeUri == null) return
+        val folderName = DefaultAutoCompressGateway.resolveReadableFolderName(treeUri, null)
+        val label = if (folderName.endsWith("MyCompress", ignoreCase = true)) {
+            folderName
+        } else {
+            "$folderName/MyCompress"
+        }
+        persistSettings {
+            it.copy(
+                outputBaseTreeUri = treeUri.toString(),
+                outputBaseLabel = label
+            )
+        }
+        _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage("Output folder set to $label"))
+    }
+
+    fun resetOutputBaseFolderToDefault() {
+        persistSettings {
+            it.copy(
+                outputBaseTreeUri = null,
+                outputBaseLabel = "Download/MyCompress"
+            )
+        }
+        _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage("Output reset to Download/MyCompress"))
+    }
 
     fun updateDefaultPreset(preset: QualityPreset) {
         persistSettings { current ->
@@ -348,7 +478,7 @@ class MyCompressViewModel(
     }
 
     fun updateDefaultCustomQuality(quality: Int) {
-        val clamped = quality.coerceIn(1, 100)
+        val clamped = quality.coerceIn(10, 100)
         persistSettings { current ->
             current.copy(defaultPreset = QualityPreset.CUSTOM, customQuality = clamped)
         }
@@ -356,6 +486,10 @@ class MyCompressViewModel(
 
     fun updateDefaultMaxResolution(resolution: MaxResolution) {
         persistSettings { it.copy(defaultMaxResolution = resolution) }
+    }
+
+    fun updateDefaultVideoBitrateKbps(bitrateKbps: Int?) {
+        persistSettings { it.copy(customVideoBitrateKbps = bitrateKbps) }
     }
 
     fun updateDefaultTurboMode(enabled: Boolean) {
@@ -368,6 +502,10 @@ class MyCompressViewModel(
 
     fun updateDefaultKeepExif(keepExif: Boolean) {
         persistSettings { it.copy(keepExif = keepExif) }
+    }
+
+    fun updateDefaultSkipDuplicates(skipDuplicates: Boolean) {
+        persistSettings { it.copy(skipDuplicatesByDefault = skipDuplicates) }
     }
 
     fun updateArchiveLevel(level: Int) {
@@ -387,6 +525,52 @@ class MyCompressViewModel(
         persistSettings { it.copy(notificationsEnabled = enabled) }
     }
 
+    fun updateAutoChargingOnly(chargingOnly: Boolean) {
+        persistSettings { it.copy(autoChargingOnly = chargingOnly) }
+        viewModelScope.launch(vmErrorHandler) {
+            autoCompressGateway.syncWorkSchedule(chargingOnly, _uiState.value.settings.autoIdleOnly)
+        }
+    }
+
+    fun updateAutoIdleOnly(idleOnly: Boolean) {
+        persistSettings { it.copy(autoIdleOnly = idleOnly) }
+        viewModelScope.launch(vmErrorHandler) {
+            autoCompressGateway.syncWorkSchedule(_uiState.value.settings.autoChargingOnly, idleOnly)
+        }
+    }
+
+    fun exportSettingsBackup(writeJsonToDestination: suspend (String) -> Boolean) {
+        viewModelScope.launch(vmErrorHandler) {
+            val ok = withContext(Dispatchers.IO) {
+                val json = settingsGateway.exportBackupJson()
+                writeJsonToDestination(json)
+            }
+            _uiEvents.tryEmit(
+                MyCompressUiEvent.ShowMessage(
+                    if (ok) "Settings backup exported." else "Could not export settings."
+                )
+            )
+        }
+    }
+
+    fun importSettingsBackup(readJsonFromSource: suspend () -> String?) {
+        viewModelScope.launch(vmErrorHandler) {
+            val ok = withContext(Dispatchers.IO) {
+                val json = readJsonFromSource() ?: return@withContext false
+                settingsGateway.importBackupJson(json)
+            }
+            if (ok) {
+                val s = _uiState.value.settings
+                autoCompressGateway.syncWorkSchedule(s.autoChargingOnly, s.autoIdleOnly)
+            }
+            _uiEvents.tryEmit(
+                MyCompressUiEvent.ShowMessage(
+                    if (ok) "Settings restored from backup." else "Invalid settings backup file."
+                )
+            )
+        }
+    }
+
     private fun persistSettings(transform: (CompressSettings) -> CompressSettings) {
         val updated = transform(_uiState.value.settings)
         _uiState.update { state ->
@@ -397,21 +581,21 @@ class MyCompressViewModel(
             }
             state.copy(settings = updated, jobOptions = syncJob)
         }
-        viewModelScope.launch {
+        viewModelScope.launch(vmErrorHandler) {
             runCatching { settingsGateway.updateSettings(updated) }
         }
     }
 
     // ========================================================================
-    // Trash & Benchmark Actions
+    // Trash & Dual-Engine Benchmark Actions
     // ========================================================================
 
     fun restoreFromTrash(trashItemId: String) {
-        viewModelScope.launch {
+        viewModelScope.launch(vmErrorHandler) {
             val restored = runCatching { trashGateway.restoreFromTrash(trashItemId) }
                 .getOrDefault(false)
             val msg = if (restored) {
-                "Original file restored from Trash."
+                "Original restored from Trash."
             } else {
                 "Could not restore file from Trash."
             }
@@ -423,46 +607,57 @@ class MyCompressViewModel(
     fun runBenchmark() {
         val current = _uiState.value
         if (current.benchmark.isRunning) return
-        val turbo = current.settings.turboModeEnabled
         val quality = current.settings.effectiveQuality
-        viewModelScope.launch {
+        viewModelScope.launch(vmErrorHandler) {
             _uiState.update {
                 it.copy(
                     benchmark = BenchmarkState(
                         isRunning = true,
-                        throughputMbPerSec = it.benchmark.throughputMbPerSec,
-                        engineLabel = if (turbo) "Turbo (libjpeg-turbo)" else "MozJPEG JNI",
-                        message = "Compressing 10 sample photos on device…"
+                        lastResult = it.benchmark.lastResult,
+                        message = "Testing MozJPEG & Turbo on 10 photos…"
                     )
                 )
             }
-            runCatching { benchmarkGateway.runTenImageBenchmark(turboMode = turbo, quality = quality) }
-                .onSuccess { result ->
-                    val ratioPct = if (result.totalInputBytes > 0L) {
-                        ((result.totalInputBytes - result.totalOutputBytes) * 100L / result.totalInputBytes)
-                            .coerceAtLeast(0L)
-                    } else {
-                        0L
+            runCatching { benchmarkGateway.runDualEngineBenchmark(quality = quality) }
+                .onSuccess { res ->
+                    val mozPct = (res.mozJpegSavingRatio * 100f).roundToInt()
+                    val turboPct = (res.turboSavingRatio * 100f).roundToInt()
+                    val summary = String.format(
+                        Locale.US,
+                        "MozJPEG %.1f MB/s (−%d%%) · Turbo %.1f MB/s (−%d%%)",
+                        res.mozJpegMbPerSec,
+                        mozPct,
+                        res.turboMbPerSec,
+                        turboPct
+                    )
+                    // Calibrate live savings estimator anchor at Q82 using measured device ratios
+                    val qAdjust = (quality - 82) * 0.0115f
+                    val calibratedMozQ82 = (res.mozJpegSavingRatio + qAdjust).coerceIn(0.30f, 0.82f)
+                    val calibratedTurboQ82 = (res.turboSavingRatio + qAdjust).coerceIn(0.25f, 0.78f)
+                    persistSettings { s ->
+                        s.copy(
+                            calibratedMozJpegSavingRatioQ82 = calibratedMozQ82,
+                            calibratedTurboSavingRatioQ82 = calibratedTurboQ82
+                        )
                     }
-                    val formattedSpeed = String.format(Locale.US, "%.1f MB/s", result.throughputMbPerSec)
                     _uiState.update {
                         it.copy(
                             benchmark = BenchmarkState(
                                 isRunning = false,
-                                throughputMbPerSec = result.throughputMbPerSec,
-                                engineLabel = result.engineLabel,
-                                message = "${result.engineLabel}: $formattedSpeed (~$ratioPct% saved across 10 sample images in ${result.elapsedMillis} ms)"
+                                lastResult = res,
+                                message = summary
                             )
                         )
                     }
                 }
-                .onFailure {
+                .onFailure { err ->
+                    CrashReporter.recordNonFatal("runBenchmark", err)
                     _uiState.update {
                         it.copy(
                             benchmark = BenchmarkState(
                                 isRunning = false,
-                                throughputMbPerSec = null,
-                                message = "Benchmark failed to complete."
+                                lastResult = it.benchmark.lastResult,
+                                message = "Benchmark could not complete on this device."
                             )
                         )
                     }
@@ -475,6 +670,7 @@ class MyCompressViewModel(
         private val storageGateway: StorageStatsGateway = UnwiredStorageGateway,
         private val settingsGateway: SettingsGateway = UnwiredSettingsGateway,
         private val trashGateway: TrashGateway = UnwiredTrashGateway,
+        private val autoCompressGateway: AutoCompressGateway = UnwiredAutoCompressGateway,
         private val benchmarkGateway: BenchmarkGateway = UnwiredBenchmarkGateway
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
@@ -485,6 +681,7 @@ class MyCompressViewModel(
                 storageGateway = storageGateway,
                 settingsGateway = settingsGateway,
                 trashGateway = trashGateway,
+                autoCompressGateway = autoCompressGateway,
                 benchmarkGateway = benchmarkGateway
             ) as T
         }
@@ -499,8 +696,7 @@ private object UnwiredBatchGateway : BatchCompressionGateway {
     override suspend fun startBatch(
         items: List<CompressFileItem>,
         options: CompressJobOptions,
-        originalsPolicy: OriginalsPolicy,
-        notificationsEnabled: Boolean
+        settings: CompressSettings
     ) = Unit
     override suspend fun pauseBatch() = Unit
     override suspend fun resumeBatch() = Unit
@@ -518,6 +714,8 @@ private object UnwiredStorageGateway : StorageStatsGateway {
 private object UnwiredSettingsGateway : SettingsGateway {
     override val settings: Flow<CompressSettings> = emptyFlow()
     override suspend fun updateSettings(settings: CompressSettings) = Unit
+    override suspend fun exportBackupJson(): String = "{}"
+    override suspend fun importBackupJson(jsonText: String): Boolean = false
 }
 
 private object UnwiredTrashGateway : TrashGateway {
@@ -526,7 +724,16 @@ private object UnwiredTrashGateway : TrashGateway {
     override suspend fun purgeExpiredTrash(): Int = 0
 }
 
+private object UnwiredAutoCompressGateway : AutoCompressGateway {
+    override val watchedFolders: Flow<List<WatchedFolderItem>> = emptyFlow()
+    override suspend fun addTargetFolder(treeUri: Uri, compressExistingNow: Boolean): WatchedFolderItem? = null
+    override suspend fun setFolderEnabled(folderId: String, enabled: Boolean) = Unit
+    override suspend fun removeTargetFolder(folderId: String) = Unit
+    override suspend fun runImmediateScan(): Int = 0
+    override suspend fun syncWorkSchedule(chargingOnly: Boolean, idleOnly: Boolean) = Unit
+}
+
 private object UnwiredBenchmarkGateway : BenchmarkGateway {
-    override suspend fun runTenImageBenchmark(turboMode: Boolean, quality: Int): BenchmarkResult =
-        BenchmarkResult(0f, "Unwired", 0L, 0L, 0L)
+    override suspend fun runDualEngineBenchmark(quality: Int): DualBenchmarkResult =
+        DualBenchmarkResult(0f, 0f, 0L, 0f, 0f, 0L)
 }

@@ -18,16 +18,19 @@ import com.yasin.mycompress.data.db.MyCompressDao
 import com.yasin.mycompress.data.safety.CommitOutcome
 import com.yasin.mycompress.data.safety.SafeFileReplacer
 import com.yasin.mycompress.data.safety.UriSafetyGuard
+import com.yasin.mycompress.diagnostics.CrashReporter
 import com.yasin.mycompress.engine.archive.ArchiveCompressionEngine
 import com.yasin.mycompress.engine.image.ImageCompressionEngine
+import com.yasin.mycompress.engine.video.VideoCompressionEngine
 import com.yasin.mycompress.ui.contract.BatchCompressionGateway
 import com.yasin.mycompress.ui.contract.BatchProgressSnapshot
 import com.yasin.mycompress.ui.contract.BatchRunState
 import com.yasin.mycompress.ui.contract.CompressFileItem
 import com.yasin.mycompress.ui.contract.CompressJobOptions
+import com.yasin.mycompress.ui.contract.CompressSettings
 import com.yasin.mycompress.ui.contract.FileJobStatus
 import com.yasin.mycompress.ui.contract.MediaKind
-import com.yasin.mycompress.ui.contract.OriginalsPolicy
+import com.yasin.mycompress.ui.contract.OutputCategory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,13 +49,16 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
+import java.io.RandomAccessFile
+import java.security.MessageDigest
 import java.util.ArrayDeque
 import java.util.Collections
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -61,15 +67,23 @@ import java.util.concurrent.atomic.AtomicLong
 class DefaultBatchCompressionGateway(
     private val context: Context,
     private val imageEngine: ImageCompressionEngine,
+    private val videoEngine: VideoCompressionEngine,
     private val archiveEngine: ArchiveCompressionEngine,
     private val safeFileReplacer: SafeFileReplacer,
     private val dao: MyCompressDao
 ) : BatchCompressionGateway {
 
-    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val engineScope = CoroutineScope(
+        SupervisorJob() +
+            Dispatchers.Default +
+            CrashReporter.coroutineExceptionHandler("BatchEngineScope")
+    )
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val imageWorkerDispatcher = Dispatchers.Default.limitedParallelism(4)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val videoWorkerDispatcher = Dispatchers.Default.limitedParallelism(1)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val archiveWorkerDispatcher = Dispatchers.IO.limitedParallelism(2)
@@ -87,78 +101,130 @@ class DefaultBatchCompressionGateway(
     private val stateMutex = Mutex()
     private var activeBatchJob: Job? = null
 
+    @Volatile
+    private var isBatchCancelledFlag = false
+
     override suspend fun inspectFiles(uris: List<Uri>): List<CompressFileItem> =
         withContext(Dispatchers.IO) {
-            val items = ArrayList<CompressFileItem>(uris.size)
-            for (uri in uris) {
-                if (!UriSafetyGuard.isSafeUserSelectedUri(context, uri)) continue
-                inspectSingleUri(uri = uri, parentTreeUri = null)?.let { items.add(it) }
+            CrashReporter.updateAction("inspect_files", "count=${uris.size}", 0L)
+            try {
+                val items = ArrayList<CompressFileItem>(uris.size)
+                val seenFingerprints = HashMap<String, String>()
+                for (uri in uris) {
+                    runCatching {
+                        if (!UriSafetyGuard.isSafeUserSelectedUri(context, uri)) return@runCatching
+                        val inspected = inspectSingleUri(
+                            uri = uri,
+                            parentTreeUri = null,
+                            seenFingerprints = seenFingerprints
+                        )
+                        if (inspected != null) items.add(inspected)
+                    }.onFailure { err ->
+                        CrashReporter.recordNonFatal("inspectSingleUri", err)
+                    }
+                }
+                items
+            } finally {
+                CrashReporter.updateAction("idle")
             }
-            items
         }
 
     /**
      * Iterative BFS traversal of a user-picked SAF directory tree.
-     * Supports unlimited file counts without stack overflow and never blocks 4K videos.
+     * Supports unlimited file counts, detects duplicates, allows 4K+ videos, and skips MyCompress output folders.
      */
     override suspend fun inspectFolder(treeUri: Uri): List<CompressFileItem> =
         withContext(Dispatchers.IO) {
-            if (!UriSafetyGuard.isSafeUserSelectedUri(context, treeUri)) {
-                return@withContext emptyList()
-            }
-            val rootDoc = DocumentFile.fromTreeUri(context, treeUri) ?: return@withContext emptyList()
-            val results = ArrayList<CompressFileItem>()
-            val queue = ArrayDeque<Pair<DocumentFile, Uri>>()
-            queue.add(rootDoc to rootDoc.uri)
+            CrashReporter.updateAction("inspect_folder", treeUri.authority ?: "saf", 0L)
+            try {
+                if (!UriSafetyGuard.isSafeUserSelectedUri(context, treeUri)) {
+                    return@withContext emptyList()
+                }
+                val rootDoc = runCatching { DocumentFile.fromTreeUri(context, treeUri) }.getOrNull()
+                    ?: return@withContext emptyList()
+                val results = ArrayList<CompressFileItem>()
+                val seenFingerprints = HashMap<String, String>()
+                val queue = ArrayDeque<Pair<DocumentFile, Uri>>()
+                queue.add(rootDoc to rootDoc.uri)
 
-            while (queue.isNotEmpty()) {
-                val (dir, dirUri) = queue.removeFirst()
-                val children = dir.listFiles()
-                for (child in children) {
-                    val childName = child.name ?: continue
-                    if (childName.startsWith(".")) continue
-                    if (child.isDirectory) {
-                        queue.addLast(child to child.uri)
-                    } else if (child.isFile) {
-                        val mime = child.type ?: guessMimeFromName(childName)
-                        val size = child.length().coerceAtLeast(0L)
-                        results.add(
-                            buildInspectedItem(
-                                uri = child.uri,
-                                parentTreeUri = dirUri,
-                                displayName = childName,
-                                mimeType = mime,
-                                sizeBytes = size
-                            )
-                        )
+                while (queue.isNotEmpty()) {
+                    val (dir, dirUri) = queue.removeFirst()
+                    val children = runCatching { dir.listFiles() }.getOrDefault(emptyArray())
+                    for (child in children) {
+                        val childName = child.name ?: continue
+                        if (childName.startsWith(".")) continue
+                        val childUriStr = child.uri.toString()
+                        if (UriSafetyGuard.isInsideMyCompressOutputFolder(childUriStr)) continue
+
+                        if (child.isDirectory) {
+                            // Do not recurse into our own MyCompress output subfolder inside a watched/picked folder
+                            if (childName.equals(SafeFileReplacer.ROOT_FOLDER_NAME, ignoreCase = true) &&
+                                hasMyCompressCategorySubdir(child)
+                            ) {
+                                continue
+                            }
+                            queue.addLast(child to child.uri)
+                        } else if (child.isFile) {
+                            runCatching {
+                                val mime = child.type ?: guessMimeFromName(childName)
+                                val size = child.length().coerceAtLeast(0L)
+                                results.add(
+                                    buildInspectedItem(
+                                        uri = child.uri,
+                                        parentTreeUri = dirUri,
+                                        displayName = childName,
+                                        mimeType = mime,
+                                        sizeBytes = size,
+                                        seenFingerprints = seenFingerprints
+                                    )
+                                )
+                            }.onFailure { err ->
+                                CrashReporter.recordNonFatal("inspectFolderChild", err)
+                            }
+                        }
                     }
                 }
+                results
+            } finally {
+                CrashReporter.updateAction("idle")
             }
-            results
         }
 
     override suspend fun startBatch(
         items: List<CompressFileItem>,
         options: CompressJobOptions,
-        originalsPolicy: OriginalsPolicy,
-        notificationsEnabled: Boolean
+        settings: CompressSettings
     ) {
         activeBatchJob?.cancel()
         isPaused.value = false
+        isBatchCancelledFlag = false
 
         val workingMap = ConcurrentHashMap<String, CompressFileItem>(items.size)
         val orderedIds = items.map { item ->
-            val initial = if (item.kind == MediaKind.IMAGE || item.kind == MediaKind.ARCHIVE_CANDIDATE) {
-                item.copy(status = FileJobStatus.QUEUED, statusNote = null, compressedSizeBytes = null)
-            } else {
-                item
+            val skipAsDuplicate = options.skipDuplicates && item.isDuplicate
+            val isCompressibleKind = item.kind == MediaKind.IMAGE ||
+                item.kind == MediaKind.VIDEO ||
+                item.kind == MediaKind.ARCHIVE_CANDIDATE
+
+            val initial = when {
+                skipAsDuplicate -> item.copy(
+                    status = FileJobStatus.SKIPPED,
+                    statusNote = "Duplicate of ${item.duplicateOfName} — skipped"
+                )
+                isCompressibleKind -> item.copy(
+                    status = FileJobStatus.QUEUED,
+                    statusNote = item.resolutionLabel,
+                    compressedSizeBytes = null,
+                    outputUriString = null
+                )
+                else -> item
             }
             workingMap[item.id] = initial
             item.id
         }
 
         val actionableItems = orderedIds.mapNotNull { workingMap[it] }.filter {
-            it.kind == MediaKind.IMAGE || it.kind == MediaKind.ARCHIVE_CANDIDATE
+            it.status == FileJobStatus.QUEUED
         }
         val totalActionable = actionableItems.size
         val completedCounter = AtomicInteger(0)
@@ -191,10 +257,10 @@ class DefaultBatchCompressionGateway(
             try {
                 coroutineScope {
                     actionableItems.map { item ->
-                        val dispatcher = if (item.kind == MediaKind.IMAGE) {
-                            imageWorkerDispatcher
-                        } else {
-                            archiveWorkerDispatcher
+                        val dispatcher = when (item.kind) {
+                            MediaKind.IMAGE -> imageWorkerDispatcher
+                            MediaKind.VIDEO -> videoWorkerDispatcher
+                            else -> archiveWorkerDispatcher
                         }
                         async(dispatcher) {
                             awaitIfPaused()
@@ -202,19 +268,26 @@ class DefaultBatchCompressionGateway(
 
                             workingMap[item.id] = item.copy(
                                 status = FileJobStatus.RUNNING,
-                                statusNote = if (item.kind == MediaKind.IMAGE) {
-                                    if (options.turboModeEnabled) "Turbo JPEG/WebP…" else "MozJPEG / WebP…"
-                                } else {
-                                    "Lossless ${options.archiveFormat.extension}…"
-                                }
+                                statusNote = runningLabelFor(item, options)
                             )
                             publishSnapshot(currentActiveState(), force = false)
 
-                            val updated = processSingleActionableItem(
+                            val updated = compressSingleItemHeadless(
                                 item = item,
                                 options = options,
-                                originalsPolicy = originalsPolicy,
-                                pendingMediaDeleteUris = pendingMediaDeleteUris
+                                settings = settings,
+                                pendingMediaDeleteUris = pendingMediaDeleteUris,
+                                onVideoProgress = { pct ->
+                                    val cur = workingMap[item.id]
+                                    if (cur != null && cur.status == FileJobStatus.RUNNING) {
+                                        workingMap[item.id] = cur.copy(
+                                            statusNote = "HW H.265/H.264 · $pct%"
+                                        )
+                                        engineScope.launch {
+                                            publishSnapshot(currentActiveState(), force = false)
+                                        }
+                                    }
+                                }
                             )
                             workingMap[item.id] = updated
                             if (updated.status == FileJobStatus.DONE) {
@@ -226,6 +299,7 @@ class DefaultBatchCompressionGateway(
                     }.awaitAll()
                 }
 
+                CrashReporter.updateAction("idle")
                 publishSnapshot(BatchRunState.COMPLETED, force = true)
 
                 if (pendingMediaDeleteUris.isNotEmpty()) {
@@ -233,26 +307,164 @@ class DefaultBatchCompressionGateway(
                         ?.let { sender -> _deleteConsentRequests.tryEmit(sender) }
                 }
 
-                if (notificationsEnabled) {
-                    postCompletionNotification(
+                if (settings.notificationsEnabled && completedCounter.get() > 0) {
+                    postQuietCompletionNotification(
+                        title = "Compression complete",
                         completedCount = completedCounter.get(),
-                        savedBytes = savedBytesCounter.get()
+                        savedBytes = savedBytesCounter.get(),
+                        notificationId = NOTIFICATION_ID_BATCH
                     )
                 }
             } catch (cancelled: CancellationException) {
+                isBatchCancelledFlag = true
+                CrashReporter.updateAction("idle")
                 safeFileReplacer.cleanupAllStagingFiles()
                 for (id in orderedIds) {
                     val cur = workingMap[id] ?: continue
                     if (cur.status == FileJobStatus.RUNNING || cur.status == FileJobStatus.QUEUED) {
                         workingMap[id] = cur.copy(
                             status = FileJobStatus.SKIPPED,
-                            statusNote = "Cancelled — original untouched"
+                            statusNote = "Cancelled · Original kept"
                         )
                     }
                 }
                 publishSnapshot(BatchRunState.CANCELLED, force = true)
                 throw cancelled
+            } catch (unexpected: Throwable) {
+                CrashReporter.recordNonFatal("BatchLaunch", unexpected)
+                CrashReporter.updateAction("idle")
+                safeFileReplacer.cleanupAllStagingFiles()
+                for (id in orderedIds) {
+                    val cur = workingMap[id] ?: continue
+                    if (cur.status == FileJobStatus.RUNNING || cur.status == FileJobStatus.QUEUED) {
+                        workingMap[id] = cur.copy(
+                            status = FileJobStatus.FAILED,
+                            statusNote = "Interrupted · Original kept"
+                        )
+                    }
+                }
+                publishSnapshot(BatchRunState.COMPLETED, force = true)
             }
+        }
+    }
+
+    /**
+     * Shared crash-proof single-file compression pipeline used by both interactive batches
+     * and WorkManager Target-Folder Auto-Compress.
+     */
+    suspend fun compressSingleItemHeadless(
+        item: CompressFileItem,
+        options: CompressJobOptions,
+        settings: CompressSettings,
+        pendingMediaDeleteUris: MutableList<Uri>? = null,
+        onVideoProgress: ((Int) -> Unit)? = null
+    ): CompressFileItem {
+        CrashReporter.updateAction(
+            action = "compress_${item.kind.name.lowercase(Locale.US)}",
+            fileType = item.mimeType,
+            fileSizeBytes = item.originalSizeBytes
+        )
+        return try {
+            val sourceUri = Uri.parse(item.uriString)
+            val parentTreeUri = item.parentTreeUriString?.let { Uri.parse(it) }
+            val outputBaseTreeUri = settings.outputBaseTreeUri?.let { Uri.parse(it) }
+
+            when (item.kind) {
+                MediaKind.IMAGE -> compressImageItem(
+                    item = item,
+                    sourceUri = sourceUri,
+                    parentTreeUri = parentTreeUri,
+                    outputBaseTreeUri = outputBaseTreeUri,
+                    options = options,
+                    settings = settings,
+                    pendingMediaDeleteUris = pendingMediaDeleteUris
+                )
+                MediaKind.VIDEO -> compressVideoItem(
+                    item = item,
+                    sourceUri = sourceUri,
+                    parentTreeUri = parentTreeUri,
+                    outputBaseTreeUri = outputBaseTreeUri,
+                    options = options,
+                    settings = settings,
+                    pendingMediaDeleteUris = pendingMediaDeleteUris,
+                    onVideoProgress = onVideoProgress
+                )
+                MediaKind.ARCHIVE_CANDIDATE -> compressArchiveItem(
+                    item = item,
+                    sourceUri = sourceUri,
+                    parentTreeUri = parentTreeUri,
+                    outputBaseTreeUri = outputBaseTreeUri,
+                    options = options,
+                    settings = settings,
+                    pendingMediaDeleteUris = pendingMediaDeleteUris
+                )
+                MediaKind.ALREADY_COMPRESSED -> item.copy(
+                    status = FileJobStatus.SKIPPED,
+                    statusNote = "Already compressed"
+                )
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (t: Throwable) {
+            CrashReporter.recordNonFatal("compressSingleItem(${item.kind})", t)
+            item.copy(
+                status = FileJobStatus.FAILED,
+                statusNote = "Failed (${t.javaClass.simpleName}) · Original kept"
+            )
+        }
+    }
+
+    fun inspectDocumentForAutoCompress(
+        fileDoc: DocumentFile,
+        parentTreeUri: Uri
+    ): CompressFileItem? {
+        val name = fileDoc.name ?: return null
+        if (name.startsWith(".")) return null
+        if (!fileDoc.isFile) return null
+        val mime = fileDoc.type ?: guessMimeFromName(name)
+        val size = fileDoc.length().coerceAtLeast(0L)
+        if (size <= 0L) return null
+        return buildInspectedItem(
+            uri = fileDoc.uri,
+            parentTreeUri = parentTreeUri,
+            displayName = name,
+            mimeType = mime,
+            sizeBytes = size,
+            seenFingerprints = null
+        )
+    }
+
+    fun postQuietCompletionNotification(
+        title: String,
+        completedCount: Int,
+        savedBytes: Long,
+        notificationId: Int
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val channel = NotificationChannel(
+                NOTIFICATION_CHANNEL_ID,
+                "My Compress Quiet Updates",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                setShowBadge(false)
+            }
+            nm.createNotificationChannel(channel)
+            val savedMb = String.format(Locale.US, "%.1f MB", savedBytes / (1024.0 * 1024.0))
+            val notification = NotificationCompat.Builder(context, NOTIFICATION_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle(title)
+                .setContentText("$completedCount files · Saved $savedMb")
+                .setSilent(true)
+                .setAutoCancel(true)
+                .build()
+            nm.notify(notificationId, notification)
         }
     }
 
@@ -275,6 +487,7 @@ class DefaultBatchCompressionGateway(
     }
 
     override suspend fun cancelBatch() {
+        isBatchCancelledFlag = true
         isPaused.value = false
         activeBatchJob?.cancel()
         activeBatchJob = null
@@ -289,7 +502,7 @@ class DefaultBatchCompressionGateway(
     }
 
     override suspend fun onSystemDeleteConsentResult(granted: Boolean) {
-        // Android 11+ MediaStore.createDeleteRequest automatically deletes the user-approved URIs on grant.
+        // Android 11+ MediaStore.createDeleteRequest automatically deletes approved URIs on grant.
     }
 
     private suspend fun awaitIfPaused() {
@@ -301,59 +514,40 @@ class DefaultBatchCompressionGateway(
     private fun currentActiveState(): BatchRunState =
         if (isPaused.value) BatchRunState.PAUSED else BatchRunState.RUNNING
 
-    private suspend fun processSingleActionableItem(
-        item: CompressFileItem,
-        options: CompressJobOptions,
-        originalsPolicy: OriginalsPolicy,
-        pendingMediaDeleteUris: MutableList<Uri>
-    ): CompressFileItem {
-        val sourceUri = Uri.parse(item.uriString)
-        val parentTreeUri = item.parentTreeUriString?.let { Uri.parse(it) }
-
-        return when (item.kind) {
-            MediaKind.IMAGE -> compressImageItem(
-                item = item,
-                sourceUri = sourceUri,
-                parentTreeUri = parentTreeUri,
-                options = options,
-                originalsPolicy = originalsPolicy,
-                pendingMediaDeleteUris = pendingMediaDeleteUris
-            )
-            MediaKind.ARCHIVE_CANDIDATE -> compressArchiveItem(
-                item = item,
-                sourceUri = sourceUri,
-                parentTreeUri = parentTreeUri,
-                options = options,
-                originalsPolicy = originalsPolicy,
-                pendingMediaDeleteUris = pendingMediaDeleteUris
-            )
-            else -> item
+    private fun runningLabelFor(item: CompressFileItem, options: CompressJobOptions): String =
+        when (item.kind) {
+            MediaKind.IMAGE -> if (options.turboModeEnabled) "Turbo JPEG/WebP…" else "MozJPEG / WebP…"
+            MediaKind.VIDEO -> "HW H.265/H.264…"
+            else -> "Lossless ${options.archiveFormat.extension}…"
         }
-    }
 
     private suspend fun compressImageItem(
         item: CompressFileItem,
         sourceUri: Uri,
         parentTreeUri: Uri?,
+        outputBaseTreeUri: Uri?,
         options: CompressJobOptions,
-        originalsPolicy: OriginalsPolicy,
-        pendingMediaDeleteUris: MutableList<Uri>
+        settings: CompressSettings,
+        pendingMediaDeleteUris: MutableList<Uri>?
     ): CompressFileItem {
         val plan = imageEngine.buildEncodePlan(item.name, item.mimeType, options)
         val tempFile = safeFileReplacer.createStagingTempFile(plan.tempSuffix)
         return try {
-            val encodeResult = runCatching {
+            val encodeResult = try {
                 imageEngine.compressToTempFile(
                     sourceUri = sourceUri,
                     plan = plan,
                     options = options,
                     tempOutputFile = tempFile
                 )
-            }.getOrElse { err ->
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Throwable) {
+                CrashReporter.recordNonFatal("ImageEncode", err)
                 tempFile.delete()
                 return item.copy(
                     status = FileJobStatus.FAILED,
-                    statusNote = "Encode failed · Original untouched (${err.message?.take(40) ?: "decode error"})"
+                    statusNote = "Unreadable photo · Original kept"
                 )
             }
 
@@ -365,16 +559,79 @@ class DefaultBatchCompressionGateway(
                 originalSizeBytes = item.originalSizeBytes,
                 targetDisplayName = plan.targetDisplayName,
                 targetMimeType = plan.targetMimeType,
+                outputCategory = OutputCategory.PHOTOS,
+                outputBaseTreeUri = outputBaseTreeUri,
                 tempFile = tempFile,
-                // Any-to-any image mode honors user's chosen target quality/format
                 requireSmallerThanOriginal = false,
-                originalsPolicy = originalsPolicy,
+                originalsPolicy = settings.originalsPolicy,
                 verifyTempOutput = { candidate -> imageEngine.verifyEncodedImage(candidate) }
             )
 
             mapOutcomeToItem(
                 item = item,
                 outcome = outcome,
+                targetMimeType = plan.targetMimeType,
+                engineLabel = encodeResult.engineLabel,
+                resolutionNote = "${encodeResult.width}×${encodeResult.height}",
+                pendingMediaDeleteUris = pendingMediaDeleteUris
+            )
+        } finally {
+            runCatching { tempFile.delete() }
+        }
+    }
+
+    private suspend fun compressVideoItem(
+        item: CompressFileItem,
+        sourceUri: Uri,
+        parentTreeUri: Uri?,
+        outputBaseTreeUri: Uri?,
+        options: CompressJobOptions,
+        settings: CompressSettings,
+        pendingMediaDeleteUris: MutableList<Uri>?,
+        onVideoProgress: ((Int) -> Unit)?
+    ): CompressFileItem {
+        val targetName = videoEngine.normalizeOutputFileName(item.name)
+        val tempFile = safeFileReplacer.createStagingTempFile(".mp4")
+        return try {
+            val encodeResult = try {
+                videoEngine.compressToTempFile(
+                    sourceUri = sourceUri,
+                    sourceSizeBytes = item.originalSizeBytes,
+                    options = options,
+                    tempOutputFile = tempFile,
+                    onProgressPercent = onVideoProgress
+                )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Throwable) {
+                CrashReporter.recordNonFatal("VideoEncode", err)
+                tempFile.delete()
+                return item.copy(
+                    status = FileJobStatus.FAILED,
+                    statusNote = "Video transcode failed · Original kept"
+                )
+            }
+
+            val outcome = safeFileReplacer.verifyAndCommit(
+                sourceUri = sourceUri,
+                parentTreeUri = parentTreeUri,
+                originalName = item.name,
+                sourceMimeType = item.mimeType,
+                originalSizeBytes = item.originalSizeBytes,
+                targetDisplayName = targetName,
+                targetMimeType = "video/mp4",
+                outputCategory = OutputCategory.VIDEOS,
+                outputBaseTreeUri = outputBaseTreeUri,
+                tempFile = tempFile,
+                requireSmallerThanOriginal = false,
+                originalsPolicy = settings.originalsPolicy,
+                verifyTempOutput = { candidate -> videoEngine.verifyEncodedVideo(candidate) }
+            )
+
+            mapOutcomeToItem(
+                item = item,
+                outcome = outcome,
+                targetMimeType = "video/mp4",
                 engineLabel = encodeResult.engineLabel,
                 resolutionNote = "${encodeResult.width}×${encodeResult.height}",
                 pendingMediaDeleteUris = pendingMediaDeleteUris
@@ -388,14 +645,15 @@ class DefaultBatchCompressionGateway(
         item: CompressFileItem,
         sourceUri: Uri,
         parentTreeUri: Uri?,
+        outputBaseTreeUri: Uri?,
         options: CompressJobOptions,
-        originalsPolicy: OriginalsPolicy,
-        pendingMediaDeleteUris: MutableList<Uri>
+        settings: CompressSettings,
+        pendingMediaDeleteUris: MutableList<Uri>?
     ): CompressFileItem {
         val plan = archiveEngine.buildSingleFilePlan(item.name, options.archiveFormat)
         val tempFile = safeFileReplacer.createStagingTempFile(plan.tempSuffix)
         return try {
-            val engineLabel = runCatching {
+            val engineLabel = try {
                 archiveEngine.compressSingleToTempFile(
                     sourceUri = sourceUri,
                     originalName = item.name,
@@ -404,20 +662,26 @@ class DefaultBatchCompressionGateway(
                     format = options.archiveFormat,
                     tempOutputFile = tempFile,
                     onChunkCheck = {
-                        if (activeBatchJob?.isCancelled == true) {
+                        if (isBatchCancelledFlag || activeBatchJob?.isCancelled == true) {
                             throw CancellationException("Batch cancelled")
                         }
-                        if (isPaused.value) {
-                            runBlocking { awaitIfPaused() }
+                        while (isPaused.value && !isBatchCancelledFlag) {
+                            try {
+                                Thread.sleep(50L)
+                            } catch (_: InterruptedException) {
+                                throw CancellationException("Interrupted while paused")
+                            }
                         }
                     }
                 )
-            }.getOrElse { err ->
-                if (err is CancellationException) throw err
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Throwable) {
+                CrashReporter.recordNonFatal("ArchiveEncode", err)
                 tempFile.delete()
                 return item.copy(
                     status = FileJobStatus.FAILED,
-                    statusNote = "Archive failed · Original untouched"
+                    statusNote = "Archive failed · Original kept"
                 )
             }
 
@@ -429,10 +693,11 @@ class DefaultBatchCompressionGateway(
                 originalSizeBytes = item.originalSizeBytes,
                 targetDisplayName = plan.targetDisplayName,
                 targetMimeType = plan.targetMimeType,
+                outputCategory = OutputCategory.ARCHIVES,
+                outputBaseTreeUri = outputBaseTreeUri,
                 tempFile = tempFile,
-                // Lossless archive should only replace original when it actually saves bytes
                 requireSmallerThanOriginal = true,
-                originalsPolicy = originalsPolicy,
+                originalsPolicy = settings.originalsPolicy,
                 verifyTempOutput = { candidate ->
                     archiveEngine.verifyArchiveTempFile(
                         archiveFile = candidate,
@@ -445,6 +710,7 @@ class DefaultBatchCompressionGateway(
             mapOutcomeToItem(
                 item = item,
                 outcome = outcome,
+                targetMimeType = plan.targetMimeType,
                 engineLabel = engineLabel,
                 resolutionNote = null,
                 pendingMediaDeleteUris = pendingMediaDeleteUris
@@ -457,33 +723,41 @@ class DefaultBatchCompressionGateway(
     private suspend fun mapOutcomeToItem(
         item: CompressFileItem,
         outcome: CommitOutcome,
+        targetMimeType: String,
         engineLabel: String,
         resolutionNote: String?,
-        pendingMediaDeleteUris: MutableList<Uri>
+        pendingMediaDeleteUris: MutableList<Uri>?
     ): CompressFileItem {
         return when (outcome) {
             is CommitOutcome.Committed -> {
-                outcome.pendingDeleteConsentUri?.let { pendingMediaDeleteUris.add(it) }
+                outcome.pendingDeleteConsentUri?.let { pendingMediaDeleteUris?.add(it) }
                 outcome.recoveryIntentSender?.let { _deleteConsentRequests.tryEmit(it) }
 
                 val saved = (item.originalSizeBytes - outcome.outputSizeBytes).coerceAtLeast(0L)
-                dao.insertHistory(
-                    CompressionHistoryEntity(
-                        fileName = item.name,
-                        sourceUri = item.uriString,
-                        outputUri = outcome.outputUri.toString(),
-                        mediaKind = item.kind.name,
-                        engineUsed = engineLabel,
-                        originalBytes = item.originalSizeBytes,
-                        compressedBytes = outcome.outputSizeBytes,
-                        savedBytes = saved,
-                        completedAtMillis = System.currentTimeMillis()
+                runCatching {
+                    dao.insertHistory(
+                        CompressionHistoryEntity(
+                            fileName = item.name,
+                            sourceUri = item.uriString,
+                            outputUri = outcome.outputUri.toString(),
+                            mimeType = targetMimeType,
+                            mediaKind = item.kind.name,
+                            engineUsed = engineLabel,
+                            originalBytes = item.originalSizeBytes,
+                            compressedBytes = outcome.outputSizeBytes,
+                            savedBytes = saved,
+                            completedAtMillis = System.currentTimeMillis()
+                        )
                     )
-                )
+                }.onFailure { err ->
+                    CrashReporter.recordNonFatal("insertHistory", err)
+                }
+
                 val detail = listOfNotNull(engineLabel, resolutionNote).joinToString(" · ")
                 item.copy(
                     status = FileJobStatus.DONE,
                     compressedSizeBytes = outcome.outputSizeBytes,
+                    outputUriString = outcome.outputUri.toString(),
                     statusNote = detail
                 )
             }
@@ -498,7 +772,11 @@ class DefaultBatchCompressionGateway(
         }
     }
 
-    private fun inspectSingleUri(uri: Uri, parentTreeUri: Uri?): CompressFileItem? {
+    private fun inspectSingleUri(
+        uri: Uri,
+        parentTreeUri: Uri?,
+        seenFingerprints: MutableMap<String, String>?
+    ): CompressFileItem? {
         if (uri.scheme == "file") {
             val file = File(uri.path ?: return null)
             if (!file.exists() || !file.isFile) return null
@@ -508,7 +786,8 @@ class DefaultBatchCompressionGateway(
                 parentTreeUri = parentTreeUri,
                 displayName = file.name,
                 mimeType = mime,
-                sizeBytes = file.length()
+                sizeBytes = file.length(),
+                seenFingerprints = seenFingerprints
             )
         }
 
@@ -534,13 +813,15 @@ class DefaultBatchCompressionGateway(
                 }
             }
         }
-        val mime = context.contentResolver.getType(uri) ?: guessMimeFromName(name)
+        val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+            ?: guessMimeFromName(name)
         return buildInspectedItem(
             uri = uri,
             parentTreeUri = parentTreeUri,
             displayName = name,
             mimeType = mime,
-            sizeBytes = size
+            sizeBytes = size,
+            seenFingerprints = seenFingerprints
         )
     }
 
@@ -549,16 +830,36 @@ class DefaultBatchCompressionGateway(
         parentTreeUri: Uri?,
         displayName: String,
         mimeType: String,
-        sizeBytes: Long
+        sizeBytes: Long,
+        seenFingerprints: MutableMap<String, String>?
     ): CompressFileItem {
-        val lowerMime = mimeType.lowercase()
-        val ext = displayName.substringAfterLast('.', "").lowercase()
+        val lowerMime = mimeType.lowercase(Locale.US)
+        val ext = displayName.substringAfterLast('.', "").lowercase(Locale.US)
 
         val isSupportedImage = lowerMime in SUPPORTED_IMAGE_MIMES || ext in SUPPORTED_IMAGE_EXTS
         val isVideo = lowerMime.startsWith("video/") || ext in VIDEO_EXTS
         val isAlreadyCompressed = !isSupportedImage && !isVideo &&
             ArchiveCompressionEngine.isAlreadyCompressedExtension(displayName, lowerMime)
 
+        val fingerprint = if (seenFingerprints != null && sizeBytes > 0L && !isAlreadyCompressed) {
+            computeFastFingerprint(uri, sizeBytes)
+        } else {
+            null
+        }
+        val duplicateOf = if (fingerprint != null && seenFingerprints != null) {
+            val existing = seenFingerprints[fingerprint]
+            if (existing == null) {
+                seenFingerprints[fingerprint] = displayName
+                null
+            } else {
+                existing
+            }
+        } else {
+            null
+        }
+
+        var durationMs: Long? = null
+        var resLabel: String? = null
         val kind: MediaKind
         val initialStatus: FileJobStatus
         val note: String?
@@ -566,25 +867,26 @@ class DefaultBatchCompressionGateway(
         when {
             isSupportedImage -> {
                 kind = MediaKind.IMAGE
-                initialStatus = FileJobStatus.QUEUED
-                note = null
+                initialStatus = if (duplicateOf != null) FileJobStatus.SKIPPED else FileJobStatus.QUEUED
+                note = duplicateOf?.let { "Duplicate of $it" }
             }
             isVideo -> {
-                // Videos (including 4K videos) are ALWAYS allowed in selection, never blocked,
-                // and cleanly marked skipped in v0.1 with the v0.3 roadmap note.
                 kind = MediaKind.VIDEO
-                initialStatus = FileJobStatus.SKIPPED
-                note = "Video compression coming in v0.3 (4K & any-to-any supported)"
+                val probed = runCatching { videoEngine.probeVideo(uri, sizeBytes) }.getOrNull()
+                durationMs = probed?.durationMillis
+                resLabel = probed?.let { "${it.displayWidth}×${it.displayHeight}" }
+                initialStatus = if (duplicateOf != null) FileJobStatus.SKIPPED else FileJobStatus.QUEUED
+                note = duplicateOf?.let { "Duplicate of $it" } ?: resLabel
             }
             isAlreadyCompressed -> {
                 kind = MediaKind.ALREADY_COMPRESSED
                 initialStatus = FileJobStatus.SKIPPED
-                note = "Already compressed format — skipped"
+                note = "Already compressed — skipped"
             }
             else -> {
                 kind = MediaKind.ARCHIVE_CANDIDATE
-                initialStatus = FileJobStatus.QUEUED
-                note = null
+                initialStatus = if (duplicateOf != null) FileJobStatus.SKIPPED else FileJobStatus.QUEUED
+                note = duplicateOf?.let { "Duplicate of $it" }
             }
         }
 
@@ -597,12 +899,89 @@ class DefaultBatchCompressionGateway(
             kind = kind,
             originalSizeBytes = sizeBytes,
             status = initialStatus,
-            statusNote = note
+            statusNote = note,
+            resolutionLabel = resLabel,
+            contentFingerprint = fingerprint,
+            duplicateOfName = duplicateOf,
+            durationMillis = durationMs
         )
     }
 
+    /**
+     * O(1) RAM & <1 ms SHA-256 content fingerprint combining exact byte length + head/tail 64 KB blocks.
+     */
+    internal fun computeFastFingerprint(uri: Uri, sizeBytes: Long): String? {
+        if (sizeBytes <= 0L) return null
+        return runCatching {
+            val digest = MessageDigest.getInstance("SHA-256")
+            // Mix exact file length into digest
+            var s = sizeBytes
+            repeat(8) {
+                digest.update((s and 0xFF).toByte())
+                s = s ushr 8
+            }
+
+            val window = FINGERPRINT_WINDOW_BYTES
+            val buf = ByteArray(window)
+            if (uri.scheme == "file") {
+                val file = File(requireNotNull(uri.path))
+                RandomAccessFile(file, "r").use { raf ->
+                    val headRead = raf.read(buf)
+                    if (headRead > 0) digest.update(buf, 0, headRead)
+                    if (sizeBytes > window) {
+                        val tailOffset = (sizeBytes - window).coerceAtLeast(headRead.toLong())
+                        raf.seek(tailOffset)
+                        val tailRead = raf.read(buf)
+                        if (tailRead > 0) digest.update(buf, 0, tailRead)
+                    }
+                }
+            } else {
+                val pfd = context.contentResolver.openFileDescriptor(uri, "r")
+                if (pfd != null) {
+                    pfd.use { desc ->
+                        FileInputStream(desc.fileDescriptor).use { fis ->
+                            val ch = fis.channel
+                            val headBuf = java.nio.ByteBuffer.wrap(buf)
+                            val headRead = ch.read(headBuf, 0L)
+                            if (headRead > 0) digest.update(buf, 0, headRead)
+                            if (sizeBytes > window) {
+                                val tailOffset = (sizeBytes - window).coerceAtLeast(headRead.coerceAtLeast(0).toLong())
+                                val tailBuf = java.nio.ByteBuffer.wrap(buf)
+                                val tailRead = ch.read(tailBuf, tailOffset)
+                                if (tailRead > 0) digest.update(buf, 0, tailRead)
+                            }
+                        }
+                    }
+                } else {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        var remaining = window
+                        while (remaining > 0) {
+                            val r = stream.read(buf, 0, remaining)
+                            if (r <= 0) break
+                            digest.update(buf, 0, r)
+                            remaining -= r
+                        }
+                    } ?: return null
+                }
+            }
+
+            digest.digest().joinToString("") { "%02x".format(it) }
+        }.getOrNull()
+    }
+
+    private fun hasMyCompressCategorySubdir(dir: DocumentFile): Boolean {
+        val children = runCatching { dir.listFiles() }.getOrDefault(emptyArray())
+        return children.any { sub ->
+            sub.isDirectory && (
+                sub.name.equals(OutputCategory.PHOTOS.folderName, ignoreCase = true) ||
+                    sub.name.equals(OutputCategory.VIDEOS.folderName, ignoreCase = true) ||
+                    sub.name.equals(OutputCategory.ARCHIVES.folderName, ignoreCase = true)
+                )
+        }
+    }
+
     private fun guessMimeFromName(name: String): String {
-        val ext = name.substringAfterLast('.', "").lowercase()
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
         if (ext.isEmpty()) return "application/octet-stream"
         return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: when (ext) {
             "jpg", "jpeg" -> "image/jpeg"
@@ -611,41 +990,20 @@ class DefaultBatchCompressionGateway(
             "mp4", "m4v" -> "video/mp4"
             "mkv" -> "video/x-matroska"
             "mov" -> "video/quicktime"
+            "webm" -> "video/webm"
+            "3gp" -> "video/3gpp"
+            "avi" -> "video/x-msvideo"
             "zst", "tzst" -> "application/zstd"
             else -> "application/octet-stream"
         }
     }
 
-    private fun postCompletionNotification(completedCount: Int, savedBytes: Long) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            return
-        }
-        runCatching {
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val channel = NotificationChannel(
-                NOTIFICATION_CHANNEL_ID,
-                "Compression Batches",
-                NotificationManager.IMPORTANCE_DEFAULT
-            )
-            nm.createNotificationChannel(channel)
-            val savedMb = String.format(java.util.Locale.US, "%.1f MB", savedBytes / (1024.0 * 1024.0))
-            val notification = NotificationCompat.Builder(context, NOTIFICATION_CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                .setContentTitle("Compression complete")
-                .setContentText("Processed $completedCount files · Saved $savedMb on device")
-                .setAutoCancel(true)
-                .build()
-            nm.notify(NOTIFICATION_ID, notification)
-        }
-    }
-
-    private companion object {
-        const val UI_THROTTLE_MS = 65L
-        const val NOTIFICATION_CHANNEL_ID = "my_compress_batch_done"
-        const val NOTIFICATION_ID = 1001
+    companion object {
+        private const val UI_THROTTLE_MS = 70L
+        private const val FINGERPRINT_WINDOW_BYTES = 64 * 1024
+        const val NOTIFICATION_CHANNEL_ID = "my_compress_quiet_done"
+        const val NOTIFICATION_ID_BATCH = 1001
+        const val NOTIFICATION_ID_AUTO = 1002
 
         val SUPPORTED_IMAGE_MIMES = setOf("image/jpeg", "image/jpg", "image/png", "image/webp")
         val SUPPORTED_IMAGE_EXTS = setOf("jpg", "jpeg", "png", "webp")

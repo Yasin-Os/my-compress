@@ -1,0 +1,411 @@
+package com.yasin.mycompress.engine.autocompress
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.MediaStore
+import android.provider.Settings
+import androidx.documentfile.provider.DocumentFile
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import com.yasin.mycompress.data.db.MyCompressDao
+import com.yasin.mycompress.data.db.SeenFolderFileEntity
+import com.yasin.mycompress.data.db.WatchedFolderEntity
+import com.yasin.mycompress.data.safety.SafeFileReplacer
+import com.yasin.mycompress.data.safety.UriSafetyGuard
+import com.yasin.mycompress.diagnostics.CrashReporter
+import com.yasin.mycompress.engine.batch.DefaultBatchCompressionGateway
+import com.yasin.mycompress.ui.contract.AutoCompressGateway
+import com.yasin.mycompress.ui.contract.FileJobStatus
+import com.yasin.mycompress.ui.contract.MediaKind
+import com.yasin.mycompress.ui.contract.OutputCategory
+import com.yasin.mycompress.ui.contract.SettingsGateway
+import com.yasin.mycompress.ui.contract.WatchedFolderItem
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.util.ArrayDeque
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+object BatteryOptimizationHelper {
+    fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+        return runCatching {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
+        }.getOrDefault(false)
+    }
+
+    fun buildBatteryExemptionIntent(context: Context): Intent {
+        return Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:${context.packageName}")
+        )
+    }
+
+    fun buildFallbackBatterySettingsIntent(): Intent {
+        return Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+    }
+}
+
+class DefaultAutoCompressGateway(
+    private val context: Context,
+    private val dao: MyCompressDao,
+    private val settingsGateway: SettingsGateway,
+    private val batchGateway: DefaultBatchCompressionGateway
+) : AutoCompressGateway {
+
+    private val scanMutex = Mutex()
+
+    override val watchedFolders: Flow<List<WatchedFolderItem>> =
+        dao.observeWatchedFolders().map { entities ->
+            entities.map { entity -> entity.toUiItem() }
+        }
+
+    override suspend fun addTargetFolder(
+        treeUri: Uri,
+        compressExistingNow: Boolean
+    ): WatchedFolderItem? = withContext(Dispatchers.IO) {
+        try {
+            if (!UriSafetyGuard.isSafeUserSelectedUri(context, treeUri)) return@withContext null
+
+            // Persist read + write SAF permission across app restarts and device reboots
+            val permFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(treeUri, permFlags)
+            }
+
+            val rootDoc = DocumentFile.fromTreeUri(context, treeUri)
+            val label = resolveReadableFolderName(treeUri, rootDoc?.name)
+            val uriStr = treeUri.toString()
+
+            val existing = dao.getWatchedFolderByUri(uriStr)
+            val folderEntity = existing?.copy(displayName = label, enabled = true)
+                ?: WatchedFolderEntity(
+                    id = UUID.randomUUID().toString(),
+                    treeUri = uriStr,
+                    displayName = label,
+                    enabled = true,
+                    addedAtMillis = System.currentTimeMillis()
+                )
+            dao.upsertWatchedFolder(folderEntity)
+
+            // Enforce the "only-new-files" rule: snapshot all files already inside this folder as seen
+            if (!compressExistingNow && existing == null && rootDoc != null) {
+                val initialDocs = listCandidateDocuments(rootDoc)
+                if (initialDocs.isNotEmpty()) {
+                    val snapshotEntities = initialDocs.map { doc ->
+                        buildSeenEntity(folderEntity.id, doc)
+                    }
+                    dao.insertSeenFiles(snapshotEntities)
+                }
+            }
+
+            val settings = settingsGateway.settings.first()
+            syncWorkSchedule(settings.autoChargingOnly, settings.autoIdleOnly)
+
+            if (compressExistingNow) {
+                scanAllEnabledFolders()
+            }
+
+            folderEntity.toUiItem()
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            CrashReporter.recordNonFatal("addTargetFolder", t)
+            null
+        }
+    }
+
+    override suspend fun setFolderEnabled(folderId: String, enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                dao.setWatchedFolderEnabled(folderId, enabled)
+                val settings = settingsGateway.settings.first()
+                syncWorkSchedule(settings.autoChargingOnly, settings.autoIdleOnly)
+            }.onFailure { CrashReporter.recordNonFatal("setFolderEnabled", it) }
+            Unit
+        }
+
+    override suspend fun removeTargetFolder(folderId: String) = withContext(Dispatchers.IO) {
+        runCatching {
+            dao.deleteSeenFilesForFolder(folderId)
+            dao.deleteWatchedFolder(folderId)
+            val settings = settingsGateway.settings.first()
+            syncWorkSchedule(settings.autoChargingOnly, settings.autoIdleOnly)
+        }.onFailure { CrashReporter.recordNonFatal("removeTargetFolder", it) }
+        Unit
+    }
+
+    override suspend fun runImmediateScan(): Int = scanAllEnabledFolders()
+
+    /**
+     * Scans all enabled target folders for NEW files not yet recorded in `watched_folder_seen_files`,
+     * compresses each new file with the user's default settings into `<base>/MyCompress/<Category>/`,
+     * backs up originals per the 7-day Trash policy, and posts a quiet summary notification.
+     */
+    suspend fun scanAllEnabledFolders(): Int = withContext(Dispatchers.IO) {
+        scanMutex.withLock {
+            try {
+                val enabledFolders = dao.getEnabledWatchedFolders()
+                if (enabledFolders.isEmpty()) return@withLock 0
+
+                val settings = settingsGateway.settings.first()
+                val options = settings.toJobOptions()
+
+                var totalCompressedInPass = 0
+                var totalSavedBytesInPass = 0L
+
+                for (folder in enabledFolders) {
+                    val treeUri = runCatching { Uri.parse(folder.treeUri) }.getOrNull() ?: continue
+                    if (!UriSafetyGuard.isSafeUserSelectedUri(context, treeUri)) continue
+                    val rootDoc = runCatching { DocumentFile.fromTreeUri(context, treeUri) }.getOrNull()
+                        ?: continue
+
+                    val seenKeys = dao.getSeenKeysForFolder(folder.id).toHashSet()
+                    val currentDocs = listCandidateDocuments(rootDoc)
+                    val newlySeenToPersist = ArrayList<SeenFolderFileEntity>()
+
+                    var folderCompressed = 0
+                    var folderSaved = 0L
+
+                    for (doc in currentDocs) {
+                        val seenEntity = buildSeenEntity(folder.id, doc)
+                        if (seenEntity.compositeKey in seenKeys) continue
+                        if (isTransientInFlightFile(seenEntity.fileName, seenEntity.sizeBytes)) continue
+
+                        val item = batchGateway.inspectDocumentForAutoCompress(
+                            fileDoc = doc,
+                            parentTreeUri = treeUri
+                        )
+                        if (item == null) {
+                            newlySeenToPersist.add(seenEntity)
+                            seenKeys.add(seenEntity.compositeKey)
+                            continue
+                        }
+
+                        if (item.kind == MediaKind.ALREADY_COMPRESSED) {
+                            newlySeenToPersist.add(seenEntity)
+                            seenKeys.add(seenEntity.compositeKey)
+                            continue
+                        }
+
+                        val outcomeItem = batchGateway.compressSingleItemHeadless(
+                            item = item,
+                            options = options,
+                            settings = settings
+                        )
+
+                        if (outcomeItem.status == FileJobStatus.DONE) {
+                            folderCompressed++
+                            folderSaved += outcomeItem.savedBytes
+                            totalCompressedInPass++
+                            totalSavedBytesInPass += outcomeItem.savedBytes
+                        }
+
+                        // Record processed file so it is never re-compressed
+                        newlySeenToPersist.add(seenEntity)
+                        seenKeys.add(seenEntity.compositeKey)
+                    }
+
+                    if (newlySeenToPersist.isNotEmpty()) {
+                        dao.insertSeenFiles(newlySeenToPersist)
+                    }
+                    dao.recordWatchedFolderScanResult(
+                        id = folder.id,
+                        addedCount = folderCompressed,
+                        addedSavedBytes = folderSaved,
+                        scanMillis = System.currentTimeMillis()
+                    )
+                }
+
+                if (totalCompressedInPass > 0 && settings.notificationsEnabled) {
+                    batchGateway.postQuietCompletionNotification(
+                        title = "Auto-compress finished",
+                        completedCount = totalCompressedInPass,
+                        savedBytes = totalSavedBytesInPass,
+                        notificationId = DefaultBatchCompressionGateway.NOTIFICATION_ID_AUTO
+                    )
+                }
+
+                totalCompressedInPass
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                CrashReporter.recordNonFatal("scanAllEnabledFolders", t)
+                0
+            } finally {
+                CrashReporter.updateAction("idle")
+            }
+        }
+    }
+
+    override suspend fun syncWorkSchedule(chargingOnly: Boolean, idleOnly: Boolean) =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val workManager = WorkManager.getInstance(context)
+                val hasEnabled = dao.getEnabledWatchedFolders().isNotEmpty()
+                if (!hasEnabled) {
+                    workManager.cancelUniqueWork(PERIODIC_WORK_NAME)
+                    workManager.cancelUniqueWork(CONTENT_TRIGGER_WORK_NAME)
+                    return@runCatching
+                }
+
+                val periodicConstraints = Constraints.Builder()
+                    .setRequiresCharging(chargingOnly)
+                    .setRequiresDeviceIdle(idleOnly)
+                    .build()
+
+                val periodicRequest = PeriodicWorkRequestBuilder<AutoCompressWorker>(
+                    15L,
+                    TimeUnit.MINUTES
+                )
+                    .setConstraints(periodicConstraints)
+                    .build()
+
+                workManager.enqueueUniquePeriodicWork(
+                    PERIODIC_WORK_NAME,
+                    ExistingPeriodicWorkPolicy.UPDATE,
+                    periodicRequest
+                )
+
+                armMediaContentTriggerWork(workManager, chargingOnly, idleOnly)
+            }.onFailure { err ->
+                // WorkManager may not be initialized in plain unit tests unless WorkManagerTestInitHelper is used
+                CrashReporter.recordNonFatal("syncWorkSchedule", err)
+            }
+            Unit
+        }
+
+    internal fun armMediaContentTriggerWork(
+        workManager: WorkManager,
+        chargingOnly: Boolean,
+        idleOnly: Boolean
+    ) {
+        runCatching {
+            val triggerConstraints = Constraints.Builder()
+                .setRequiresCharging(chargingOnly)
+                .setRequiresDeviceIdle(idleOnly)
+                .addContentUriTrigger(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true)
+                .addContentUriTrigger(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true)
+                .addContentUriTrigger(MediaStore.Files.getContentUri("external"), true)
+                .setTriggerContentUpdateDelay(3L, TimeUnit.SECONDS)
+                .setTriggerContentMaxDelay(15L, TimeUnit.SECONDS)
+                .build()
+
+            val triggerWork = OneTimeWorkRequestBuilder<AutoCompressWorker>()
+                .setConstraints(triggerConstraints)
+                .build()
+
+            workManager.enqueueUniqueWork(
+                CONTENT_TRIGGER_WORK_NAME,
+                ExistingWorkPolicy.REPLACE,
+                triggerWork
+            )
+        }
+    }
+
+    private fun listCandidateDocuments(rootDoc: DocumentFile): List<DocumentFile> {
+        val docs = ArrayList<DocumentFile>()
+        val queue = ArrayDeque<DocumentFile>()
+        queue.add(rootDoc)
+
+        while (queue.isNotEmpty()) {
+            val dir = queue.removeFirst()
+            val children = runCatching { dir.listFiles() }.getOrDefault(emptyArray())
+            for (child in children) {
+                val name = child.name ?: continue
+                if (name.startsWith(".")) continue
+                val uriStr = child.uri.toString()
+                if (UriSafetyGuard.isInsideMyCompressOutputFolder(uriStr)) continue
+
+                if (child.isDirectory) {
+                    if (name.equals(SafeFileReplacer.ROOT_FOLDER_NAME, ignoreCase = true) &&
+                        isOutputContainerDir(child)
+                    ) {
+                        continue
+                    }
+                    queue.addLast(child)
+                } else if (child.isFile) {
+                    docs.add(child)
+                }
+            }
+        }
+        return docs
+    }
+
+    private fun isOutputContainerDir(dir: DocumentFile): Boolean {
+        val sub = runCatching { dir.listFiles() }.getOrDefault(emptyArray())
+        return sub.any { child ->
+            child.isDirectory && (
+                child.name.equals(OutputCategory.PHOTOS.folderName, ignoreCase = true) ||
+                    child.name.equals(OutputCategory.VIDEOS.folderName, ignoreCase = true) ||
+                    child.name.equals(OutputCategory.ARCHIVES.folderName, ignoreCase = true)
+                )
+        }
+    }
+
+    private fun isTransientInFlightFile(fileName: String, sizeBytes: Long): Boolean {
+        if (sizeBytes <= 0L) return true
+        val lower = fileName.lowercase(Locale.US)
+        return lower.startsWith(".pending") ||
+            lower.startsWith(".trashed") ||
+            lower.endsWith(".part") ||
+            lower.endsWith(".tmp") ||
+            lower.endsWith(".crdownload") ||
+            lower.endsWith(".download")
+    }
+
+    private fun buildSeenEntity(folderId: String, doc: DocumentFile): SeenFolderFileEntity {
+        val name = doc.name ?: "file"
+        val size = doc.length().coerceAtLeast(0L)
+        val lastMod = doc.lastModified().coerceAtLeast(0L)
+        val docUriStr = doc.uri.toString()
+        val key = "$folderId|$docUriStr|$size"
+        return SeenFolderFileEntity(
+            compositeKey = key,
+            folderId = folderId,
+            documentUri = docUriStr,
+            fileName = name,
+            sizeBytes = size,
+            lastModifiedMillis = lastMod
+        )
+    }
+
+    private fun WatchedFolderEntity.toUiItem(): WatchedFolderItem = WatchedFolderItem(
+        id = id,
+        treeUriString = treeUri,
+        displayName = displayName,
+        enabled = enabled,
+        autoCompressedCount = autoCompressedCount,
+        totalSavedBytes = totalSavedBytes,
+        lastScanEpochMillis = lastScanMillis
+    )
+
+    companion object {
+        const val PERIODIC_WORK_NAME = "my_compress_target_folder_periodic"
+        const val CONTENT_TRIGGER_WORK_NAME = "my_compress_target_folder_trigger"
+
+        fun resolveReadableFolderName(treeUri: Uri, rawDocName: String?): String {
+            val decoded = runCatching { Uri.decode(treeUri.toString()) }.getOrDefault("")
+            val afterColon = decoded.substringAfterLast(':', "")
+            if (afterColon.isNotBlank() && !afterColon.startsWith("//")) {
+                return afterColon.trim('/')
+            }
+            if (!rawDocName.isNullOrBlank()) return rawDocName
+            return treeUri.lastPathSegment?.substringAfterLast('/') ?: "Selected folder"
+        }
+    }
+}

@@ -113,20 +113,14 @@ class ImageCompressionEngine(
         // Pass 2: Read EXIF orientation & metadata snapshot (if JPEG/WebP/PNG has EXIF)
         val exifSnapshot = readExifSnapshot(sourceUri)
 
-        // Pass 3: Subsampled decode into ARGB_8888 to bound peak RAM on 50MP–108MP camera photos
+        // Pass 3: Subsampled decode into ARGB_8888 to bound peak RAM on 50MP–200MP camera photos
         val sampleSize = computePowerOfTwoSampleSize(
             srcWidth = bounds.outWidth,
             srcHeight = bounds.outHeight,
             maxResolution = options.maxResolution
         )
-        val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-            inMutable = false
-        }
-        val decoded = openUriStream(sourceUri).use { stream ->
-            BitmapFactory.decodeStream(stream, null, decodeOpts)
-        } ?: throw IllegalStateException("Failed to decode source bitmap")
+        val decoded = decodeBitmapSafely(sourceUri, sampleSize)
+            ?: throw IllegalStateException("Failed to decode source bitmap")
 
         var working: Bitmap = decoded
         try {
@@ -314,12 +308,32 @@ class ImageCompressionEngine(
         }
     }
 
+    private fun decodeBitmapSafely(sourceUri: Uri, initialSampleSize: Int): Bitmap? {
+        var sample = initialSampleSize.coerceAtLeast(1)
+        repeat(3) {
+            try {
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                    inMutable = false
+                }
+                return openUriStream(sourceUri).use { stream ->
+                    BitmapFactory.decodeStream(stream, null, opts)
+                }
+            } catch (_: OutOfMemoryError) {
+                System.gc()
+                sample *= 2
+            }
+        }
+        return null
+    }
+
     private fun computePowerOfTwoSampleSize(
         srcWidth: Int,
         srcHeight: Int,
         maxResolution: MaxResolution
     ): Int {
-        val targetMax = maxResolution.maxLongEdgePx ?: return 1
+        val targetMax = maxResolution.maxLongEdgePx ?: MAX_SAFE_DECODE_LONG_EDGE_PX
         val longEdge = max(srcWidth, srcHeight)
         var sample = 1
         while (longEdge / (sample * 2) >= targetMax) {
@@ -407,6 +421,7 @@ class ImageCompressionEngine(
     }
 
     private companion object {
+        const val MAX_SAFE_DECODE_LONG_EDGE_PX = 8192
         val PRESERVED_EXIF_TAGS = listOf(
             ExifInterface.TAG_ORIENTATION,
             ExifInterface.TAG_DATETIME,

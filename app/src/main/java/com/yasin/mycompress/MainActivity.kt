@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -13,7 +14,17 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import com.yasin.mycompress.diagnostics.CrashReporter
+import com.yasin.mycompress.engine.autocompress.BatteryOptimizationHelper
+import com.yasin.mycompress.ui.components.LaunchSquashSplash
 import com.yasin.mycompress.ui.navigation.MyCompressNavHost
 import com.yasin.mycompress.ui.theme.MyCompressTheme
 import com.yasin.mycompress.ui.viewmodel.MyCompressViewModel
@@ -24,9 +35,6 @@ class MainActivity : ComponentActivity() {
         (application as MyCompressApplication).viewModelFactory
     }
 
-    /**
-     * Multi-file SAF document picker: accepts unlimited photos, documents, AND 4K/any videos.
-     */
     private val openMultipleFilesLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
@@ -40,10 +48,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /**
-     * Android Photo Picker (Android 13–15 native visual picker, zero storage permission prompt needed).
-     * Allows both images and 4K/any videos so 4K videos are never blocked.
-     */
     private val pickVisualMediaLauncher = registerForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia()
     ) { uris ->
@@ -52,35 +56,71 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /**
-     * SAF Folder Picker (OpenDocumentTree) for whole-folder batch compression.
-     */
-    private val openFolderTreeLauncher = registerForActivityResult(
+    private val openBatchFolderTreeLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { treeUri ->
         if (treeUri != null) {
-            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            runCatching { contentResolver.takePersistableUriPermission(treeUri, flags) }
+            takePersistableTreePermissionSafely(treeUri)
             viewModel.onFolderPicked(treeUri)
         }
     }
 
-    /**
-     * Android 11–15+ MediaStore.createDeleteRequest system consent dialog launcher.
-     */
+    private val openAutoCompressFolderLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            takePersistableTreePermissionSafely(treeUri)
+            viewModel.onAutoCompressFolderPicked(treeUri)
+        }
+    }
+
+    private val openOutputBaseFolderLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            takePersistableTreePermissionSafely(treeUri)
+            viewModel.onOutputBaseFolderPicked(treeUri)
+        }
+    }
+
+    private val exportSettingsJsonLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { destUri ->
+        if (destUri != null) {
+            viewModel.exportSettingsBackup { jsonText ->
+                runCatching {
+                    contentResolver.openOutputStream(destUri, "wt")?.use { out ->
+                        out.write(jsonText.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    } != null
+                }.getOrDefault(false)
+            }
+        }
+    }
+
+    private val importSettingsJsonLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { srcUri ->
+        if (srcUri != null) {
+            viewModel.importSettingsBackup {
+                runCatching {
+                    contentResolver.openInputStream(srcUri)?.use { input ->
+                        input.readBytes().toString(Charsets.UTF_8)
+                    }
+                }.getOrNull()
+            }
+        }
+    }
+
     private val mediaDeleteConsentLauncher = registerForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
         viewModel.onSystemDeleteConsentResult(result.resultCode == Activity.RESULT_OK)
     }
 
-    /**
-     * Optional Android 13+ POST_NOTIFICATIONS runtime permission launcher.
-     */
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { /* Optional convenience permission; app runs 100% without it if declined */ }
+    ) { /* App works 100% if declined */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -88,32 +128,82 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MyCompressTheme {
-                MyCompressNavHost(
-                    viewModel = viewModel,
-                    onPickPhotosAndFiles = {
-                        openMultipleFilesLauncher.launch(arrayOf("*/*"))
-                    },
-                    onPickPhotosOnly = {
-                        pickVisualMediaLauncher.launch(
-                            PickVisualMediaRequest(
-                                ActivityResultContracts.PickVisualMedia.ImageAndVideo
-                            )
-                        )
-                    },
-                    onPickFolder = {
-                        openFolderTreeLauncher.launch(null)
-                    },
-                    onRequestNotificationPermissionIfNeeded = {
-                        requestNotificationPermissionIfNeeded()
-                    },
-                    onLaunchDeleteConsent = { intentSender ->
-                        runCatching {
-                            mediaDeleteConsentLauncher.launch(
-                                IntentSenderRequest.Builder(intentSender).build()
-                            )
+                var showSplash by rememberSaveable { mutableStateOf(savedInstanceState == null) }
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    MyCompressNavHost(
+                        viewModel = viewModel,
+                        onPickPhotosAndVideos = {
+                            launchSafely("photo & video picker") {
+                                pickVisualMediaLauncher.launch(
+                                    PickVisualMediaRequest(
+                                        ActivityResultContracts.PickVisualMedia.ImageAndVideo
+                                    )
+                                )
+                            }
+                        },
+                        onPickAnyFiles = {
+                            launchSafely("file picker") {
+                                openMultipleFilesLauncher.launch(arrayOf("*/*"))
+                            }
+                        },
+                        onPickFolderForBatch = {
+                            launchSafely("folder picker") {
+                                openBatchFolderTreeLauncher.launch(null)
+                            }
+                        },
+                        onPickAutoCompressFolder = {
+                            launchSafely("folder picker") {
+                                openAutoCompressFolderLauncher.launch(null)
+                            }
+                        },
+                        onPickOutputBaseFolder = {
+                            launchSafely("output folder picker") {
+                                openOutputBaseFolderLauncher.launch(null)
+                            }
+                        },
+                        onExportSettingsBackup = {
+                            launchSafely("backup export") {
+                                exportSettingsJsonLauncher.launch("my-compress-settings.json")
+                            }
+                        },
+                        onImportSettingsBackup = {
+                            launchSafely("backup import") {
+                                importSettingsJsonLauncher.launch(
+                                    arrayOf("application/json", "text/plain", "*/*")
+                                )
+                            }
+                        },
+                        onOpenCompressedFile = { uriStr, mimeType ->
+                            openCompressedFileSafely(uriStr, mimeType)
+                        },
+                        onShareCompressedFile = { uriStr, mimeType ->
+                            shareCompressedFileSafely(uriStr, mimeType)
+                        },
+                        onShareCrashLogs = { logText ->
+                            shareCrashLogsSafely(logText)
+                        },
+                        onRequestBatteryOptimizationExemption = {
+                            requestBatteryExemptionSafely()
+                        },
+                        onRequestNotificationPermissionIfNeeded = {
+                            requestNotificationPermissionIfNeeded()
+                        },
+                        onLaunchDeleteConsent = { intentSender ->
+                            runCatching {
+                                mediaDeleteConsentLauncher.launch(
+                                    IntentSenderRequest.Builder(intentSender).build()
+                                )
+                            }.onFailure { CrashReporter.recordNonFatal("deleteConsentLaunch", it) }
                         }
+                    )
+
+                    if (showSplash) {
+                        LaunchSquashSplash(
+                            onFinished = { showSplash = false }
+                        )
                     }
-                )
+                }
             }
         }
     }
@@ -121,6 +211,88 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshStorageStats()
+        viewModel.updateBatteryOptimizationStatus(
+            BatteryOptimizationHelper.isIgnoringBatteryOptimizations(this)
+        )
+    }
+
+    private fun takePersistableTreePermissionSafely(treeUri: Uri) {
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        runCatching { contentResolver.takePersistableUriPermission(treeUri, flags) }
+    }
+
+    private inline fun launchSafely(label: String, block: () -> Unit) {
+        runCatching(block).onFailure { err ->
+            CrashReporter.recordNonFatal("launch_$label", err)
+            viewModel.showUserMessage("Could not open $label on this device.")
+        }
+    }
+
+    private fun openCompressedFileSafely(uriStr: String, mimeType: String) {
+        runCatching {
+            val uri = Uri.parse(uriStr)
+            if (uri.scheme == "file") {
+                viewModel.showUserMessage("Saved at ${uri.path}")
+                return
+            }
+            val safeMime = mimeType.ifBlank { "*/*" }
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, safeMime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(intent, "Open compressed file"))
+        }.onFailure { err ->
+            CrashReporter.recordNonFatal("openCompressedFile", err)
+            viewModel.showUserMessage("No app available to open this file type.")
+        }
+    }
+
+    private fun shareCompressedFileSafely(uriStr: String, mimeType: String) {
+        runCatching {
+            val uri = Uri.parse(uriStr)
+            if (uri.scheme == "file") {
+                viewModel.showUserMessage("Saved at ${uri.path}")
+                return
+            }
+            val safeMime = mimeType.ifBlank { "*/*" }
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = safeMime
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(intent, "Share compressed file"))
+        }.onFailure { err ->
+            CrashReporter.recordNonFatal("shareCompressedFile", err)
+            viewModel.showUserMessage("Could not share file.")
+        }
+    }
+
+    private fun shareCrashLogsSafely(logText: String) {
+        runCatching {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, "My Compress v0.2 Diagnostic Crash Log")
+                putExtra(Intent.EXTRA_TEXT, logText)
+            }
+            startActivity(Intent.createChooser(intent, "Share crash log"))
+        }.onFailure {
+            viewModel.showUserMessage("Could not open share sheet.")
+        }
+    }
+
+    private fun requestBatteryExemptionSafely() {
+        val launchedDirect = runCatching {
+            startActivity(BatteryOptimizationHelper.buildBatteryExemptionIntent(this))
+            true
+        }.getOrDefault(false)
+        if (!launchedDirect) {
+            runCatching {
+                startActivity(BatteryOptimizationHelper.buildFallbackBatterySettingsIntent())
+            }.onFailure {
+                viewModel.showUserMessage("Open Settings → Battery → allow My Compress in background.")
+            }
+        }
     }
 
     private fun requestNotificationPermissionIfNeeded() {
@@ -130,7 +302,9 @@ class MainActivity : ComponentActivity() {
                 Manifest.permission.POST_NOTIFICATIONS
             ) == PackageManager.PERMISSION_GRANTED
             if (!granted) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                runCatching {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
             }
         }
     }

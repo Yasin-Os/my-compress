@@ -1,16 +1,17 @@
-=== My Compress v0.2.0 Build Verification ===
--rw-r--r-- 1 runner runner 5.0M Dec 11 09:14 app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
--rw-r--r-- 1 runner runner 4.8M Dec 11 09:14 app/build/outputs/apk/debug/app-armeabi-v7a-debug.apk
--rw-r--r-- 1 runner runner 5.4M Dec 11 09:14 app/build/outputs/apk/debug/app-x86_64-debug.apk
-ea9912a8d9085df38f015a407338aaa50fe7b210b62f45ffe6d12e1a6bbb0e7d  dist/my-compress-v0.2-arm64-v8a-debug.apk
+=== My Compress v0.3.0 Build Verification ===
+-rw-r--r-- 1 runner runner 5.1M Dec 11 13:55 app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
+-rw-r--r-- 1 runner runner 4.9M Dec 11 13:55 app/build/outputs/apk/debug/app-armeabi-v7a-debug.apk
+-rw-r--r-- 1 runner runner 5.4M Dec 11 13:55 app/build/outputs/apk/debug/app-x86_64-debug.apk
+c7ce15311ba2250b75bca4e077a2ca1dd3b9bd6414b897653637739017ed8da9  dist/my-compress-v0.3-arm64-v8a-debug.apk
 
-=== APK Size Comparison (v0.1 vs v0.2 arm64-v8a) ===
+=== APK Size Progression (v0.1 -> v0.2 -> v0.3 arm64-v8a) ===
 v0.1 universal debug APK : 14,695,114 B (14.01 MB)
 v0.2 arm64-v8a debug APK : 5,195,971 B (4.96 MB)
-Size reduction           : -9,499,143 B (-64.6%)
+v0.3 arm64-v8a debug APK : 5,245,123 B (5.00 MB)
+Delta vs v0.2            : +49,152 B (+48.0 KB)
 
-=== v0.2 APK Entry Breakdown (Compressed in ZIP / Uncompressed) ===
-  dex         :  4,192,136 B ( 4093.9 KB) | uncomp  9,241,444 B
+=== v0.3 APK Entry Breakdown (Compressed in ZIP / Uncompressed) ===
+  dex         :  4,242,930 B ( 4143.5 KB) | uncomp  9,375,852 B
   native_so   :    895,096 B (  874.1 KB) | uncomp    895,096 B
   res_arsc    :     31,681 B (   30.9 KB) | uncomp     39,621 B
   meta_inf    :        151 B (    0.1 KB) | uncomp        162 B
@@ -42,21 +43,4 @@ uses-permission: name='com.yasin.mycompress.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMIS
   LOAD           0x000000 0x0000000000000000 0x0000000000000000 0x042b50 0x042b50 R E 0x4000
   LOAD           0x042b50 0x0000000000046b50 0x0000000000046b50 0x000890 0x000890 RW  0x4000
   LOAD           0x0433e0 0x000000000004b3e0 0x000000000004b3e0 0x000110 0x000158 RW  0x4000
-VERIFIED: ZERO network permissions present in my-compress-v0.2-arm64-v8a-debug.apk.
-
-=== Unit Tests & Benchmark Throughput ===
-MyCompressEngineSafetyTest > liveSavingsEstimator_scalesAcrossPresetsVideoBitrateAndDuplicates PASSED
-MyCompressEngineSafetyTest > dualBenchmarkMode_reportsSeparateMozJpegAndTurboMbPerSec STANDARD_OUT
-    BENCHMARK_RESULT: mozjpeg=25.74 MB/s (saved=49.6%, 641 ms) | turbo=33.16 MB/s (saved=49.6%, 498 ms)
-MyCompressEngineSafetyTest > dualBenchmarkMode_reportsSeparateMozJpegAndTurboMbPerSec PASSED
-MyCompressEngineSafetyTest > trashAutoPurge_cleansItemsAfter7Days PASSED
-MyCompressEngineSafetyTest > crashReporterDuplicateDetectionAndCorruptInput_neverCrash PASSED
-MyCompressEngineSafetyTest > failedVerification_keepsOriginalByteIdentical PASSED
-MyCompressEngineSafetyTest > settingsBackupJson_roundTripsAllV02PreferencesLosslessly PASSED
-MyCompressEngineSafetyTest > hundredTwentyTwoSampleJpgsAtQ85_compressIntoPhotosCategoryFolderWithZeroFailures STANDARD_OUT
-    BATCH_122_Q85_RESULT: count=122, failures=0, categoryOutputs=122, orig=30357626 B, compressed=16038242 B, ratio=0.53
-MyCompressEngineSafetyTest > hundredTwentyTwoSampleJpgsAtQ85_compressIntoPhotosCategoryFolderWithZeroFailures PASSED
-MyCompressEngineSafetyTest > zstdSingleAndTarZstd_compressVerifyIntoArchivesCategoryFolderAndTrashRestoresWithin7Days PASSED
-MyCompressEngineSafetyTest > imageQ85Batch_reEncodesAndVerifiesWithZeroLostOriginals PASSED
-MyCompressEngineSafetyTest > videoEngine_4kDownscaleBitrateCurveAndVerification_workCleanly PASSED
-BUILD SUCCESSFUL in 44s
+VERIFIED: ZERO network permissions present in my-compress-v0.3-arm64-v8a-debug.apk.

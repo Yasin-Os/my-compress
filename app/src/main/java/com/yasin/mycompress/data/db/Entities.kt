@@ -13,6 +13,7 @@ data class CompressionHistoryEntity(
     val fileName: String,
     val sourceUri: String,
     val outputUri: String,
+    val mimeType: String = "application/octet-stream",
     val mediaKind: String,
     val engineUsed: String,
     val originalBytes: Long,
@@ -37,9 +38,42 @@ data class TrashEntryEntity(
     val expiresAtMillis: Long
 )
 
+@Entity(
+    tableName = "watched_folders",
+    indices = [Index(value = ["treeUri"], unique = true)]
+)
+data class WatchedFolderEntity(
+    @PrimaryKey val id: String,
+    val treeUri: String,
+    val displayName: String,
+    val enabled: Boolean = true,
+    val autoCompressedCount: Int = 0,
+    val totalSavedBytes: Long = 0L,
+    val lastScanMillis: Long? = null,
+    val addedAtMillis: Long
+)
+
+/**
+ * Tracks files already present or already processed in a watched target folder
+ * to strictly enforce the "only-new-files" auto-compress rule across app restarts and reboots.
+ */
+@Entity(
+    tableName = "watched_folder_seen_files",
+    indices = [Index(value = ["folderId"])]
+)
+data class SeenFolderFileEntity(
+    @PrimaryKey val compositeKey: String,
+    val folderId: String,
+    val documentUri: String,
+    val fileName: String,
+    val sizeBytes: Long,
+    val lastModifiedMillis: Long
+)
+
 data class SavedTotalsProjection(
     val totalSavedBytes: Long?,
     val imageSavedBytes: Long?,
+    val videoSavedBytes: Long?,
     val archiveSavedBytes: Long?,
     val totalCompressedFiles: Int
 )

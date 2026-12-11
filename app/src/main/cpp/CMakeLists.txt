@@ -11,8 +11,25 @@ add_library(mozjpeg SHARED mozjpeg_jni.cpp)
 
 target_include_directories(mozjpeg PRIVATE ${CMAKE_SOURCE_DIR})
 
-# Android 15+ 16 KB ELF page alignment compliance
-target_link_options(mozjpeg PRIVATE "-Wl,-z,max-page-size=16384")
+# Size & speed optimization: strip unused decode/transform sections from libturbojpeg.a
+# while keeping Android 15+ 16 KB ELF page alignment compliance.
+target_compile_options(
+    mozjpeg
+    PRIVATE
+    "-Oz"
+    "-ffunction-sections"
+    "-fdata-sections"
+    "-fvisibility=hidden"
+)
+
+target_link_options(
+    mozjpeg
+    PRIVATE
+    "-Wl,-z,max-page-size=16384"
+    "-Wl,--gc-sections"
+    "-Wl,--exclude-libs,ALL"
+    "-Wl,-s"
+)
 
 find_library(log-lib log)
 find_library(jnigraphics-lib jnigraphics)

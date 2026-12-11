@@ -21,6 +21,7 @@ interface MyCompressDao {
         SELECT
             COALESCE(SUM(savedBytes), 0) AS totalSavedBytes,
             COALESCE(SUM(CASE WHEN mediaKind = 'IMAGE' THEN savedBytes ELSE 0 END), 0) AS imageSavedBytes,
+            COALESCE(SUM(CASE WHEN mediaKind = 'VIDEO' THEN savedBytes ELSE 0 END), 0) AS videoSavedBytes,
             COALESCE(SUM(CASE WHEN mediaKind = 'ARCHIVE_CANDIDATE' THEN savedBytes ELSE 0 END), 0) AS archiveSavedBytes,
             COUNT(*) AS totalCompressedFiles
         FROM compression_history
@@ -31,6 +32,7 @@ interface MyCompressDao {
     @Query("SELECT * FROM compression_history ORDER BY completedAtMillis DESC LIMIT 100")
     fun observeRecentHistory(): Flow<List<CompressionHistoryEntity>>
 
+    // 7-Day Trash
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTrashEntry(entry: TrashEntryEntity)
 
@@ -45,11 +47,63 @@ interface MyCompressDao {
 
     @Query("DELETE FROM trash_entries WHERE id = :id")
     suspend fun deleteTrashEntryById(id: String)
+
+    // Target-Folder Auto-Compress
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertWatchedFolder(folder: WatchedFolderEntity)
+
+    @Query("SELECT * FROM watched_folders ORDER BY addedAtMillis DESC")
+    fun observeWatchedFolders(): Flow<List<WatchedFolderEntity>>
+
+    @Query("SELECT * FROM watched_folders")
+    suspend fun getAllWatchedFolders(): List<WatchedFolderEntity>
+
+    @Query("SELECT * FROM watched_folders WHERE enabled = 1")
+    suspend fun getEnabledWatchedFolders(): List<WatchedFolderEntity>
+
+    @Query("SELECT * FROM watched_folders WHERE treeUri = :treeUri LIMIT 1")
+    suspend fun getWatchedFolderByUri(treeUri: String): WatchedFolderEntity?
+
+    @Query("UPDATE watched_folders SET enabled = :enabled WHERE id = :id")
+    suspend fun setWatchedFolderEnabled(id: String, enabled: Boolean)
+
+    @Query(
+        """
+        UPDATE watched_folders
+        SET autoCompressedCount = autoCompressedCount + :addedCount,
+            totalSavedBytes = totalSavedBytes + :addedSavedBytes,
+            lastScanMillis = :scanMillis
+        WHERE id = :id
+        """
+    )
+    suspend fun recordWatchedFolderScanResult(
+        id: String,
+        addedCount: Int,
+        addedSavedBytes: Long,
+        scanMillis: Long
+    )
+
+    @Query("DELETE FROM watched_folders WHERE id = :id")
+    suspend fun deleteWatchedFolder(id: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSeenFiles(files: List<SeenFolderFileEntity>)
+
+    @Query("SELECT compositeKey FROM watched_folder_seen_files WHERE folderId = :folderId")
+    suspend fun getSeenKeysForFolder(folderId: String): List<String>
+
+    @Query("DELETE FROM watched_folder_seen_files WHERE folderId = :folderId")
+    suspend fun deleteSeenFilesForFolder(folderId: String)
 }
 
 @Database(
-    entities = [CompressionHistoryEntity::class, TrashEntryEntity::class],
-    version = 1,
+    entities = [
+        CompressionHistoryEntity::class,
+        TrashEntryEntity::class,
+        WatchedFolderEntity::class,
+        SeenFolderFileEntity::class
+    ],
+    version = 2,
     exportSchema = false
 )
 abstract class MyCompressDatabase : RoomDatabase() {

@@ -21,6 +21,7 @@ class DeviceStorageStatsGateway(
         SavedTotals(
             totalSavedBytes = proj.totalSavedBytes ?: 0L,
             imageSavedBytes = proj.imageSavedBytes ?: 0L,
+            videoSavedBytes = proj.videoSavedBytes ?: 0L,
             archiveSavedBytes = proj.archiveSavedBytes ?: 0L,
             totalCompressedFiles = proj.totalCompressedFiles
         )
@@ -31,6 +32,8 @@ class DeviceStorageStatsGateway(
             HistoryLogItem(
                 id = entity.id,
                 fileName = entity.fileName,
+                outputUriString = entity.outputUri,
+                mimeType = entity.mimeType,
                 mediaKind = runCatching { MediaKind.valueOf(entity.mediaKind) }
                     .getOrDefault(MediaKind.IMAGE),
                 engineUsed = entity.engineUsed,
@@ -43,10 +46,12 @@ class DeviceStorageStatsGateway(
     }
 
     override suspend fun getDeviceStorageOverview(): StorageOverview = withContext(Dispatchers.IO) {
-        val statFs = StatFs(Environment.getDataDirectory().absolutePath)
-        StorageOverview(
-            totalBytes = statFs.totalBytes,
-            freeBytes = statFs.availableBytes
-        )
+        runCatching {
+            val statFs = StatFs(Environment.getDataDirectory().absolutePath)
+            StorageOverview(
+                totalBytes = statFs.totalBytes,
+                freeBytes = statFs.availableBytes
+            )
+        }.getOrDefault(StorageOverview())
     }
 }

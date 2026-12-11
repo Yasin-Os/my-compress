@@ -7,8 +7,10 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.yasin.mycompress.diagnostics.CrashReporter
 import com.yasin.mycompress.engine.autocompress.DefaultAutoCompressGateway
+import com.yasin.mycompress.engine.update.DefaultAppUpdateGateway
 import com.yasin.mycompress.ui.contract.AccentPalette
 import com.yasin.mycompress.ui.contract.AppThemeMode
+import com.yasin.mycompress.ui.contract.AppUpdateGateway
 import com.yasin.mycompress.ui.contract.ArchiveFormat
 import com.yasin.mycompress.ui.contract.AutoCompressGateway
 import com.yasin.mycompress.ui.contract.BatchCompressionGateway
@@ -33,6 +35,12 @@ import com.yasin.mycompress.ui.contract.StorageOverview
 import com.yasin.mycompress.ui.contract.StorageStatsGateway
 import com.yasin.mycompress.ui.contract.TrashGateway
 import com.yasin.mycompress.ui.contract.TrashItem
+import com.yasin.mycompress.ui.contract.UpdateCheckOutcome
+import com.yasin.mycompress.ui.contract.UpdateDownloadProgress
+import com.yasin.mycompress.ui.contract.UpdateDownloadState
+import com.yasin.mycompress.ui.contract.UpdateReleaseInfo
+import com.yasin.mycompress.ui.contract.UpdateUiState
+import com.yasin.mycompress.ui.contract.VerifiedApkOutcome
 import com.yasin.mycompress.ui.contract.WatchedFolderItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
@@ -47,6 +55,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -56,15 +65,30 @@ class MyCompressViewModel(
     private val settingsGateway: SettingsGateway = UnwiredSettingsGateway,
     private val trashGateway: TrashGateway = UnwiredTrashGateway,
     private val autoCompressGateway: AutoCompressGateway = UnwiredAutoCompressGateway,
-    private val benchmarkGateway: BenchmarkGateway = UnwiredBenchmarkGateway
+    private val benchmarkGateway: BenchmarkGateway = UnwiredBenchmarkGateway,
+    private val appUpdateGateway: AppUpdateGateway = UnwiredAppUpdateGateway,
+    private val clockMillis: () -> Long = { System.currentTimeMillis() }
 ) : ViewModel() {
 
     private val vmErrorHandler = CrashReporter.coroutineExceptionHandler("ViewModel") {
-        _uiState.update { state -> state.copy(isInspectingSelection = false, isAutoScanRunning = false) }
+        _uiState.update { state ->
+            state.copy(
+                isInspectingSelection = false,
+                isAutoScanRunning = false,
+                update = state.update.copy(isChecking = false)
+            )
+        }
         _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage("Action failed safely — originals untouched."))
     }
 
-    private val _uiState = MutableStateFlow(MyCompressUiState())
+    private val _uiState = MutableStateFlow(
+        MyCompressUiState(
+            update = UpdateUiState(
+                installedVersionName = appUpdateGateway.installedVersionName,
+                installedVersionCode = appUpdateGateway.installedVersionCode
+            )
+        )
+    )
     val uiState: StateFlow<MyCompressUiState> = _uiState.asStateFlow()
 
     private val _uiEvents = MutableSharedFlow<MyCompressUiEvent>(
@@ -74,6 +98,7 @@ class MyCompressViewModel(
     val uiEvents: SharedFlow<MyCompressUiEvent> = _uiEvents.asSharedFlow()
 
     private var hasInitializedJobFromSettings = false
+    private var hasEvaluatedLaunchUpdateCheck = false
 
     init {
         observeGateways()
@@ -106,6 +131,13 @@ class MyCompressViewModel(
                         current.jobOptions
                     }
                     current.copy(settings = settings, jobOptions = updatedJobOptions)
+                }
+
+                // Wait for persisted DataStore settings before evaluating launch auto-check so
+                // if the user turned "Check for updates" OFF, zero network packets are ever sent.
+                if (!hasEvaluatedLaunchUpdateCheck) {
+                    hasEvaluatedLaunchUpdateCheck = true
+                    maybeRunSilentLaunchUpdateCheck(settings)
                 }
             }
         }
@@ -148,6 +180,230 @@ class MyCompressViewModel(
 
     fun updateBatteryOptimizationStatus(ignored: Boolean) {
         _uiState.update { it.copy(isBatteryOptimizationIgnored = ignored) }
+    }
+
+    // ========================================================================
+    // In-App Self-Update Actions (6h Throttled Auto-Check, Manual Check, Verify & Install)
+    // ========================================================================
+
+    private fun maybeRunSilentLaunchUpdateCheck(persistedSettings: CompressSettings) {
+        if (!persistedSettings.checkUpdatesEnabled) return
+        val now = clockMillis()
+        val elapsed = now - persistedSettings.lastUpdateCheckEpochMillis
+        if (persistedSettings.lastUpdateCheckEpochMillis > 0L &&
+            elapsed in 0L until DefaultAppUpdateGateway.SIX_HOURS_MILLIS
+        ) {
+            return
+        }
+        performUpdateCheck(manual = false)
+    }
+
+    fun updateCheckUpdatesEnabled(enabled: Boolean) {
+        persistSettings { it.copy(checkUpdatesEnabled = enabled) }
+        if (!enabled) {
+            _uiState.update { state ->
+                state.copy(
+                    update = state.update.copy(
+                        isChecking = false,
+                        downloadState = UpdateDownloadState.Idle
+                    )
+                )
+            }
+        }
+    }
+
+    fun checkForUpdatesManually() {
+        val currentSettings = _uiState.value.settings
+        if (!currentSettings.checkUpdatesEnabled) {
+            // Hard rule: when toggle is OFF, make ZERO network calls
+            _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage("Turn on 'Check for updates' first."))
+            return
+        }
+        performUpdateCheck(manual = true)
+    }
+
+    private fun performUpdateCheck(manual: Boolean) {
+        val snapshot = _uiState.value
+        if (!snapshot.settings.checkUpdatesEnabled) return
+        if (snapshot.update.isChecking) return
+
+        viewModelScope.launch(vmErrorHandler) {
+            _uiState.update { it.copy(update = it.update.copy(isChecking = true)) }
+
+            val now = clockMillis()
+            val outcome = runCatching {
+                appUpdateGateway.checkForUpdate(
+                    checkUpdatesEnabled = _uiState.value.settings.checkUpdatesEnabled
+                )
+            }.getOrElse { err ->
+                UpdateCheckOutcome.Failed(err.message ?: "Error")
+            }
+
+            // Record check timestamp so launch auto-checks stay throttled to once per 6 hours
+            if (outcome !is UpdateCheckOutcome.Disabled) {
+                persistSettings { s ->
+                    val resetDismissed = if (manual) 0 else s.dismissedUpdateVersionCode
+                    s.copy(
+                        lastUpdateCheckEpochMillis = now,
+                        dismissedUpdateVersionCode = resetDismissed
+                    )
+                }
+            }
+
+            when (outcome) {
+                is UpdateCheckOutcome.UpdateAvailable -> {
+                    _uiState.update { state ->
+                        val keepReady = state.update.downloadState as? UpdateDownloadState.ReadyToInstall
+                        val nextDownloadState = if (keepReady != null &&
+                            keepReady.versionName == outcome.release.versionName &&
+                            File(keepReady.apkFilePath).exists()
+                        ) {
+                            keepReady
+                        } else {
+                            UpdateDownloadState.Idle
+                        }
+                        state.copy(
+                            update = state.update.copy(
+                                isChecking = false,
+                                availableUpdate = outcome.release,
+                                downloadState = nextDownloadState
+                            )
+                        )
+                    }
+                    if (manual) {
+                        _uiEvents.tryEmit(
+                            MyCompressUiEvent.ShowMessage("Update v${outcome.release.versionName} available!")
+                        )
+                    }
+                }
+                is UpdateCheckOutcome.UpToDate -> {
+                    _uiState.update { state ->
+                        state.copy(
+                            update = state.update.copy(
+                                isChecking = false,
+                                availableUpdate = null,
+                                downloadState = UpdateDownloadState.Idle
+                            )
+                        )
+                    }
+                    if (manual) {
+                        _uiEvents.tryEmit(
+                            MyCompressUiEvent.ShowMessage("Up to date (v${appUpdateGateway.installedVersionName}).")
+                        )
+                    }
+                }
+                is UpdateCheckOutcome.Failed -> {
+                    _uiState.update { state ->
+                        state.copy(update = state.update.copy(isChecking = false))
+                    }
+                    // Silent on launch auto-check; concise feedback only when user tapped "Check now"
+                    if (manual) {
+                        _uiEvents.tryEmit(
+                            MyCompressUiEvent.ShowMessage("Could not check for updates right now.")
+                        )
+                    }
+                }
+                is UpdateCheckOutcome.Disabled -> {
+                    _uiState.update { state ->
+                        state.copy(update = state.update.copy(isChecking = false))
+                    }
+                }
+            }
+        }
+    }
+
+    fun dismissAvailableUpdate() {
+        val versionCode = _uiState.value.update.availableUpdate?.versionCode ?: return
+        persistSettings { it.copy(dismissedUpdateVersionCode = versionCode) }
+        _uiState.update { state ->
+            state.copy(update = state.update.copy(downloadState = UpdateDownloadState.Idle))
+        }
+    }
+
+    fun startUpdateDownloadAndInstall() {
+        val snapshot = _uiState.value
+        if (!snapshot.settings.checkUpdatesEnabled) return
+        val release = snapshot.update.availableUpdate ?: return
+        val currentDownload = snapshot.update.downloadState
+        if (currentDownload is UpdateDownloadState.Downloading) return
+
+        if (currentDownload is UpdateDownloadState.ReadyToInstall &&
+            currentDownload.versionName == release.versionName &&
+            File(currentDownload.apkFilePath).exists()
+        ) {
+            _uiEvents.tryEmit(MyCompressUiEvent.InstallVerifiedUpdateApk(currentDownload.apkFilePath))
+            return
+        }
+
+        viewModelScope.launch(vmErrorHandler) {
+            _uiState.update { state ->
+                state.copy(
+                    update = state.update.copy(
+                        downloadState = UpdateDownloadState.Downloading(
+                            progressFraction = 0f,
+                            downloadedBytes = 0L,
+                            totalBytes = 0L
+                        )
+                    )
+                )
+            }
+
+            val result = appUpdateGateway.downloadAndVerifyUpdate(
+                release = release,
+                checkUpdatesEnabled = _uiState.value.settings.checkUpdatesEnabled,
+                onProgress = { prog ->
+                    _uiState.update { state ->
+                        state.copy(
+                            update = state.update.copy(
+                                downloadState = UpdateDownloadState.Downloading(
+                                    progressFraction = prog.fraction,
+                                    downloadedBytes = prog.downloadedBytes,
+                                    totalBytes = prog.totalBytes
+                                )
+                            )
+                        )
+                    }
+                }
+            )
+
+            when (result) {
+                is VerifiedApkOutcome.Verified -> {
+                    val path = result.apkFile.absolutePath
+                    _uiState.update { state ->
+                        state.copy(
+                            update = state.update.copy(
+                                downloadState = UpdateDownloadState.ReadyToInstall(
+                                    apkFilePath = path,
+                                    versionName = release.versionName
+                                )
+                            )
+                        )
+                    }
+                    _uiEvents.tryEmit(MyCompressUiEvent.InstallVerifiedUpdateApk(path))
+                }
+                is VerifiedApkOutcome.Sha256Mismatch -> {
+                    val errText = "SHA-256 verification failed — file deleted."
+                    _uiState.update { state ->
+                        state.copy(
+                            update = state.update.copy(
+                                downloadState = UpdateDownloadState.Error(errText)
+                            )
+                        )
+                    }
+                    _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage(errText))
+                }
+                is VerifiedApkOutcome.Failed -> {
+                    _uiState.update { state ->
+                        state.copy(
+                            update = state.update.copy(
+                                downloadState = UpdateDownloadState.Error(result.reason)
+                            )
+                        )
+                    }
+                    _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage(result.reason))
+                }
+            }
+        }
     }
 
     // ========================================================================
@@ -438,7 +694,7 @@ class MyCompressViewModel(
     }
 
     // ========================================================================
-    // Output Category Folder & Persisted Settings Actions
+    // Theme, Destination Folder & Persisted Settings Actions
     // ========================================================================
 
     fun updateThemeMode(mode: AppThemeMode) {
@@ -642,7 +898,6 @@ class MyCompressViewModel(
                         res.turboMbPerSec,
                         turboPct
                     )
-                    // Calibrate live savings estimator anchor at Q82 using measured device ratios
                     val qAdjust = (quality - 82) * 0.0115f
                     val calibratedMozQ82 = (res.mozJpegSavingRatio + qAdjust).coerceIn(0.30f, 0.82f)
                     val calibratedTurboQ82 = (res.turboSavingRatio + qAdjust).coerceIn(0.25f, 0.78f)
@@ -683,7 +938,8 @@ class MyCompressViewModel(
         private val settingsGateway: SettingsGateway = UnwiredSettingsGateway,
         private val trashGateway: TrashGateway = UnwiredTrashGateway,
         private val autoCompressGateway: AutoCompressGateway = UnwiredAutoCompressGateway,
-        private val benchmarkGateway: BenchmarkGateway = UnwiredBenchmarkGateway
+        private val benchmarkGateway: BenchmarkGateway = UnwiredBenchmarkGateway,
+        private val appUpdateGateway: AppUpdateGateway = UnwiredAppUpdateGateway
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -694,7 +950,8 @@ class MyCompressViewModel(
                 settingsGateway = settingsGateway,
                 trashGateway = trashGateway,
                 autoCompressGateway = autoCompressGateway,
-                benchmarkGateway = benchmarkGateway
+                benchmarkGateway = benchmarkGateway,
+                appUpdateGateway = appUpdateGateway
             ) as T
         }
     }
@@ -748,4 +1005,16 @@ private object UnwiredAutoCompressGateway : AutoCompressGateway {
 private object UnwiredBenchmarkGateway : BenchmarkGateway {
     override suspend fun runDualEngineBenchmark(quality: Int): DualBenchmarkResult =
         DualBenchmarkResult(0f, 0f, 0L, 0f, 0f, 0L)
+}
+
+private object UnwiredAppUpdateGateway : AppUpdateGateway {
+    override val installedVersionCode: Int = 4
+    override val installedVersionName: String = "0.4.0"
+    override suspend fun checkForUpdate(checkUpdatesEnabled: Boolean): UpdateCheckOutcome =
+        UpdateCheckOutcome.Disabled
+    override suspend fun downloadAndVerifyUpdate(
+        release: UpdateReleaseInfo,
+        checkUpdatesEnabled: Boolean,
+        onProgress: (UpdateDownloadProgress) -> Unit
+    ): VerifiedApkOutcome = VerifiedApkOutcome.Failed("Unwired")
 }

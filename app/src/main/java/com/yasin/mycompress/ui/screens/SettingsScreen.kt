@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -110,7 +111,9 @@ fun SettingsScreen(
     onExportSettingsBackup: () -> Unit,
     onImportSettingsBackup: () -> Unit,
     onShareCrashLogs: (String) -> Unit,
-    onRestoreTrashItem: (String) -> Unit
+    onRestoreTrashItem: (String) -> Unit,
+    onToggleCheckUpdates: (Boolean) -> Unit = {},
+    onCheckUpdatesNow: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var showTrashSheet by remember { mutableStateOf(false) }
@@ -555,6 +558,55 @@ fun SettingsScreen(
             // 7. BACKUP & DIAGNOSTICS
             item(key = "sec_backup_diagnostics") {
                 SettingsSectionCard(title = "Backup & Diagnostics") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Version ${state.update.installedVersionName} (${state.update.installedVersionCode})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            val avail = state.update.availableUpdate
+                            val subtitle = when {
+                                !settings.checkUpdatesEnabled -> "Offline · zero network calls"
+                                avail != null && avail.versionCode > state.update.installedVersionCode ->
+                                    "v${avail.versionName} ready on Home"
+                                else -> "GitHub release channel"
+                            }
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        FilledTonalButton(
+                            onClick = onCheckUpdatesNow,
+                            enabled = settings.checkUpdatesEnabled && !state.update.isChecking
+                        ) {
+                            if (state.update.isChecking) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Checking")
+                            } else {
+                                Text("Check now")
+                            }
+                        }
+                    }
+
+                    CompactSwitchRow(
+                        title = "Check for updates",
+                        hint = "Auto-check every 6h",
+                        checked = settings.checkUpdatesEnabled,
+                        onCheckedChange = onToggleCheckUpdates
+                    )
+
                     CompactSwitchRow(
                         title = "Notifications",
                         hint = "Silent completion summary",

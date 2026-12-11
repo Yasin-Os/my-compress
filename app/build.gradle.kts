@@ -19,8 +19,8 @@ android {
         applicationId = "com.yasin.mycompress"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.4.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -31,6 +31,16 @@ android {
             cmake {
                 cppFlags += "-Oz"
             }
+        }
+    }
+
+    // Deterministic signing key so every in-app self-update upgrades seamlessly over existing installs
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("keystore/my-compress-debug.jks")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
         }
     }
 
@@ -61,6 +71,7 @@ android {
             )
         }
         debug {
+            signingConfig = signingConfigs.getByName("debug")
             // Enable R8 tree-shaking & resource shrinking on debug (-dontobfuscate keeps stack traces readable)
             // Slashes multi-dex bloat from ~10 MB to ~2 MB AND eliminates debug Compose recomposition overhead for 60fps
             isMinifyEnabled = true

@@ -15,6 +15,9 @@ import com.yasin.mycompress.engine.archive.ArchiveCompressionEngine
 import com.yasin.mycompress.engine.batch.DefaultBatchCompressionGateway
 import com.yasin.mycompress.engine.benchmark.DeviceBenchmarkGateway
 import com.yasin.mycompress.engine.image.ImageCompressionEngine
+import com.yasin.mycompress.engine.update.AppUpdateParser
+import com.yasin.mycompress.engine.update.DefaultAppUpdateGateway
+import com.yasin.mycompress.engine.update.RemoteApkStream
 import com.yasin.mycompress.engine.video.ProbedVideoInfo
 import com.yasin.mycompress.engine.video.VideoCompressionEngine
 import com.yasin.mycompress.ui.contract.AccentPalette
@@ -26,27 +29,37 @@ import com.yasin.mycompress.ui.contract.CompressSettings
 import com.yasin.mycompress.ui.contract.FileJobStatus
 import com.yasin.mycompress.ui.contract.MaxResolution
 import com.yasin.mycompress.ui.contract.MediaKind
+import com.yasin.mycompress.ui.contract.MyCompressUiState
 import com.yasin.mycompress.ui.contract.OriginalsPolicy
 import com.yasin.mycompress.ui.contract.OutputCategory
 import com.yasin.mycompress.ui.contract.QualityPreset
 import com.yasin.mycompress.ui.contract.SavingsEstimator
+import com.yasin.mycompress.ui.contract.UpdateCheckOutcome
+import com.yasin.mycompress.ui.contract.UpdateReleaseInfo
+import com.yasin.mycompress.ui.contract.UpdateUiState
+import com.yasin.mycompress.ui.contract.VerifiedApkOutcome
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -565,19 +578,22 @@ class MyCompressEngineSafetyTest {
             notificationsEnabled = false,
             skipDuplicatesByDefault = true,
             autoChargingOnly = true,
-            autoIdleOnly = true
+            autoIdleOnly = true,
+            checkUpdatesEnabled = false
         )
         gateway.updateSettings(custom)
         val livePersisted = gateway.settings.first()
         assertEquals(AppThemeMode.DARK, livePersisted.themeMode)
         assertEquals(AccentPalette.OCEAN, livePersisted.accentPalette)
         assertEquals("Download/Compressed", livePersisted.outputBaseLabel)
+        assertFalse(livePersisted.checkUpdatesEnabled)
 
         val exportedJson = gateway.exportBackupJson()
-        assertTrue(exportedJson.contains("\"schemaVersion\": 3"))
+        assertTrue(exportedJson.contains("\"schemaVersion\": 4"))
 
         // Mutate away, then restore from JSON
         gateway.updateSettings(CompressSettings())
+        assertTrue(gateway.settings.first().checkUpdatesEnabled)
         assertTrue(gateway.importBackupJson(exportedJson))
 
         val restored = gateway.settings.first()
@@ -589,6 +605,7 @@ class MyCompressEngineSafetyTest {
         assertEquals(6, restored.archiveLevel)
         assertEquals(ArchiveFormat.TAR_ZSTD, restored.archiveFormat)
         assertEquals(OriginalsPolicy.KEEP_ORIGINAL, restored.originalsPolicy)
+        assertFalse(restored.checkUpdatesEnabled)
     }
 
     @Test
@@ -622,8 +639,218 @@ class MyCompressEngineSafetyTest {
         assertTrue(a.exists())
         assertTrue(CrashReporter.getLogCount(context) >= 1)
         val combinedLog = CrashReporter.readCombinedLogs(context)
-        assertTrue(combinedLog.contains("My Compress v0.3.0 Diagnostic Log"))
+        assertTrue(combinedLog.contains("My Compress v0.4.0 Diagnostic Log"))
         CrashReporter.clearLogs(context)
         assertEquals(0, CrashReporter.getLogCount(context))
+    }
+
+    @Test
+    fun updateVersionComparisonAndDismissState_onlyFlagsStrictlyNewerVersions() {
+        val validSha = "a".repeat(64)
+        val baseUrl = "https://raw.githubusercontent.com/Yasin-Os/my-compress-releases/main/dist/my-compress-v0.4.0-arm64-v8a.apk"
+        val older = UpdateReleaseInfo(3, "0.3.0", baseUrl, validSha, "Older")
+        val same = UpdateReleaseInfo(4, "0.4.0", baseUrl, validSha, "Current")
+        val newer5 = UpdateReleaseInfo(5, "0.5.0", baseUrl, validSha, "Faster")
+        val newer6 = UpdateReleaseInfo(6, "0.6.0", baseUrl, validSha, "Even faster")
+
+        assertFalse(AppUpdateParser.isUpdateAvailable(installedVersionCode = 4, remote = older))
+        assertFalse(AppUpdateParser.isUpdateAvailable(installedVersionCode = 4, remote = same))
+        assertTrue(AppUpdateParser.isUpdateAvailable(installedVersionCode = 4, remote = newer5))
+
+        // Dismiss hides v5, but automatically surfaces v6 when a newer version ships
+        assertFalse(AppUpdateParser.shouldShowUpdateCard(installedVersionCode = 4, dismissedVersionCode = 5, remote = newer5))
+        assertTrue(AppUpdateParser.shouldShowUpdateCard(installedVersionCode = 4, dismissedVersionCode = 5, remote = newer6))
+
+        // UI state respects both toggle and dismissedUpdateVersionCode
+        val uiShown = MyCompressUiState(
+            settings = CompressSettings(checkUpdatesEnabled = true, dismissedUpdateVersionCode = 0),
+            update = UpdateUiState(installedVersionCode = 4, availableUpdate = newer5)
+        )
+        assertNotNull(uiShown.visibleHomeUpdate)
+
+        val uiDismissed = uiShown.copy(
+            settings = uiShown.settings.copy(dismissedUpdateVersionCode = 5)
+        )
+        assertNull(uiDismissed.visibleHomeUpdate)
+
+        val uiReappearedOnNewer = uiDismissed.copy(
+            update = uiDismissed.update.copy(availableUpdate = newer6)
+        )
+        assertEquals(6, uiReappearedOnNewer.visibleHomeUpdate?.versionCode)
+
+        val uiToggleOff = uiReappearedOnNewer.copy(
+            settings = uiReappearedOnNewer.settings.copy(checkUpdatesEnabled = false)
+        )
+        assertNull(uiToggleOff.visibleHomeUpdate)
+    }
+
+    @Test
+    fun latestJsonParserAndHostAllowlist_parsesValidManifestAndRejectsDisallowedEndpoints() {
+        val expectedSha = "0123456789abcdef0123456789ABCDEF0123456789abcdef0123456789abcdef"
+        val validJson = """
+            {
+              "versionCode": 5,
+              "versionName": "0.5.0",
+              "apkUrl": "https://raw.githubusercontent.com/Yasin-Os/my-compress-releases/main/dist/my-compress-v0.5.0-arm64-v8a.apk",
+              "sha256": "$expectedSha",
+              "notes": "In-app self-update verification"
+            }
+        """.trimIndent()
+
+        val parsed = AppUpdateParser.parseLatestJson(validJson)
+        assertEquals(5, parsed.versionCode)
+        assertEquals("0.5.0", parsed.versionName)
+        assertEquals(expectedSha.lowercase(Locale.US), parsed.sha256)
+        assertEquals("In-app self-update verification", parsed.notes)
+
+        val invalidManifests = listOf(
+            // Non-HTTPS
+            """{"versionCode":5,"versionName":"0.5.0","apkUrl":"http://raw.githubusercontent.com/Yasin-Os/my-compress-releases/main/dist/a.apk","sha256":"${"b".repeat(64)}","notes":""}""",
+            // Wrong host
+            """{"versionCode":5,"versionName":"0.5.0","apkUrl":"https://evil.example.com/Yasin-Os/my-compress-releases/main/dist/a.apk","sha256":"${"b".repeat(64)}","notes":""}""",
+            // Wrong repository path on raw.githubusercontent.com
+            """{"versionCode":5,"versionName":"0.5.0","apkUrl":"https://raw.githubusercontent.com/OtherOwner/other-repo/main/dist/a.apk","sha256":"${"b".repeat(64)}","notes":""}""",
+            // Path traversal
+            """{"versionCode":5,"versionName":"0.5.0","apkUrl":"https://raw.githubusercontent.com/Yasin-Os/my-compress-releases/../../Other/repo/a.apk","sha256":"${"b".repeat(64)}","notes":""}""",
+            // Malformed SHA-256
+            """{"versionCode":5,"versionName":"0.5.0","apkUrl":"https://raw.githubusercontent.com/Yasin-Os/my-compress-releases/main/dist/a.apk","sha256":"not_a_sha256","notes":""}""",
+            // Non-positive versionCode
+            """{"versionCode":0,"versionName":"0.5.0","apkUrl":"https://raw.githubusercontent.com/Yasin-Os/my-compress-releases/main/dist/a.apk","sha256":"${"b".repeat(64)}","notes":""}"""
+        )
+
+        for (badJson in invalidManifests) {
+            val threw = runCatching { AppUpdateParser.parseLatestJson(badJson) }.isFailure
+            assertTrue("Expected parser to reject invalid manifest: $badJson", threw)
+        }
+    }
+
+    @Test
+    fun updateGateway_whenToggleOff_makesZeroNetworkCalls() = runTest {
+        val manifestFetches = AtomicInteger(0)
+        val apkDownloads = AtomicInteger(0)
+
+        val gateway = DefaultAppUpdateGateway(
+            context = context,
+            installedVersionCode = 4,
+            installedVersionName = "0.4.0",
+            isNetworkAvailable = { true },
+            fetchManifestText = {
+                manifestFetches.incrementAndGet()
+                fail("Network fetch must NEVER be invoked when checkUpdatesEnabled is false")
+                ""
+            },
+            openApkStream = {
+                apkDownloads.incrementAndGet()
+                fail("APK download must NEVER be invoked when checkUpdatesEnabled is false")
+                RemoteApkStream(ByteArrayInputStream(ByteArray(0)), 0L)
+            }
+        )
+
+        val checkOutcome = gateway.checkForUpdate(checkUpdatesEnabled = false)
+        assertTrue(checkOutcome is UpdateCheckOutcome.Disabled)
+        assertEquals(0, manifestFetches.get())
+
+        val fakeRelease = UpdateReleaseInfo(
+            versionCode = 5,
+            versionName = "0.5.0",
+            apkUrl = "https://raw.githubusercontent.com/Yasin-Os/my-compress-releases/main/dist/my-compress-v0.5.0-arm64-v8a.apk",
+            sha256 = "c".repeat(64),
+            notes = "Test"
+        )
+        val dlOutcome = gateway.downloadAndVerifyUpdate(
+            release = fakeRelease,
+            checkUpdatesEnabled = false,
+            onProgress = {}
+        )
+        assertTrue(dlOutcome is VerifiedApkOutcome.Failed)
+        assertEquals(0, apkDownloads.get())
+    }
+
+    @Test
+    fun updateApkDownload_sha256MismatchDeletesFileAndNeverStages_matchingSha256Verifies() = runTest {
+        val fakeApkBytes = ByteArray(8_192) { idx -> ((idx * 37 + 11) and 0xFF).toByte() }
+        val realSha256 = MessageDigest.getInstance("SHA-256")
+            .digest(fakeApkBytes)
+            .joinToString("") { "%02x".format(it) }
+        val wrongSha256 = "f".repeat(64)
+
+        val gateway = DefaultAppUpdateGateway(
+            context = context,
+            installedVersionCode = 4,
+            installedVersionName = "0.4.0",
+            isNetworkAvailable = { true },
+            fetchManifestText = { "" },
+            openApkStream = {
+                RemoteApkStream(
+                    inputStream = ByteArrayInputStream(fakeApkBytes),
+                    contentLengthBytes = fakeApkBytes.size.toLong()
+                )
+            }
+        )
+
+        val updatesDir = File(context.cacheDir, DefaultAppUpdateGateway.UPDATES_CACHE_SUBDIR)
+
+        // 1. Tampered / mismatched SHA-256 -> MUST return Sha256Mismatch and delete file immediately
+        val badRelease = UpdateReleaseInfo(
+            versionCode = 5,
+            versionName = "0.5.0",
+            apkUrl = "https://raw.githubusercontent.com/Yasin-Os/my-compress-releases/main/dist/my-compress-v0.5.0-arm64-v8a.apk",
+            sha256 = wrongSha256,
+            notes = "Mismatch test"
+        )
+        val mismatchOutcome = gateway.downloadAndVerifyUpdate(
+            release = badRelease,
+            checkUpdatesEnabled = true,
+            onProgress = {}
+        )
+        assertTrue("Expected Sha256Mismatch on digest mismatch", mismatchOutcome is VerifiedApkOutcome.Sha256Mismatch)
+        val remainingAfterMismatch = updatesDir.listFiles()?.toList().orEmpty()
+        assertTrue(
+            "Unverified APK files must be deleted immediately on SHA-256 mismatch, found: $remainingAfterMismatch",
+            remainingAfterMismatch.isEmpty()
+        )
+
+        // 2. Exact matching SHA-256 -> MUST return Verified with intact file ready for FileProvider
+        val validRelease = badRelease.copy(sha256 = realSha256)
+        var lastFraction = 0f
+        val verifiedOutcome = gateway.downloadAndVerifyUpdate(
+            release = validRelease,
+            checkUpdatesEnabled = true,
+            onProgress = { prog -> lastFraction = prog.fraction }
+        )
+        assertTrue("Expected Verified when SHA-256 matches", verifiedOutcome is VerifiedApkOutcome.Verified)
+        val verifiedFile = (verifiedOutcome as VerifiedApkOutcome.Verified).apkFile
+        assertTrue(verifiedFile.exists())
+        assertEquals("my-compress-v0.5.0-arm64-v8a.apk", verifiedFile.name)
+        assertArrayEquals(fakeApkBytes, verifiedFile.readBytes())
+        assertEquals(1f, lastFraction, 0.001f)
+        verifiedFile.delete()
+    }
+
+    @Test
+    fun hardcodedNetworkHostsInAppSource_restrictedSolelyToRawGithubUserContent() {
+        val javaSrcRoot = listOf(
+            File("src/main/java"),
+            File("app/src/main/java")
+        ).firstOrNull { it.isDirectory }
+        assertNotNull("Could not locate app/src/main/java source tree", javaSrcRoot)
+
+        val urlHostRegex = Regex("https?://([A-Za-z0-9.-]+)")
+        val discoveredHosts = mutableSetOf<String>()
+
+        javaSrcRoot!!.walkTopDown()
+            .filter { it.isFile && (it.extension == "kt" || it.extension == "java") }
+            .forEach { srcFile ->
+                val text = srcFile.readText(Charsets.UTF_8)
+                urlHostRegex.findAll(text).forEach { match ->
+                    discoveredHosts += match.groupValues[1].lowercase(Locale.US)
+                }
+            }
+
+        assertEquals(
+            "App code must NEVER reference any network host other than raw.githubusercontent.com",
+            setOf("raw.githubusercontent.com"),
+            discoveredHosts
+        )
     }
 }

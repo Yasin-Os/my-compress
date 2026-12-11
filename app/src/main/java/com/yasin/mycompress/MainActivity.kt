@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.DocumentsContract
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -24,6 +25,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yasin.mycompress.diagnostics.CrashReporter
 import com.yasin.mycompress.engine.autocompress.BatteryOptimizationHelper
@@ -31,11 +33,28 @@ import com.yasin.mycompress.ui.components.LaunchSquashSplash
 import com.yasin.mycompress.ui.navigation.MyCompressNavHost
 import com.yasin.mycompress.ui.theme.MyCompressTheme
 import com.yasin.mycompress.ui.viewmodel.MyCompressViewModel
+import java.io.File
 
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MyCompressViewModel by viewModels {
         (application as MyCompressApplication).viewModelFactory
+    }
+
+    private var pendingInstallApkPath: String? = null
+
+    private val unknownSourcesSettingsLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        val pending = pendingInstallApkPath
+        if (pending != null) {
+            pendingInstallApkPath = null
+            if (canInstallPackagesCompat()) {
+                launchSystemPackageInstaller(pending)
+            } else {
+                viewModel.showUserMessage("Allow 'Install unknown apps' to install updates.")
+            }
+        }
     }
 
     private val openMultipleFilesLauncher = registerForActivityResult(
@@ -211,6 +230,9 @@ class MainActivity : ComponentActivity() {
                                     IntentSenderRequest.Builder(intentSender).build()
                                 )
                             }.onFailure { CrashReporter.recordNonFatal("deleteConsentLaunch", it) }
+                        },
+                        onInstallUpdateApk = { apkFilePath ->
+                            installVerifiedUpdateApk(apkFilePath)
                         }
                     )
 
@@ -230,6 +252,11 @@ class MainActivity : ComponentActivity() {
         viewModel.updateBatteryOptimizationStatus(
             BatteryOptimizationHelper.isIgnoringBatteryOptimizations(this)
         )
+        val pending = pendingInstallApkPath
+        if (pending != null && canInstallPackagesCompat()) {
+            pendingInstallApkPath = null
+            launchSystemPackageInstaller(pending)
+        }
     }
 
     private fun takePersistableTreePermissionSafely(treeUri: Uri) {
@@ -345,12 +372,83 @@ class MainActivity : ComponentActivity() {
         runCatching {
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "My Compress v0.3 Diagnostic Crash Log")
+                putExtra(Intent.EXTRA_SUBJECT, "My Compress v0.4.0 Diagnostic Crash Log")
                 putExtra(Intent.EXTRA_TEXT, logText)
             }
             startActivity(Intent.createChooser(intent, "Share crash log"))
         }.onFailure {
             viewModel.showUserMessage("Could not open share sheet.")
+        }
+    }
+
+    private fun canInstallPackagesCompat(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+    }
+
+    private fun installVerifiedUpdateApk(apkFilePath: String) {
+        val apkFile = File(apkFilePath)
+        if (!apkFile.exists() || !apkFile.isFile || apkFile.length() <= 0L) {
+            viewModel.showUserMessage("Verified update file missing. Tap Update again.")
+            return
+        }
+
+        if (!canInstallPackagesCompat()) {
+            pendingInstallApkPath = apkFilePath
+            val launchedScoped = runCatching {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName")
+                )
+                unknownSourcesSettingsLauncher.launch(intent)
+                true
+            }.getOrDefault(false)
+
+            if (launchedScoped) {
+                viewModel.showUserMessage("Allow installs from My Compress, then return.")
+                return
+            }
+
+            val launchedGeneral = runCatching {
+                unknownSourcesSettingsLauncher.launch(
+                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+                )
+                true
+            }.getOrDefault(false)
+
+            if (launchedGeneral) {
+                viewModel.showUserMessage("Allow installs from My Compress, then return.")
+            } else {
+                pendingInstallApkPath = null
+                viewModel.showUserMessage("Enable 'Install unknown apps' for My Compress in Settings.")
+            }
+            return
+        }
+
+        launchSystemPackageInstaller(apkFilePath)
+    }
+
+    private fun launchSystemPackageInstaller(apkFilePath: String) {
+        runCatching {
+            val apkFile = File(apkFilePath)
+            require(apkFile.exists() && apkFile.isFile) { "APK missing at $apkFilePath" }
+            val contentUri = FileProvider.getUriForFile(
+                this,
+                "$packageName.fileprovider",
+                apkFile
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(contentUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(installIntent)
+        }.onFailure { err ->
+            CrashReporter.recordNonFatal("launchSystemPackageInstaller", err)
+            viewModel.showUserMessage("Could not launch Android package installer.")
         }
     }
 

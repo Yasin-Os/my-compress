@@ -1,31 +1,26 @@
-# My Compress (v0.3)
+# My Compress (v0.4.0)
 
-**100% On-Device · Unlimited & Free Forever · Zero Internet Permission**
+**100% On-Device Compression · Unlimited & Free Forever · Opt-Out Self-Update Only**
 
 `My Compress` (`com.yasin.mycompress`) is a fast, ~5 MB privacy-first Android storage saver built with **Kotlin**, **Jetpack Compose (Material 3)**, **Mozilla MozJPEG JNI** (+ **libjpeg-turbo** Turbo Mode), **AndroidX Media3 Transformer (Hardware H.265/HEVC & H.264)**, **WorkManager**, and **Zstandard (`zstd-jni`)**.
 
-## What's New in v0.3
+## What's New in v0.4.0
 
-- **Never Commit a Bigger Output (Strict Smaller-Size Gate + Video Bitrate Cap):**
-  - Across **Photos, Videos, and Archives**, if a compressed output is not strictly smaller than the original, it is immediately discarded — the original stays 100% untouched, `0 B` saved is recorded, nothing is sent to Trash, and the item is marked `Skipped · Already small · Original kept`.
-  - Auto video bitrate now reserves audio headroom and caps strictly below the source clip's actual bitrate so small clips (such as `823 KB` `406×720` videos) never bloat.
-- **Self-Created `Compressed/` Destination Folder + "Open Folder" Confirmation:**
-  - Verified outputs automatically transfer into `<base>/Compressed/Photos/`, `Compressed/Videos/`, and `Compressed/Archives/` (default `Download/Compressed/`, changeable in *Settings → Safety & Trash*) without the user creating any folders manually.
-  - Post-batch confirmation clearly shows where files were saved alongside a 1-tap **Open Folder** action.
-- **Decluttered Home + 3-Tab Bottom Navigation (`Home` · `Activity` · `Settings`):**
-  - **Home** fits cleanly at a glance: compact Space Saved header, one primary **Photos & Videos** action (+ `Files` / `Folder` pills), active batch strip, and a tidy 2-row Auto-Compress & Speed Test card.
-  - **Activity** tab cleanly houses **History**, **Batch Queue**, and **7-Day Trash** with 1-tap **Open Folder**, **Open**, **Share**, and **Restore**.
-  - **Settings** is organized into 7 clear sections: **Appearance**, **Photos**, **Videos**, **Archives**, **Auto-Compress**, **Safety & Trash**, and **Backup & Diagnostics**.
-- **Persisted Theme & Accent Color Customization:**
-  - **System / Light / Dark** modes + 6 Material 3 accent palettes (**Emerald**, **Ocean**, **Violet**, **Amber**, **Rose**, **Wallpaper**).
-- **Expressive ~1.06 s Launch Animation & Fast Lazy Startup:**
-  - Choreographed 4-stage Compose vector & Canvas press-chevron squeeze, radial pulse ring, and physics spring rebound (~1.06 s, skippable anytime on tap) with lazy engine initialization for instant cold start.
+- **In-App Self-Update System (`Yasin-Os/my-compress-releases`):**
+  - Checks `https://raw.githubusercontent.com/Yasin-Os/my-compress-releases/main/latest.json` on launch (throttled to at most once every 6 hours, completely silent on offline/errors) or manually via *Settings → Backup & Diagnostics → Check now*.
+  - Displays a clean update card on **Home** when `remote.versionCode > installedVersionCode` with release notes, live download progress, SHA-256 verification, 1-tap **Update / Install**, and **Dismiss** (hidden until a newer version ships).
+  - Verifies the downloaded APK's **SHA-256** digest against `latest.json` before launching Android's system package installer via `FileProvider` (deletes the file and aborts on any mismatch). Guides the user through Android's *Install unknown apps* screen if not yet granted.
+- **Strict Network Isolation & Zero-Network Toggle:**
+  - `INTERNET` and `ACCESS_NETWORK_STATE` are used **solely** for update checks and APK downloads from `raw.githubusercontent.com` — zero analytics, zero telemetry, zero other endpoints (enforced by unit tests and CI source scanning).
+  - Turning **Check for updates** OFF in *Settings → Backup & Diagnostics* guarantees **zero network calls** anywhere in the app.
+- **Deterministic Signing & Versioning Policy:**
+  - Pinned signing keystore (`app/keystore/my-compress-debug.jks`) so future builds install cleanly in place without uninstalling. See [`VERSIONING.md`](VERSIONING.md) for the mandatory `versionCode` increment rule (`v0.4.0` = `versionCode 4`).
+- **All v0.3 Capabilities Preserved:**
+  - Strict smaller-output gate + video bitrate cap, automatic transfer to self-created `Compressed/{Photos,Videos,Archives}/` folders with **Open Folder**, 3-tab bottom navigation, 7-section Settings, Light/Dark/System themes + 6 accent palettes, and ~1.06 s skippable Compose launch animation.
 
 ## Build & Install (Android Studio / TECNO Spark 40 Pro+)
 
-1. **Open in Android Studio (Ladybug / Meerkat+) or Antigravity:**
-   - Open the `my-compress` root folder with **Android SDK 35**, **CMake 3.22.1**, and **NDK 27.0.12077973**.
-2. **Build & Run Unit Tests from Terminal:**
+1. **Build & Run Unit Tests from Terminal:**
    ```bash
    ./gradlew testDebugUnitTest assembleDebug
    ```
@@ -33,9 +28,6 @@
    ```text
    app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
    ```
-   (CI publishes a verified copy at `dist/my-compress-v0.3-arm64-v8a-debug.apk` on branch `v0.3`.)
-3. **Install on TECNO Spark 40 Pro+ (Android 15):**
-   ```bash
-   adb install -r app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
-   ```
-   Or download `dist/my-compress-v0.3-arm64-v8a-debug.apk` directly from branch `v0.3` on GitHub and tap to install.
+   (CI publishes a verified copy at `dist/my-compress-v0.4.0-arm64-v8a.apk` on branch `v0.4`, and releases publish to `Yasin-Os/my-compress-releases`.)
+2. **One-Time Upgrade Note from v0.3 → v0.4.0:**
+   - Because `v0.4.0` introduces a pinned keystore for seamless future in-app updates, uninstall `v0.3` once before installing `v0.4.0`. All future updates (`v0.5+`) will install directly inside the app.

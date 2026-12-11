@@ -40,6 +40,8 @@ import androidx.compose.ui.unit.dp
 import com.yasin.mycompress.ui.components.FormatUtils
 import com.yasin.mycompress.ui.contract.BatchRunState
 import com.yasin.mycompress.ui.contract.MyCompressUiState
+import com.yasin.mycompress.ui.contract.UpdateDownloadState
+import com.yasin.mycompress.ui.contract.UpdateReleaseInfo
 import com.yasin.mycompress.ui.icons.MyCompressIcons
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -59,7 +61,9 @@ fun HomeScreen(
     onPauseBatch: () -> Unit,
     onResumeBatch: () -> Unit,
     onClearBatch: () -> Unit,
-    onRunBenchmark: () -> Unit
+    onRunBenchmark: () -> Unit,
+    onUpdateNow: () -> Unit = {},
+    onDismissUpdate: () -> Unit = {}
 ) {
     Scaffold(
         topBar = {
@@ -86,6 +90,8 @@ fun HomeScreen(
             )
         }
     ) { innerPadding ->
+        val availableUpdate = state.visibleHomeUpdate
+
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -96,6 +102,17 @@ fun HomeScreen(
         ) {
             item(key = "compact_stats_header") {
                 CompactStatsHeaderCard(state = state)
+            }
+
+            if (availableUpdate != null) {
+                item(key = "update_available_card") {
+                    UpdateAvailableCard(
+                        release = availableUpdate,
+                        downloadState = state.update.downloadState,
+                        onUpdateNow = onUpdateNow,
+                        onDismiss = onDismissUpdate
+                    )
+                }
             }
 
             item(key = "primary_compress_hero") {
@@ -128,6 +145,148 @@ fun HomeScreen(
                     onScanAutoNow = onRunAutoScanNow,
                     onRunBenchmark = onRunBenchmark
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpdateAvailableCard(
+    release: UpdateReleaseInfo,
+    downloadState: UpdateDownloadState,
+    onUpdateNow: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isDownloading = downloadState is UpdateDownloadState.Downloading
+
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = MyCompressIcons.ShieldCheck,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Update v${release.versionName}",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+            }
+
+            if (release.notes.isNotBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = release.notes,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.86f),
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            when (downloadState) {
+                is UpdateDownloadState.Downloading -> {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    if (downloadState.progressFraction >= 0f) {
+                        LinearProgressIndicator(
+                            progress = { downloadState.progressFraction.coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(50)),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        val pct = (downloadState.progressFraction.coerceIn(0f, 1f) * 100f).roundToInt()
+                        val dlStr = FormatUtils.formatBytes(downloadState.downloadedBytes)
+                        val totStr = FormatUtils.formatBytes(downloadState.totalBytes)
+                        Text(
+                            text = "$pct% · $dlStr / $totStr",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(50)),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Downloading · ${FormatUtils.formatBytes(downloadState.downloadedBytes)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                        )
+                    }
+                }
+                is UpdateDownloadState.ReadyToInstall -> {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Verified · ready to install",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                is UpdateDownloadState.Error -> {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = downloadState.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                UpdateDownloadState.Idle -> Unit
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = onUpdateNow,
+                    enabled = !isDownloading
+                ) {
+                    if (isDownloading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Updating…")
+                    } else {
+                        val actionLabel = when (downloadState) {
+                            is UpdateDownloadState.ReadyToInstall -> "Install"
+                            is UpdateDownloadState.Error -> "Retry"
+                            else -> "Update"
+                        }
+                        Text(actionLabel)
+                    }
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    enabled = !isDownloading
+                ) {
+                    Text("Dismiss")
+                }
             }
         }
     }

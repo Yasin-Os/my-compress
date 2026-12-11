@@ -4,6 +4,7 @@ import android.content.IntentSender
 import android.net.Uri
 import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.flow.Flow
+import java.io.File
 import kotlin.math.pow
 
 /**
@@ -159,7 +160,10 @@ data class CompressSettings(
     val calibratedMozJpegSavingRatioQ82: Float = 0.62f,
     val calibratedTurboSavingRatioQ82: Float = 0.50f,
     val autoChargingOnly: Boolean = false,
-    val autoIdleOnly: Boolean = false
+    val autoIdleOnly: Boolean = false,
+    val checkUpdatesEnabled: Boolean = true,
+    val lastUpdateCheckEpochMillis: Long = 0L,
+    val dismissedUpdateVersionCode: Int = 0
 ) {
     val effectiveQuality: Int
         get() = if (defaultPreset == QualityPreset.CUSTOM) customQuality else defaultPreset.defaultQuality
@@ -389,6 +393,61 @@ object SavingsEstimator {
 }
 
 @Immutable
+data class UpdateReleaseInfo(
+    val versionCode: Int,
+    val versionName: String,
+    val apkUrl: String,
+    val sha256: String,
+    val notes: String
+)
+
+@Immutable
+data class UpdateDownloadProgress(
+    val downloadedBytes: Long,
+    val totalBytes: Long,
+    val fraction: Float
+)
+
+sealed interface UpdateCheckOutcome {
+    data object Disabled : UpdateCheckOutcome
+    data object UpToDate : UpdateCheckOutcome
+    data class UpdateAvailable(val release: UpdateReleaseInfo) : UpdateCheckOutcome
+    data class Failed(val reason: String) : UpdateCheckOutcome
+}
+
+sealed interface VerifiedApkOutcome {
+    data class Verified(val apkFile: File) : VerifiedApkOutcome
+    data class Sha256Mismatch(val expected: String, val actual: String) : VerifiedApkOutcome
+    data class Failed(val reason: String) : VerifiedApkOutcome
+}
+
+@Immutable
+sealed interface UpdateDownloadState {
+    data object Idle : UpdateDownloadState
+    data class Downloading(
+        val progressFraction: Float,
+        val downloadedBytes: Long,
+        val totalBytes: Long
+    ) : UpdateDownloadState
+
+    data class ReadyToInstall(
+        val apkFilePath: String,
+        val versionName: String
+    ) : UpdateDownloadState
+
+    data class Error(val message: String) : UpdateDownloadState
+}
+
+@Immutable
+data class UpdateUiState(
+    val installedVersionName: String = "0.4.0",
+    val installedVersionCode: Int = 4,
+    val isChecking: Boolean = false,
+    val availableUpdate: UpdateReleaseInfo? = null,
+    val downloadState: UpdateDownloadState = UpdateDownloadState.Idle
+)
+
+@Immutable
 data class MyCompressUiState(
     val storageOverview: StorageOverview = StorageOverview(),
     val savedTotals: SavedTotals = SavedTotals(),
@@ -405,8 +464,22 @@ data class MyCompressUiState(
     val isAutoScanRunning: Boolean = false,
     val isBatteryOptimizationIgnored: Boolean = false,
     val benchmark: BenchmarkState = BenchmarkState(),
+    val update: UpdateUiState = UpdateUiState(),
     val isInspectingSelection: Boolean = false
 ) {
+    val visibleHomeUpdate: UpdateReleaseInfo?
+        get() {
+            if (!settings.checkUpdatesEnabled) return null
+            val candidate = update.availableUpdate ?: return null
+            return if (candidate.versionCode > update.installedVersionCode &&
+                candidate.versionCode > settings.dismissedUpdateVersionCode
+            ) {
+                candidate
+            } else {
+                null
+            }
+        }
+
     val progressFraction: Float
         get() = if (totalActionableCount > 0) {
             (completedCount.toFloat() / totalActionableCount.toFloat()).coerceIn(0f, 1f)
@@ -474,6 +547,7 @@ sealed interface MyCompressUiEvent {
     data class ShowMessage(val message: String) : MyCompressUiEvent
     data object OpenCompressSetup : MyCompressUiEvent
     data class RequestSystemDeleteConsent(val intentSender: IntentSender) : MyCompressUiEvent
+    data class InstallVerifiedUpdateApk(val apkFilePath: String) : MyCompressUiEvent
 }
 
 interface BatchCompressionGateway {
@@ -526,4 +600,15 @@ interface AutoCompressGateway {
 
 interface BenchmarkGateway {
     suspend fun runDualEngineBenchmark(quality: Int): DualBenchmarkResult
+}
+
+interface AppUpdateGateway {
+    val installedVersionCode: Int
+    val installedVersionName: String
+    suspend fun checkForUpdate(checkUpdatesEnabled: Boolean): UpdateCheckOutcome
+    suspend fun downloadAndVerifyUpdate(
+        release: UpdateReleaseInfo,
+        checkUpdatesEnabled: Boolean,
+        onProgress: (UpdateDownloadProgress) -> Unit
+    ): VerifiedApkOutcome
 }

@@ -12,6 +12,7 @@ import com.yasin.mycompress.engine.autocompress.DefaultAutoCompressGateway
 import com.yasin.mycompress.engine.batch.DefaultBatchCompressionGateway
 import com.yasin.mycompress.engine.benchmark.DeviceBenchmarkGateway
 import com.yasin.mycompress.engine.image.ImageCompressionEngine
+import com.yasin.mycompress.engine.update.DefaultAppUpdateGateway
 import com.yasin.mycompress.engine.video.VideoCompressionEngine
 import com.yasin.mycompress.ui.viewmodel.MyCompressViewModel
 import kotlinx.coroutines.CoroutineScope
@@ -70,6 +71,10 @@ class MyCompressApplication : Application() {
         )
     }
 
+    private val appUpdateGateway: DefaultAppUpdateGateway by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        DefaultAppUpdateGateway(this)
+    }
+
     val viewModelFactory: MyCompressViewModel.Factory by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         MyCompressViewModel.Factory(
             batchGateway = batchGateway,
@@ -77,7 +82,8 @@ class MyCompressApplication : Application() {
             settingsGateway = settingsGateway,
             trashGateway = trashGateway,
             autoCompressGateway = autoCompressGateway,
-            benchmarkGateway = DeviceBenchmarkGateway(this, imageEngine)
+            benchmarkGateway = DeviceBenchmarkGateway(this, imageEngine),
+            appUpdateGateway = appUpdateGateway
         )
     }
 
@@ -91,7 +97,6 @@ class MyCompressApplication : Application() {
         CrashReporter.install(this)
         super.onCreate()
 
-        // Defer WorkManager schedule sync onto background IO thread so cold startup is instant
         appInitScope.launch {
             val s = settingsGateway.settings.first()
             autoCompressGateway.syncWorkSchedule(s.autoChargingOnly, s.autoIdleOnly)

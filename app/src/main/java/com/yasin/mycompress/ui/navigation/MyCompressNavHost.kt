@@ -64,6 +64,7 @@ fun MyCompressNavHost(
     onRequestBatteryOptimizationExemption: () -> Unit,
     onRequestNotificationPermissionIfNeeded: () -> Unit,
     onLaunchDeleteConsent: (IntentSender) -> Unit,
+    onInstallUpdateApk: (String) -> Unit = {},
     navController: NavHostController = rememberNavController()
 ) {
     val liveState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -98,6 +99,9 @@ fun MyCompressNavHost(
                 }
                 is MyCompressUiEvent.RequestSystemDeleteConsent -> {
                     onLaunchDeleteConsent(event.intentSender)
+                }
+                is MyCompressUiEvent.InstallVerifiedUpdateApk -> {
+                    onInstallUpdateApk(event.apkFilePath)
                 }
             }
         }
@@ -180,7 +184,9 @@ fun MyCompressNavHost(
                         onPauseBatch = viewModel::pauseBatch,
                         onResumeBatch = viewModel::resumeBatch,
                         onClearBatch = viewModel::clearBatchList,
-                        onRunBenchmark = viewModel::runBenchmark
+                        onRunBenchmark = viewModel::runBenchmark,
+                        onUpdateNow = viewModel::startUpdateDownloadAndInstall,
+                        onDismissUpdate = viewModel::dismissAvailableUpdate
                     )
                 }
 
@@ -229,7 +235,9 @@ fun MyCompressNavHost(
                         onExportSettingsBackup = onExportSettingsBackup,
                         onImportSettingsBackup = onImportSettingsBackup,
                         onShareCrashLogs = onShareCrashLogs,
-                        onRestoreTrashItem = viewModel::restoreFromTrash
+                        onRestoreTrashItem = viewModel::restoreFromTrash,
+                        onToggleCheckUpdates = viewModel::updateCheckUpdatesEnabled,
+                        onCheckUpdatesNow = viewModel::checkForUpdatesManually
                     )
                 }
 

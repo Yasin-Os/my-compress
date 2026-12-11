@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.yasin.mycompress.ui.contract.AccentPalette
@@ -83,7 +84,10 @@ class DataStoreSettingsGateway(
                 calibratedTurboSavingRatioQ82 = (prefs[KEY_CAL_TURBO_RATIO] ?: 0.50f)
                     .coerceIn(0.20f, 0.80f),
                 autoChargingOnly = prefs[KEY_AUTO_CHARGING_ONLY] ?: false,
-                autoIdleOnly = prefs[KEY_AUTO_IDLE_ONLY] ?: false
+                autoIdleOnly = prefs[KEY_AUTO_IDLE_ONLY] ?: false,
+                checkUpdatesEnabled = prefs[KEY_CHECK_UPDATES_ENABLED] ?: true,
+                lastUpdateCheckEpochMillis = prefs[KEY_LAST_UPDATE_CHECK_MILLIS] ?: 0L,
+                dismissedUpdateVersionCode = prefs[KEY_DISMISSED_UPDATE_VERSION_CODE] ?: 0
             )
         }
 
@@ -109,13 +113,16 @@ class DataStoreSettingsGateway(
             prefs[KEY_CAL_TURBO_RATIO] = settings.calibratedTurboSavingRatioQ82
             prefs[KEY_AUTO_CHARGING_ONLY] = settings.autoChargingOnly
             prefs[KEY_AUTO_IDLE_ONLY] = settings.autoIdleOnly
+            prefs[KEY_CHECK_UPDATES_ENABLED] = settings.checkUpdatesEnabled
+            prefs[KEY_LAST_UPDATE_CHECK_MILLIS] = settings.lastUpdateCheckEpochMillis
+            prefs[KEY_DISMISSED_UPDATE_VERSION_CODE] = settings.dismissedUpdateVersionCode
         }
     }
 
     override suspend fun exportBackupJson(): String {
         val s = settings.first()
         return JSONObject().apply {
-            put("schemaVersion", 3)
+            put("schemaVersion", 4)
             put("themeMode", s.themeMode.name)
             put("accentPalette", s.accentPalette.name)
             put("defaultPreset", s.defaultPreset.name)
@@ -135,6 +142,7 @@ class DataStoreSettingsGateway(
             put("calibratedTurboSavingRatioQ82", s.calibratedTurboSavingRatioQ82.toDouble())
             put("autoChargingOnly", s.autoChargingOnly)
             put("autoIdleOnly", s.autoIdleOnly)
+            put("checkUpdatesEnabled", s.checkUpdatesEnabled)
         }.toString(2)
     }
 
@@ -175,7 +183,8 @@ class DataStoreSettingsGateway(
                 notificationsEnabled = obj.optBoolean("notificationsEnabled", current.notificationsEnabled),
                 skipDuplicatesByDefault = obj.optBoolean("skipDuplicatesByDefault", current.skipDuplicatesByDefault),
                 autoChargingOnly = obj.optBoolean("autoChargingOnly", current.autoChargingOnly),
-                autoIdleOnly = obj.optBoolean("autoIdleOnly", current.autoIdleOnly)
+                autoIdleOnly = obj.optBoolean("autoIdleOnly", current.autoIdleOnly),
+                checkUpdatesEnabled = obj.optBoolean("checkUpdatesEnabled", current.checkUpdatesEnabled)
             )
             updateSettings(restored)
             true
@@ -203,5 +212,8 @@ class DataStoreSettingsGateway(
         val KEY_CAL_TURBO_RATIO = floatPreferencesKey("cal_turbo_ratio_q82")
         val KEY_AUTO_CHARGING_ONLY = booleanPreferencesKey("auto_charging_only")
         val KEY_AUTO_IDLE_ONLY = booleanPreferencesKey("auto_idle_only")
+        val KEY_CHECK_UPDATES_ENABLED = booleanPreferencesKey("check_updates_enabled")
+        val KEY_LAST_UPDATE_CHECK_MILLIS = longPreferencesKey("last_update_check_millis")
+        val KEY_DISMISSED_UPDATE_VERSION_CODE = intPreferencesKey("dismissed_update_version_code")
     }
 }

@@ -91,6 +91,10 @@ android {
             isIncludeAndroidResources = true
             all { testTask ->
                 testTask.classpath = zstdHostJar + testTask.classpath
+                testTask.systemProperty(
+                    "robolectric.dependency.repo.url",
+                    "https://maven-central.storage-download.googleapis.com/maven2"
+                )
                 testTask.testLogging {
                     showStandardStreams = true
                     events("passed", "skipped", "failed")

@@ -5,6 +5,12 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+val zstdHostJar: Configuration by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+}
+
 android {
     namespace = "com.yasin.mycompress"
     compileSdk = 35
@@ -68,8 +74,10 @@ android {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
-            all {
-                it.testLogging {
+            all { testTask ->
+                // Prepend standard desktop zstd-jni JAR so JVM unit tests load /linux/amd64/libzstd-jni-*.so
+                testTask.classpath = zstdHostJar + testTask.classpath
+                testTask.testLogging {
                     showStandardStreams = true
                     events("passed", "skipped", "failed")
                 }
@@ -118,7 +126,7 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     // Host JVM native JAR for running real zstd-jni unit tests on Linux/macOS/Windows
-    testImplementation(libs.zstd.jni.aar)
+    zstdHostJar("com.github.luben:zstd-jni:${libs.versions.zstdJni.get()}@jar")
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.robolectric)

@@ -185,14 +185,16 @@ class ImageCompressionEngine(
     }
 
     /**
-     * Mandatory verification step: confirms [encodedFile] has sane size, valid image header bounds,
-     * and decodes pixel scanlines end-to-end without returning null or throwing.
+     * Mandatory verification step: confirms [encodedFile] has sane size, authentic JPEG/PNG/WebP
+     * container magic bytes, valid image header bounds, and decodes pixel scanlines end-to-end.
      */
     fun verifyEncodedImage(encodedFile: File): Boolean {
         if (!encodedFile.exists() || encodedFile.length() < 32L) return false
+        if (!hasValidImageMagicHeader(encodedFile)) return false
+
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(encodedFile.absolutePath, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outMimeType.isNullOrBlank()) {
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
             return false
         }
 
@@ -205,6 +207,38 @@ class ImageCompressionEngine(
         val valid = decoded.width > 0 && decoded.height > 0
         decoded.recycle()
         return valid
+    }
+
+    private fun hasValidImageMagicHeader(file: File): Boolean {
+        val header = ByteArray(12)
+        val read = runCatching {
+            FileInputStream(file).use { it.read(header) }
+        }.getOrDefault(-1)
+        if (read < 12) return false
+
+        // JPEG: FF D8 FF
+        val isJpeg = (header[0].toInt() and 0xFF) == 0xFF &&
+            (header[1].toInt() and 0xFF) == 0xD8 &&
+            (header[2].toInt() and 0xFF) == 0xFF
+        if (isJpeg) return true
+
+        // PNG: 89 50 4E 47 0D 0A 1A 0A
+        val isPng = (header[0].toInt() and 0xFF) == 0x89 &&
+            header[1] == 'P'.code.toByte() &&
+            header[2] == 'N'.code.toByte() &&
+            header[3] == 'G'.code.toByte()
+        if (isPng) return true
+
+        // WebP: "RIFF" [4-byte size] "WEBP"
+        val isWebp = header[0] == 'R'.code.toByte() &&
+            header[1] == 'I'.code.toByte() &&
+            header[2] == 'F'.code.toByte() &&
+            header[3] == 'F'.code.toByte() &&
+            header[8] == 'W'.code.toByte() &&
+            header[9] == 'E'.code.toByte() &&
+            header[10] == 'B'.code.toByte() &&
+            header[11] == 'P'.code.toByte()
+        return isWebp
     }
 
     private fun encodeBitmapToTemp(

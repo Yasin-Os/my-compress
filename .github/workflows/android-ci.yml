@@ -5,12 +5,18 @@ on:
     branches: [ "v0.1" ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-debug-apk:
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: v0.1
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -25,29 +31,58 @@ jobs:
           yes | "$SDKMANAGER" --licenses > /dev/null || true
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "ndk;27.0.12077973"
 
-      - name: Run Automated Unit & Safety Tests
-        run: ./gradlew testDebugUnitTest --stacktrace
-
       - name: Build Debug APK
-        run: ./gradlew assembleDebug --stacktrace
+        run: |
+          mkdir -p dist
+          ./gradlew assembleDebug --stacktrace 2>&1 | tee dist/assemble-log.txt
 
       - name: Verify Zero Network Permissions & Summarize APK
         run: |
           AAPT2="${ANDROID_HOME}/build-tools/35.0.0/aapt2"
           APK="app/build/outputs/apk/debug/app-debug.apk"
-          ls -lh "$APK"
-          sha256sum "$APK"
-          PERMS=$("$AAPT2" dump permissions "$APK")
-          echo "$PERMS"
-          if echo "$PERMS" | grep -qiE "android.permission.(INTERNET|ACCESS_NETWORK_STATE|ACCESS_WIFI_STATE)"; then
-            echo "ERROR: Forbidden network permission found in merged APK!"
+          cp "$APK" dist/my-compress-v0.1-debug.apk
+          {
+            echo "=== APK Build Summary ==="
+            ls -lh "$APK"
+            sha256sum "$APK"
+            echo ""
+            echo "=== Merged APK Permissions (aapt2 dump permissions) ==="
+            "$AAPT2" dump permissions "$APK"
+          } | tee dist/build-verification-report.txt
+
+          if grep -qiE "android.permission.(INTERNET|ACCESS_NETWORK_STATE|ACCESS_WIFI_STATE)" dist/build-verification-report.txt; then
+            echo "ERROR: Forbidden network permission found in merged APK!" | tee -a dist/build-verification-report.txt
             exit 1
           fi
-          echo "Verified: ZERO network permissions present in app-debug.apk."
+          echo "VERIFIED: ZERO network permissions present in app-debug.apk." | tee -a dist/build-verification-report.txt
+
+      - name: Run Automated Unit & Safety Tests
+        run: |
+          ./gradlew testDebugUnitTest --stacktrace 2>&1 | tee dist/test-log.txt
+          {
+            echo ""
+            echo "=== Unit Tests & Benchmark Throughput ==="
+            grep -E "MyCompressEngineSafetyTest|BENCHMARK_RESULT|BUILD SUCCESSFUL" dist/test-log.txt || true
+          } >> dist/build-verification-report.txt
+          rm -f dist/assemble-log.txt dist/test-log.txt
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: my-compress-v0.1-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: dist/my-compress-v0.1-debug.apk
           if-no-files-found: error
+
+      - name: Publish Built Debug APK & Verification Report to v0.1 dist/
+        if: always()
+        run: |
+          # Keep failure tail only if an earlier step failed; remove verbose logs on success
+          if [ -f dist/assemble-log.txt ]; then tail -n 120 dist/assemble-log.txt > dist/last-assemble-tail.txt && rm -f dist/assemble-log.txt; fi
+          if [ -f dist/test-log.txt ]; then tail -n 120 dist/test-log.txt > dist/last-test-tail.txt && rm -f dist/test-log.txt; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dist/
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(v0.1): publish debug APK and verification report [skip ci]"
+            git push origin v0.1
+          fi

@@ -33,11 +33,13 @@ jobs:
 
       - name: Build Debug APK
         run: |
+          set -euo pipefail
           mkdir -p dist
           ./gradlew assembleDebug --stacktrace 2>&1 | tee dist/assemble-log.txt
 
       - name: Verify Zero Network Permissions & Summarize APK
         run: |
+          set -euo pipefail
           AAPT2="${ANDROID_HOME}/build-tools/35.0.0/aapt2"
           APK="app/build/outputs/apk/debug/app-debug.apk"
           cp "$APK" dist/my-compress-v0.1-debug.apk
@@ -58,11 +60,12 @@ jobs:
 
       - name: Run Automated Unit & Safety Tests
         run: |
+          set -euo pipefail
           ./gradlew testDebugUnitTest --stacktrace 2>&1 | tee dist/test-log.txt
           {
             echo ""
             echo "=== Unit Tests & Benchmark Throughput ==="
-            grep -E "MyCompressEngineSafetyTest|BENCHMARK_RESULT|BUILD SUCCESSFUL" dist/test-log.txt || true
+            grep -E "MyCompressEngineSafetyTest|BENCHMARK_RESULT|BATCH_122_Q85_RESULT|BUILD SUCCESSFUL" dist/test-log.txt || true
           } >> dist/build-verification-report.txt
           rm -f dist/assemble-log.txt dist/test-log.txt
 

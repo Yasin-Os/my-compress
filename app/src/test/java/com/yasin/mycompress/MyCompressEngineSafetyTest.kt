@@ -229,6 +229,82 @@ class MyCompressEngineSafetyTest {
     }
 
     @Test
+    fun hundredTwentyTwoSampleJpgsAtQ85_compressToHalfSizeWithZeroFailuresAndZeroLostOriginals() = runTest {
+        // Generate 122 Q96 photographic JPEGs and compress all 122 at Q85 with 7-day Trash enabled
+        val seedPhoto = File(workDir, "master_q96.jpg")
+        val width = 800
+        val height = 600
+        val pixels = IntArray(width * height)
+        var rng = 0x13579BDF
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                rng = rng xor (rng shl 13)
+                rng = rng xor (rng ushr 17)
+                rng = rng xor (rng shl 5)
+                val grain = (rng and 0x1F) - 16
+                val r = (((y * 210) / height) + grain).coerceIn(0, 255)
+                val g = (((x * 195) / width) + grain).coerceIn(0, 255)
+                val b = ((230 - (y * 170) / height) + grain).coerceIn(0, 255)
+                pixels[y * width + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            }
+        }
+        val bmp = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+        FileOutputStream(seedPhoto).use { out -> bmp.compress(Bitmap.CompressFormat.JPEG, 96, out) }
+        bmp.recycle()
+        val masterBytes = seedPhoto.readBytes()
+        seedPhoto.delete()
+
+        val batchFiles = (1..122).map { idx ->
+            File(workDir, "IMG_${idx.toString().padStart(4, '0')}.jpg").also { it.writeBytes(masterBytes) }
+        }
+        val totalOriginalBytes = batchFiles.sumOf { it.length() }
+
+        val options = CompressJobOptions(
+            preset = QualityPreset.CUSTOM,
+            quality = 85,
+            maxResolution = MaxResolution.ORIGINAL,
+            turboModeEnabled = true,
+            convertPngToWebp = false,
+            keepExif = false
+        )
+
+        var totalCompressedBytes = 0L
+        var failures = 0
+        for (photo in batchFiles) {
+            val plan = imageEngine.buildEncodePlan(photo.name, "image/jpeg", options)
+            val temp = safeReplacer.createStagingTempFile(plan.tempSuffix)
+            imageEngine.compressToTempFile(Uri.fromFile(photo), plan, options, temp)
+            val outcome = safeReplacer.verifyAndCommit(
+                sourceUri = Uri.fromFile(photo),
+                parentTreeUri = null,
+                originalName = photo.name,
+                sourceMimeType = "image/jpeg",
+                originalSizeBytes = masterBytes.size.toLong(),
+                targetDisplayName = plan.targetDisplayName,
+                targetMimeType = plan.targetMimeType,
+                tempFile = temp,
+                requireSmallerThanOriginal = false,
+                originalsPolicy = OriginalsPolicy.MOVE_TO_TRASH_7_DAYS,
+                verifyTempOutput = { candidate -> imageEngine.verifyEncodedImage(candidate) }
+            )
+            if (outcome is CommitOutcome.Committed) {
+                totalCompressedBytes += outcome.outputSizeBytes
+            } else {
+                failures++
+            }
+        }
+
+        val ratio = totalCompressedBytes.toDouble() / totalOriginalBytes.toDouble()
+        println(
+            "BATCH_122_Q85_RESULT: count=122, failures=$failures, orig=$totalOriginalBytes B, " +
+                "compressed=$totalCompressedBytes B, ratio=${String.format(java.util.Locale.US, "%.2f", ratio)}"
+        )
+        assertEquals("0 failures across 122 sample JPGs", 0, failures)
+        assertEquals("All 122 originals preserved safely in 7-day Trash", 122, trashManager.trashItems.first().size)
+        assertTrue("122 JPGs at Q85 should compress to roughly half size (35%..68% of Q96)", ratio in 0.30..0.68)
+    }
+
+    @Test
     fun benchmarkMode_reportsPositiveMbPerSec() = runTest {
         val benchmarkGateway = DeviceBenchmarkGateway(context, imageEngine)
         val result = benchmarkGateway.runTenImageBenchmark(turboMode = true, quality = 85)

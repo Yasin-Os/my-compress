@@ -69,8 +69,7 @@ class TarStreamWriter(
     }
 
     override fun close() {
-        runCatching { finish() }
-        out.close()
+        finish()
     }
 
     private fun buildUstarHeader(name: String, size: Long, mtimeSeconds: Long): ByteArray {

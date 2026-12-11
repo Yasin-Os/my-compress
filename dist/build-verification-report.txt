@@ -1,6 +1,26 @@
-=== APK Build Summary ===
--rw-r--r-- 1 runner runner 15M Dec 11 04:15 app/build/outputs/apk/debug/app-debug.apk
-24b94da36eaa9a4387d05f5df830119c18ef52a1cd8be693b8e22a5e8de6d3f7  app/build/outputs/apk/debug/app-debug.apk
+=== My Compress v0.2.0 Build Verification ===
+-rw-r--r-- 1 runner runner 5.0M Dec 11 09:14 app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
+-rw-r--r-- 1 runner runner 4.8M Dec 11 09:14 app/build/outputs/apk/debug/app-armeabi-v7a-debug.apk
+-rw-r--r-- 1 runner runner 5.4M Dec 11 09:14 app/build/outputs/apk/debug/app-x86_64-debug.apk
+ea9912a8d9085df38f015a407338aaa50fe7b210b62f45ffe6d12e1a6bbb0e7d  dist/my-compress-v0.2-arm64-v8a-debug.apk
+
+=== APK Size Comparison (v0.1 vs v0.2 arm64-v8a) ===
+v0.1 universal debug APK : 14,695,114 B (14.01 MB)
+v0.2 arm64-v8a debug APK : 5,195,971 B (4.96 MB)
+Size reduction           : -9,499,143 B (-64.6%)
+
+=== v0.2 APK Entry Breakdown (Compressed in ZIP / Uncompressed) ===
+  dex         :  4,192,136 B ( 4093.9 KB) | uncomp  9,241,444 B
+  native_so   :    895,096 B (  874.1 KB) | uncomp    895,096 B
+  res_arsc    :     31,681 B (   30.9 KB) | uncomp     39,621 B
+  meta_inf    :        151 B (    0.1 KB) | uncomp        162 B
+  other       :     43,102 B (   42.1 KB) | uncomp    120,631 B
+
+=== Native .so Libraries (arm64-v8a) ===
+  lib/arm64-v8a/libandroidx.graphics.path.so: zip=10,096 B (9.9 KB), raw=10,096 B (9.9 KB)
+  lib/arm64-v8a/libdatastore_shared_counter.so: zip=7,112 B (6.9 KB), raw=7,112 B (6.9 KB)
+  lib/arm64-v8a/libmozjpeg.so: zip=277,824 B (271.3 KB), raw=277,824 B (271.3 KB)
+  lib/arm64-v8a/libzstd-jni-1.5.6-8.so: zip=600,064 B (586.0 KB), raw=600,064 B (586.0 KB)
 
 === Merged APK Permissions (aapt2 dump permissions) ===
 package: com.yasin.mycompress
@@ -9,20 +29,34 @@ uses-permission: name='android.permission.READ_MEDIA_VIDEO'
 uses-permission: name='android.permission.READ_MEDIA_VISUAL_USER_SELECTED'
 uses-permission: name='android.permission.READ_EXTERNAL_STORAGE' maxSdkVersion='32'
 uses-permission: name='android.permission.WRITE_EXTERNAL_STORAGE' maxSdkVersion='29'
+uses-permission: name='android.permission.RECEIVE_BOOT_COMPLETED'
+uses-permission: name='android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS'
 uses-permission: name='android.permission.POST_NOTIFICATIONS'
+uses-permission: name='android.permission.WAKE_LOCK'
+uses-permission: name='android.permission.FOREGROUND_SERVICE'
 permission: com.yasin.mycompress.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
 uses-permission: name='com.yasin.mycompress.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
-VERIFIED: ZERO network permissions present in app-debug.apk.
+
+=== Android 15 16KB ELF Alignment Check (libmozjpeg.so) ===
+  Type           Offset   VirtAddr           PhysAddr           FileSiz  MemSiz   Flg Align
+  LOAD           0x000000 0x0000000000000000 0x0000000000000000 0x042b50 0x042b50 R E 0x4000
+  LOAD           0x042b50 0x0000000000046b50 0x0000000000046b50 0x000890 0x000890 RW  0x4000
+  LOAD           0x0433e0 0x000000000004b3e0 0x000000000004b3e0 0x000110 0x000158 RW  0x4000
+VERIFIED: ZERO network permissions present in my-compress-v0.2-arm64-v8a-debug.apk.
 
 === Unit Tests & Benchmark Throughput ===
-MyCompressEngineSafetyTest > zstdSingleAndTarZstd_compressVerifyAndTrashRestoresWithin7Days PASSED
+MyCompressEngineSafetyTest > liveSavingsEstimator_scalesAcrossPresetsVideoBitrateAndDuplicates PASSED
+MyCompressEngineSafetyTest > dualBenchmarkMode_reportsSeparateMozJpegAndTurboMbPerSec STANDARD_OUT
+    BENCHMARK_RESULT: mozjpeg=25.74 MB/s (saved=49.6%, 641 ms) | turbo=33.16 MB/s (saved=49.6%, 498 ms)
+MyCompressEngineSafetyTest > dualBenchmarkMode_reportsSeparateMozJpegAndTurboMbPerSec PASSED
 MyCompressEngineSafetyTest > trashAutoPurge_cleansItemsAfter7Days PASSED
+MyCompressEngineSafetyTest > crashReporterDuplicateDetectionAndCorruptInput_neverCrash PASSED
 MyCompressEngineSafetyTest > failedVerification_keepsOriginalByteIdentical PASSED
-MyCompressEngineSafetyTest > benchmarkMode_reportsPositiveMbPerSec STANDARD_OUT
-    BENCHMARK_RESULT: engine=Turbo (libjpeg-turbo), speed=26.030827 MB/s, input=13162027 B, output=6729468 B, elapsed=482 ms
-MyCompressEngineSafetyTest > benchmarkMode_reportsPositiveMbPerSec PASSED
+MyCompressEngineSafetyTest > settingsBackupJson_roundTripsAllV02PreferencesLosslessly PASSED
+MyCompressEngineSafetyTest > hundredTwentyTwoSampleJpgsAtQ85_compressIntoPhotosCategoryFolderWithZeroFailures STANDARD_OUT
+    BATCH_122_Q85_RESULT: count=122, failures=0, categoryOutputs=122, orig=30357626 B, compressed=16038242 B, ratio=0.53
+MyCompressEngineSafetyTest > hundredTwentyTwoSampleJpgsAtQ85_compressIntoPhotosCategoryFolderWithZeroFailures PASSED
+MyCompressEngineSafetyTest > zstdSingleAndTarZstd_compressVerifyIntoArchivesCategoryFolderAndTrashRestoresWithin7Days PASSED
 MyCompressEngineSafetyTest > imageQ85Batch_reEncodesAndVerifiesWithZeroLostOriginals PASSED
-MyCompressEngineSafetyTest > hundredTwentyTwoSampleJpgsAtQ85_compressToHalfSizeWithZeroFailuresAndZeroLostOriginals STANDARD_OUT
-    BATCH_122_Q85_RESULT: count=122, failures=0, orig=30357626 B, compressed=16038242 B, ratio=0.53
-MyCompressEngineSafetyTest > hundredTwentyTwoSampleJpgsAtQ85_compressToHalfSizeWithZeroFailuresAndZeroLostOriginals PASSED
-BUILD SUCCESSFUL in 24s
+MyCompressEngineSafetyTest > videoEngine_4kDownscaleBitrateCurveAndVerification_workCleanly PASSED
+BUILD SUCCESSFUL in 44s

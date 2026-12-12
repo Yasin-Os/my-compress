@@ -1,8 +1,8 @@
 === My Compressor v0.6.0 Build Verification ===
--rw-r--r-- 1 runner runner 3.0M Dec 12 17:33 app/build/outputs/apk/release/app-arm64-v8a-release.apk
--rw-r--r-- 1 runner runner 2.8M Dec 12 17:33 app/build/outputs/apk/release/app-armeabi-v7a-release.apk
--rw-r--r-- 1 runner runner 3.4M Dec 12 17:33 app/build/outputs/apk/release/app-x86_64-release.apk
-4ccb558e4be904da7434cea5d918fba0fec24e5cdd888af01ab7f542976fc2bb  dist/my-compress-v0.6.0-arm64-v8a.apk
+-rw-r--r-- 1 runner runner 3.0M Dec 12 17:48 app/build/outputs/apk/release/app-arm64-v8a-release.apk
+-rw-r--r-- 1 runner runner 2.8M Dec 12 17:48 app/build/outputs/apk/release/app-armeabi-v7a-release.apk
+-rw-r--r-- 1 runner runner 3.4M Dec 12 17:48 app/build/outputs/apk/release/app-x86_64-release.apk
+db621c701c9eae6ddadb33e8254ad431317020f84c2822ad7feb9d3b8551a5ff  dist/my-compress-v0.6.0-arm64-v8a.apk
 
 === APK Size Progression (v0.1 -> v0.2 -> v0.3 -> v0.4.0 -> v0.5.0 -> v0.6.0 arm64-v8a) ===
 v0.1 universal debug APK  : 14,695,114 B (14.01 MB)
@@ -10,24 +10,24 @@ v0.2 arm64-v8a debug APK  : 5,195,971 B (4.96 MB)
 v0.3 arm64-v8a debug APK  : 5,245,123 B (5.00 MB)
 v0.4.0 arm64-v8a debug APK: 5,294,984 B (5.05 MB)
 v0.5.0 arm64-v8a release  : 3,095,002 B (2.95 MB)
-v0.6.0 arm64-v8a release  : 3,127,774 B (2.98 MB)
-Delta vs v0.5.0           : +32,772 B (+32.0 KB)
+v0.6.0 arm64-v8a release  : 3,130,758 B (2.99 MB)
+Delta vs v0.5.0           : +35,756 B (+34.9 KB)
 
 === v0.6.0 APK Entry Breakdown (Compressed in ZIP / Uncompressed) ===
-  dex           :  2,121,555 B ( 2071.8 KB) | uncomp  4,611,028 B
+  dex           :  2,123,521 B ( 2073.8 KB) | uncomp  4,616,924 B
   native_so     :    895,096 B (  874.1 KB) | uncomp    895,096 B
-  res_arsc      :     27,352 B (   26.7 KB) | uncomp     35,435 B
-  baseline_prof :      4,817 B (    4.7 KB) | uncomp      4,817 B
-  meta_inf      :        269 B (    0.3 KB) | uncomp        282 B
+  res_arsc      :     29,960 B (   29.3 KB) | uncomp     42,135 B
+  baseline_prof :      4,819 B (    4.7 KB) | uncomp      4,819 B
+  meta_inf      :        268 B (    0.3 KB) | uncomp        282 B
   other         :     41,571 B (   40.6 KB) | uncomp    122,231 B
 
 === R8 Full-Mode DEX Comparison (v0.5.0 vs v0.6.0 Release) ===
   v0.5.0 total DEX   : 4,536,940 B | classes=4,695 | methods=25,528 | fields=17,844 | strings=30,793
-  v0.6.0 total DEX   : 4,611,028 B | classes=4,736 | methods=25,718 | fields=18,184 | strings=31,033
+  v0.6.0 total DEX   : 4,616,924 B | classes=4,742 | methods=25,745 | fields=18,210 | strings=31,055
 
 === Compiled ART Baseline Profile Entries ===
-  assets/dexopt/baseline.prof: zip=4,413 B, raw=4,413 B
-  assets/dexopt/baseline.profm: zip=404 B, raw=404 B
+  assets/dexopt/baseline.prof: zip=4,418 B, raw=4,418 B
+  assets/dexopt/baseline.profm: zip=401 B, raw=401 B
 
 === Compose Compiler Stability & Skippability Metrics ===
   skippableComposables    : 246
@@ -77,7 +77,7 @@ VERIFIED UPDATE HOST ALLOWLIST: ['raw.githubusercontent.com'] (3 source occurren
 MyCompressEngineSafetyTest > liveSavingsEstimator_scalesAcrossPresetsVideoBitrateAndDuplicates PASSED
 MyCompressEngineSafetyTest > settingsPersistenceAndBackupJson_persistThemeModeAccentPaletteAndV03Preferences PASSED
 MyCompressEngineSafetyTest > dualBenchmarkMode_reportsSeparateMozJpegAndTurboMbPerSec STANDARD_OUT
-    BENCHMARK_RESULT: mozjpeg=43.95 MB/s (saved=49.6%, 375 ms) | turbo=57.27 MB/s (saved=49.6%, 288 ms)
+    BENCHMARK_RESULT: mozjpeg=25.45 MB/s (saved=49.6%, 649 ms) | turbo=33.66 MB/s (saved=49.6%, 490 ms)
 MyCompressEngineSafetyTest > dualBenchmarkMode_reportsSeparateMozJpegAndTurboMbPerSec PASSED
 MyCompressEngineSafetyTest > v06SettingsPersistence_persistsVideoPresetsCodecResolutionTargetPhotoSizeAndEmptyTrash PASSED
 MyCompressEngineSafetyTest > trashAutoPurge_cleansItemsAfter7Days PASSED
@@ -96,11 +96,11 @@ MyCompressEngineSafetyTest > hundredTwentyTwoSampleJpgsAtQ85_autoTransferIntoCom
     BATCH_122_Q85_RESULT: count=122, failures=0, compressedPhotosOutputs=122, orig=30357626 B, compressed=16038242 B, ratio=0.53
 MyCompressEngineSafetyTest > hundredTwentyTwoSampleJpgsAtQ85_autoTransferIntoCompressedPhotosFolderWithZeroFailures PASSED
 MyCompressEngineSafetyTest > lazyCollisionFileInspection_skipsDiskReadsOnUniqueSizesAndDetectsExactDuplicates STANDARD_OUT
-    INSPECT_122_BENCHMARK: files=122, elapsed=16.47 ms, zeroDiskFingerprintReads=120
+    INSPECT_122_BENCHMARK: files=122, elapsed=18.67 ms, zeroDiskFingerprintReads=120
 MyCompressEngineSafetyTest > lazyCollisionFileInspection_skipsDiskReadsOnUniqueSizesAndDetectsExactDuplicates PASSED
 MyCompressEngineSafetyTest > appRenameAndBuildIdentity_reportsMyCompressorVersion060AndPreservesPackageName PASSED
 MyCompressEngineSafetyTest > hardcodedNetworkHostsInAppSource_restrictedSolelyToRawGithubUserContent PASSED
 MyCompressEngineSafetyTest > biggerOrEqualOutput_acrossVideoPhotoAndArchive_isSkippedWithAlreadySmallAndZeroTrash PASSED
 MyCompressEngineSafetyTest > photoAndVideoPerOptionSavingsPreview_monotonicAcrossPresetsSliderResolutionCodecAndMediaSamples PASSED
 MyCompressEngineSafetyTest > zstdSingleAndTarZstd_autoTransfersToSelfCreatedCompressedArchivesFolderAndRestoresTrash PASSED
-BUILD SUCCESSFUL in 54s
+BUILD SUCCESSFUL in 1m 3s

@@ -384,9 +384,14 @@ object CustomThemeGenerator {
                 darkenToContrast = false
             )
             val onPrimaryDark = readableOnColor(primaryDark)
-            val primaryContainerDark = hslToColor(hue, (sat * 0.75f).coerceIn(0f, 0.80f), 0.25f)
+            val primaryContainerDark = ensureContrast(
+                seed = hslToColor(hue, (sat * 0.72f).coerceIn(0f, 0.76f), 0.20f),
+                against = LightTextCandidate,
+                minContrast = 8.5f,
+                darkenToContrast = true
+            )
             val onPrimaryContainerDark = ensureContrast(
-                seed = hslToColor(hue, (sat * 0.85f).coerceIn(0f, 0.92f), 0.90f),
+                seed = hslToColor(hue, (sat * 0.85f).coerceIn(0f, 0.92f), 0.92f),
                 against = primaryContainerDark,
                 minContrast = 7.0f,
                 darkenToContrast = false
@@ -399,9 +404,14 @@ object CustomThemeGenerator {
                 darkenToContrast = false
             )
             val onSecondaryDark = readableOnColor(secondaryDark)
-            val secondaryContainerDark = hslToColor(hue, (secSat * 1.1f).coerceIn(0f, 0.42f), 0.26f)
+            val secondaryContainerDark = ensureContrast(
+                seed = hslToColor(hue, (secSat * 1.1f).coerceIn(0f, 0.42f), 0.21f),
+                against = LightTextCandidate,
+                minContrast = 8.5f,
+                darkenToContrast = true
+            )
             val onSecondaryContainerDark = ensureContrast(
-                seed = hslToColor(hue, secSat, 0.90f),
+                seed = hslToColor(hue, secSat, 0.92f),
                 against = secondaryContainerDark,
                 minContrast = 7.0f,
                 darkenToContrast = false
@@ -414,9 +424,14 @@ object CustomThemeGenerator {
                 darkenToContrast = false
             )
             val onTertiaryDark = readableOnColor(tertiaryDark)
-            val tertiaryContainerDark = hslToColor(tertHue, (tertSat * 0.8f).coerceIn(0f, 0.65f), 0.26f)
+            val tertiaryContainerDark = ensureContrast(
+                seed = hslToColor(tertHue, (tertSat * 0.8f).coerceIn(0f, 0.65f), 0.21f),
+                against = LightTextCandidate,
+                minContrast = 8.5f,
+                darkenToContrast = true
+            )
             val onTertiaryContainerDark = ensureContrast(
-                seed = hslToColor(tertHue, tertSat, 0.90f),
+                seed = hslToColor(tertHue, tertSat, 0.92f),
                 against = tertiaryContainerDark,
                 minContrast = 7.0f,
                 darkenToContrast = false

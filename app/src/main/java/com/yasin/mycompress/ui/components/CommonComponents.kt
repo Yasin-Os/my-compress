@@ -1,7 +1,10 @@
 package com.yasin.mycompress.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -26,8 +30,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.yasin.mycompress.ui.contract.CompressFileItem
 import com.yasin.mycompress.ui.contract.FileJobStatus
@@ -36,6 +44,19 @@ import com.yasin.mycompress.ui.contract.MediaKind
 import com.yasin.mycompress.ui.contract.TrashItem
 import com.yasin.mycompress.ui.icons.MyCompressIcons
 import java.util.Locale
+
+object AppCardDefaults {
+    val CornerRadius: Dp = 20.dp
+    val Shape: Shape = RoundedCornerShape(CornerRadius)
+    val TopCapShape: Shape = RoundedCornerShape(topStart = CornerRadius, topEnd = CornerRadius)
+    val BottomCapShape: Shape = RoundedCornerShape(bottomStart = CornerRadius, bottomEnd = CornerRadius)
+    val InnerShape: Shape = RoundedCornerShape(14.dp)
+    val CardSpacing: Dp = 14.dp
+    val ScreenHorizontalPadding: Dp = 16.dp
+    val ScreenVerticalPadding: Dp = 12.dp
+    val CardContentPadding: Dp = 16.dp
+    val ShadowElevation: Dp = 1.dp
+}
 
 object FormatUtils {
     fun formatBytes(bytes: Long): String {
@@ -58,6 +79,89 @@ object FormatUtils {
             mb >= 0.1 -> String.format(Locale.US, "%.1f MB", mb)
             safe >= 1024L -> String.format(Locale.US, "%.0f KB", safe / 1024.0)
             else -> "0 MB"
+        }
+    }
+}
+
+/**
+ * Unified distinct section card used across Home, Activity, Compress, and Settings
+ * with consistent 20.dp corner radius, 1.dp crisp outline border, and lightweight elevation.
+ */
+@Composable
+fun AppSectionCard(
+    modifier: Modifier = Modifier,
+    title: String? = null,
+    subtitle: String? = null,
+    icon: ImageVector? = null,
+    trailingHeader: (@Composable () -> Unit)? = null,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLowest,
+    borderColor: Color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+    shadowElevation: Dp = AppCardDefaults.ShadowElevation,
+    verticalSpacing: Dp = 10.dp,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = AppCardDefaults.Shape,
+        color = containerColor,
+        border = BorderStroke(1.dp, borderColor),
+        shadowElevation = shadowElevation
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(AppCardDefaults.CardContentPadding),
+            verticalArrangement = Arrangement.spacedBy(verticalSpacing)
+        ) {
+            if (title != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (icon != null) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (!subtitle.isNullOrBlank()) {
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (trailingHeader != null) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        trailingHeader()
+                    }
+                }
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                )
+            }
+            content()
         }
     }
 }
@@ -151,9 +255,10 @@ fun FileJobRow(
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = AppCardDefaults.Shape,
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        tonalElevation = 1.dp
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        shadowElevation = AppCardDefaults.ShadowElevation
     ) {
         Row(
             modifier = Modifier
@@ -283,22 +388,31 @@ fun HistoryLogRow(
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = AppCardDefaults.Shape,
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        tonalElevation = 1.dp
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        shadowElevation = AppCardDefaults.ShadowElevation
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(22.dp)
-            )
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                modifier = Modifier.size(36.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -336,6 +450,67 @@ fun HistoryLogRow(
                         modifier = Modifier.size(18.dp)
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+fun TrashItemCardRow(
+    item: TrashItem,
+    onRestore: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val sizeText = remember(item.originalSizeBytes, item.daysRemaining) {
+        "${FormatUtils.formatBytes(item.originalSizeBytes)} · ${item.daysRemaining}d left"
+    }
+    Surface(
+        shape = AppCardDefaults.Shape,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        shadowElevation = AppCardDefaults.ShadowElevation,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                modifier = Modifier.size(36.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = MyCompressIcons.Trash,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.originalName,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = sizeText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            FilledTonalButton(
+                onClick = { onRestore(item.id) },
+                contentPadding = ButtonDefaults.TextButtonContentPadding
+            ) {
+                Text("Restore")
             }
         }
     }
@@ -391,7 +566,7 @@ fun TrashBottomSheet(
 
             if (items.isEmpty()) {
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = AppCardDefaults.InnerShape,
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -404,43 +579,18 @@ fun TrashBottomSheet(
                 }
             } else {
                 LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    items(items = items, key = { it.id }) { item ->
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = item.originalName,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${FormatUtils.formatBytes(item.originalSizeBytes)} · ${item.daysRemaining}d left",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(10.dp))
-                                FilledTonalButton(
-                                    onClick = { onRestore(item.id) },
-                                    contentPadding = ButtonDefaults.TextButtonContentPadding
-                                ) {
-                                    Text("Restore")
-                                }
-                            }
-                        }
+                    items(
+                        items = items,
+                        key = { it.id },
+                        contentType = { "trash_sheet_item" }
+                    ) { item ->
+                        TrashItemCardRow(
+                            item = item,
+                            onRestore = onRestore
+                        )
                     }
                 }
             }

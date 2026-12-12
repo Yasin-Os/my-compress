@@ -19,8 +19,8 @@ android {
         applicationId = "com.yasin.mycompress"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 5
+        versionName = "0.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -63,6 +63,10 @@ android {
 
     buildTypes {
         release {
+            // Sign non-debuggable production APK with the pinned self-update keystore so v0.4.0 upgrades seamlessly
+            // while unlocking ART AOT compilation, compiled Baseline Profiles, and zero debug/JDWP overhead for 60fps
+            signingConfig = signingConfigs.getByName("debug")
+            isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -72,14 +76,8 @@ android {
         }
         debug {
             signingConfig = signingConfigs.getByName("debug")
-            // Enable R8 tree-shaking & resource shrinking on debug (-dontobfuscate keeps stack traces readable)
-            // Slashes multi-dex bloat from ~10 MB to ~2 MB AND eliminates debug Compose recomposition overhead for 60fps
-            isMinifyEnabled = true
-            isShrinkResources = true
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
-            )
+            isMinifyEnabled = false
+            isShrinkResources = false
         }
     }
 
@@ -126,12 +124,18 @@ android {
     }
 }
 
+composeCompiler {
+    reportsDestination = layout.buildDirectory.dir("compose_compiler")
+    metricsDestination = layout.buildDirectory.dir("compose_compiler")
+}
+
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 dependencies {
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.profileinstaller)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

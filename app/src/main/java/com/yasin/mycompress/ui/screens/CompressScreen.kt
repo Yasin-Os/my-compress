@@ -1,5 +1,6 @@
 package com.yasin.mycompress.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -17,8 +18,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -34,20 +33,26 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.yasin.mycompress.ui.components.AppCardDefaults
+import com.yasin.mycompress.ui.components.AppSectionCard
 import com.yasin.mycompress.ui.components.CompactSwitchRow
 import com.yasin.mycompress.ui.components.FileJobRow
 import com.yasin.mycompress.ui.components.FormatUtils
-import com.yasin.mycompress.ui.components.SectionHeader
 import com.yasin.mycompress.ui.contract.ArchiveFormat
 import com.yasin.mycompress.ui.contract.BatchRunState
 import com.yasin.mycompress.ui.contract.MaxResolution
 import com.yasin.mycompress.ui.contract.MyCompressUiState
 import com.yasin.mycompress.ui.contract.QualityPreset
+import com.yasin.mycompress.ui.contract.SavingsEstimator
 import com.yasin.mycompress.ui.icons.MyCompressIcons
 import kotlin.math.roundToInt
 
@@ -84,9 +89,22 @@ fun CompressScreen(
     val controlsEditable = state.batchState != BatchRunState.RUNNING &&
         state.batchState != BatchRunState.PAUSED
 
-    val totalSelectedBytes = remember(state.files) { state.totalSelectedBytes }
-    val estimatedSavedNow = remember(state.files, state.jobOptions, state.settings) {
-        state.estimatedSavedBytesCurrent
+    var qualitySlider by remember(state.jobOptions.quality) {
+        mutableFloatStateOf(state.jobOptions.quality.toFloat())
+    }
+    LaunchedEffect(state.jobOptions.quality) {
+        qualitySlider = state.jobOptions.quality.toFloat()
+    }
+    val liveQuality = qualitySlider.roundToInt().coerceIn(10, 100)
+
+    val totalSelectedBytes = state.totalSelectedBytes
+    val estimatedSavedNow = remember(state.files, state.jobOptions, state.settings, liveQuality) {
+        SavingsEstimator.estimateSavedBytes(
+            files = state.files,
+            options = state.jobOptions,
+            settings = state.settings,
+            overrideQuality = liveQuality
+        )
     }
     val estimatedAfterBytes = (totalSelectedBytes - estimatedSavedNow).coerceAtLeast(0L)
     val hasVisualMedia = state.imageCount > 0 || state.videoCount > 0
@@ -114,10 +132,13 @@ fun CompressScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            contentPadding = PaddingValues(
+                horizontal = AppCardDefaults.ScreenHorizontalPadding,
+                vertical = AppCardDefaults.ScreenVerticalPadding
+            ),
+            verticalArrangement = Arrangement.spacedBy(AppCardDefaults.CardSpacing)
         ) {
-            item(key = "live_savings_preview_banner") {
+            item(key = "live_savings_preview_banner", contentType = "preview_card") {
                 LiveSavingsPreviewCard(
                     state = state,
                     totalBytes = totalSelectedBytes,
@@ -133,97 +154,94 @@ fun CompressScreen(
             }
 
             if (hasVisualMedia) {
-                item(key = "quality_and_resolution_section") {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                        tonalElevation = 2.dp,
-                        modifier = Modifier.fillMaxWidth()
+                item(key = "quality_and_resolution_section", contentType = "quality_card") {
+                    AppSectionCard(
+                        title = "Quality · $liveQuality%",
+                        subtitle = state.jobOptions.preset.shortHint,
+                        icon = MyCompressIcons.Photo
                     ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            SectionHeader(
-                                title = "Quality · ${state.jobOptions.quality}%",
-                                subtitle = state.jobOptions.preset.shortHint
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
-
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                listOf(
-                                    QualityPreset.ORIGINAL,
-                                    QualityPreset.HIGH,
-                                    QualityPreset.BALANCED,
-                                    QualityPreset.SMALL
-                                ).forEach { preset ->
-                                    val presetEstBytes = remember(
-                                        state.files,
-                                        state.jobOptions,
-                                        state.settings,
-                                        preset
-                                    ) {
-                                        state.estimateSavedBytesForPreset(preset)
-                                    }
-                                    val chipLabel = if (totalSelectedBytes > 0L) {
-                                        "${preset.label} · −${FormatUtils.formatCompactMb(presetEstBytes)}"
-                                    } else {
-                                        "${preset.label} ${preset.defaultQuality}%"
-                                    }
-                                    FilterChip(
-                                        selected = state.jobOptions.preset == preset,
-                                        onClick = { onSelectPreset(preset) },
-                                        enabled = controlsEditable,
-                                        label = { Text(chipLabel) }
-                                    )
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Slider(
-                                value = state.jobOptions.quality.toFloat(),
-                                onValueChange = { onCustomQualityChange(it.roundToInt()) },
-                                valueRange = 10f..100f,
-                                enabled = controlsEditable
-                            )
-
-                            Spacer(modifier = Modifier.height(6.dp))
-                            SectionHeader(title = "Max Resolution")
-                            Spacer(modifier = Modifier.height(6.dp))
-
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                MaxResolution.entries.forEach { res ->
-                                    FilterChip(
-                                        selected = state.jobOptions.maxResolution == res,
-                                        onClick = { onSelectMaxResolution(res) },
-                                        enabled = controlsEditable,
-                                        label = { Text(res.label) }
-                                    )
-                                }
-                            }
-
-                            if (state.videoCount > 0) {
-                                Spacer(modifier = Modifier.height(12.dp))
-                                SectionHeader(
-                                    title = "Video Bitrate",
-                                    subtitle = "H.265 · Auto caps at source bitrate"
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                QualityPreset.ORIGINAL,
+                                QualityPreset.HIGH,
+                                QualityPreset.BALANCED,
+                                QualityPreset.SMALL
+                            ).forEach { preset ->
+                                val presetEstBytes = remember(
+                                    state.files,
+                                    state.jobOptions,
+                                    state.settings,
+                                    preset
                                 ) {
-                                    VIDEO_BITRATE_CHOICES.forEach { (label, kbps) ->
-                                        FilterChip(
-                                            selected = state.jobOptions.customVideoBitrateKbps == kbps,
-                                            onClick = { onSelectVideoBitrateKbps(kbps) },
-                                            enabled = controlsEditable,
-                                            label = { Text(label) }
-                                        )
-                                    }
+                                    state.estimateSavedBytesForPreset(preset)
+                                }
+                                val chipLabel = if (totalSelectedBytes > 0L) {
+                                    "${preset.label} · −${FormatUtils.formatCompactMb(presetEstBytes)}"
+                                } else {
+                                    "${preset.label} ${preset.defaultQuality}%"
+                                }
+                                FilterChip(
+                                    selected = state.jobOptions.preset == preset && liveQuality == preset.defaultQuality,
+                                    onClick = {
+                                        qualitySlider = preset.defaultQuality.toFloat()
+                                        onSelectPreset(preset)
+                                    },
+                                    enabled = controlsEditable,
+                                    label = { Text(chipLabel) }
+                                )
+                            }
+                        }
+
+                        Slider(
+                            value = qualitySlider,
+                            onValueChange = { next ->
+                                qualitySlider = next
+                                val rounded = next.roundToInt()
+                                if (rounded != state.jobOptions.quality) {
+                                    onCustomQualityChange(rounded)
+                                }
+                            },
+                            valueRange = 10f..100f,
+                            enabled = controlsEditable
+                        )
+
+                        Text(
+                            text = "Max Resolution",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            MaxResolution.entries.forEach { res ->
+                                FilterChip(
+                                    selected = state.jobOptions.maxResolution == res,
+                                    onClick = { onSelectMaxResolution(res) },
+                                    enabled = controlsEditable,
+                                    label = { Text(res.label) }
+                                )
+                            }
+                        }
+
+                        if (state.videoCount > 0) {
+                            Text(
+                                text = "Video Bitrate (H.265 · Auto caps at source)",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                VIDEO_BITRATE_CHOICES.forEach { (label, kbps) ->
+                                    FilterChip(
+                                        selected = state.jobOptions.customVideoBitrateKbps == kbps,
+                                        onClick = { onSelectVideoBitrateKbps(kbps) },
+                                        enabled = controlsEditable,
+                                        label = { Text(label) }
+                                    )
                                 }
                             }
                         }
@@ -232,70 +250,62 @@ fun CompressScreen(
             }
 
             if (hasAnyExtraOptions) {
-                item(key = "context_toggles_section") {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                        tonalElevation = 2.dp,
-                        modifier = Modifier.fillMaxWidth()
+                item(key = "context_toggles_section", contentType = "options_card") {
+                    AppSectionCard(
+                        title = "Engine & Format Options",
+                        subtitle = "Per-batch preferences",
+                        icon = MyCompressIcons.Settings
                     ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            if (state.imageCount > 0) {
-                                CompactSwitchRow(
-                                    title = "Turbo Mode",
-                                    hint = "4–5× faster vs MozJPEG max savings",
-                                    checked = state.jobOptions.turboModeEnabled,
-                                    enabled = controlsEditable,
-                                    onCheckedChange = onToggleTurboMode
-                                )
-                                CompactSwitchRow(
-                                    title = "PNG → WebP",
-                                    hint = "Lossless smaller PNGs",
-                                    checked = state.jobOptions.convertPngToWebp,
-                                    enabled = controlsEditable,
-                                    onCheckedChange = onTogglePngToWebp
-                                )
-                                CompactSwitchRow(
-                                    title = "Keep EXIF",
-                                    hint = "Date, camera & GPS",
-                                    checked = state.jobOptions.keepExif,
-                                    enabled = controlsEditable,
-                                    onCheckedChange = onToggleKeepExif
-                                )
-                            }
+                        if (state.imageCount > 0) {
+                            CompactSwitchRow(
+                                title = "Turbo Mode",
+                                hint = "4–5× faster vs MozJPEG max savings",
+                                checked = state.jobOptions.turboModeEnabled,
+                                enabled = controlsEditable,
+                                onCheckedChange = onToggleTurboMode
+                            )
+                            CompactSwitchRow(
+                                title = "PNG → WebP",
+                                hint = "Lossless smaller PNGs",
+                                checked = state.jobOptions.convertPngToWebp,
+                                enabled = controlsEditable,
+                                onCheckedChange = onTogglePngToWebp
+                            )
+                            CompactSwitchRow(
+                                title = "Keep EXIF",
+                                hint = "Date, camera & GPS",
+                                checked = state.jobOptions.keepExif,
+                                enabled = controlsEditable,
+                                onCheckedChange = onToggleKeepExif
+                            )
+                        }
 
-                            if (state.duplicateCount > 0) {
-                                CompactSwitchRow(
-                                    title = "Skip Duplicates",
-                                    hint = "${state.duplicateCount} duplicate(s) detected",
-                                    checked = state.jobOptions.skipDuplicates,
-                                    enabled = controlsEditable,
-                                    onCheckedChange = onToggleSkipDuplicates
-                                )
-                            }
+                        if (state.duplicateCount > 0) {
+                            CompactSwitchRow(
+                                title = "Skip Duplicates",
+                                hint = "${state.duplicateCount} duplicate(s) detected",
+                                checked = state.jobOptions.skipDuplicates,
+                                enabled = controlsEditable,
+                                onCheckedChange = onToggleSkipDuplicates
+                            )
+                        }
 
-                            if (state.archiveCandidateCount > 0) {
-                                Column {
-                                    SectionHeader(
-                                        title = "Archive Format (Zstd L${state.jobOptions.archiveZstdLevel})"
+                        if (state.archiveCandidateCount > 0) {
+                            Text(
+                                text = "Archive Format (Zstd L${state.jobOptions.archiveZstdLevel})",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ArchiveFormat.entries.forEach { fmt ->
+                                    FilterChip(
+                                        selected = state.jobOptions.archiveFormat == fmt,
+                                        onClick = { onSelectArchiveFormat(fmt) },
+                                        enabled = controlsEditable,
+                                        label = { Text(fmt.label) }
                                     )
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        ArchiveFormat.entries.forEach { fmt ->
-                                            FilterChip(
-                                                selected = state.jobOptions.archiveFormat == fmt,
-                                                onClick = { onSelectArchiveFormat(fmt) },
-                                                enabled = controlsEditable,
-                                                label = { Text(fmt.label) }
-                                            )
-                                        }
-                                    }
                                 }
                             }
                         }
@@ -303,11 +313,18 @@ fun CompressScreen(
                 }
             }
 
-            item(key = "selected_files_header") {
-                SectionHeader(
-                    title = "Files (${state.files.size})",
-                    subtitle = "Destination: ${state.settings.outputBaseLabel}"
-                )
+            item(key = "selected_files_header", contentType = "files_header_card") {
+                AppSectionCard(
+                    title = "Selected Files (${state.files.size})",
+                    subtitle = "Destination: ${state.settings.outputBaseLabel}",
+                    icon = MyCompressIcons.Folder
+                ) {
+                    Text(
+                        text = "${state.totalActionableCount} actionable · never commits larger outputs",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             items(
@@ -338,11 +355,11 @@ private fun LiveSavingsPreviewCard(
     onOpenCompressedFolder: () -> Unit,
     onDoneBack: () -> Unit
 ) {
-    Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer
-        ),
+    Surface(
+        shape = AppCardDefaults.Shape,
+        color = MaterialTheme.colorScheme.primaryContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+        shadowElevation = AppCardDefaults.ShadowElevation,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -448,7 +465,7 @@ private fun LiveSavingsPreviewCard(
                         if (state.savedDoneCount > 0) {
                             Button(
                                 onClick = onOpenCompressedFolder,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = AppCardDefaults.InnerShape,
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(46.dp)
@@ -459,7 +476,7 @@ private fun LiveSavingsPreviewCard(
                             }
                             FilledTonalButton(
                                 onClick = onDoneBack,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = AppCardDefaults.InnerShape,
                                 modifier = Modifier.height(46.dp)
                             ) {
                                 Text("Done")
@@ -467,7 +484,7 @@ private fun LiveSavingsPreviewCard(
                         } else {
                             Button(
                                 onClick = onDoneBack,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = AppCardDefaults.InnerShape,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(46.dp)
@@ -480,7 +497,7 @@ private fun LiveSavingsPreviewCard(
                         Button(
                             onClick = onStartBatch,
                             enabled = state.totalActionableCount > 0,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = AppCardDefaults.InnerShape,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)

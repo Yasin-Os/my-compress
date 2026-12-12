@@ -104,26 +104,44 @@ class DefaultBatchCompressionGateway(
     @Volatile
     private var isBatchCancelledFlag = false
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val inspectWorkerDispatcher = Dispatchers.IO.limitedParallelism(6)
+
     override suspend fun inspectFiles(uris: List<Uri>): List<CompressFileItem> =
         withContext(Dispatchers.IO) {
             CrashReporter.updateAction("inspect_files", "count=${uris.size}", 0L)
             try {
-                val items = ArrayList<CompressFileItem>(uris.size)
-                val seenFingerprints = HashMap<String, String>()
-                for (uri in uris) {
-                    runCatching {
-                        if (!UriSafetyGuard.isSafeUserSelectedUri(context, uri)) return@runCatching
-                        val inspected = inspectSingleUri(
-                            uri = uri,
-                            parentTreeUri = null,
-                            seenFingerprints = seenFingerprints
-                        )
-                        if (inspected != null) items.add(inspected)
-                    }.onFailure { err ->
-                        CrashReporter.recordNonFatal("inspectSingleUri", err)
+                if (uris.isEmpty()) return@withContext emptyList()
+                val rawEntries: List<RawInspectedEntry> = if (uris.size >= 6) {
+                    coroutineScope {
+                        uris.map { uri ->
+                            async(inspectWorkerDispatcher) {
+                                runCatching {
+                                    if (!UriSafetyGuard.isSafeUserSelectedUri(context, uri)) {
+                                        null
+                                    } else {
+                                        queryRawUriMetadata(uri, parentTreeUri = null)
+                                    }
+                                }.onFailure { err ->
+                                    CrashReporter.recordNonFatal("inspectSingleUri", err)
+                                }.getOrNull()
+                            }
+                        }.awaitAll().filterNotNull()
                     }
+                } else {
+                    val list = ArrayList<RawInspectedEntry>(uris.size)
+                    for (uri in uris) {
+                        runCatching {
+                            if (!UriSafetyGuard.isSafeUserSelectedUri(context, uri)) return@runCatching
+                            val entry = queryRawUriMetadata(uri, parentTreeUri = null)
+                            if (entry != null) list.add(entry)
+                        }.onFailure { err ->
+                            CrashReporter.recordNonFatal("inspectSingleUri", err)
+                        }
+                    }
+                    list
                 }
-                items
+                materializeInspectedItemsWithLazyCollisionFingerprints(rawEntries)
             } finally {
                 CrashReporter.updateAction("idle")
             }
@@ -131,7 +149,8 @@ class DefaultBatchCompressionGateway(
 
     /**
      * Iterative BFS traversal of a user-picked SAF directory tree.
-     * Supports unlimited file counts, detects duplicates, allows 4K+ videos, and skips MyCompress output folders.
+     * Supports unlimited file counts, detects duplicates via lazy size-collision fingerprinting,
+     * allows 4K+ videos, and skips Compressed output folders.
      */
     override suspend fun inspectFolder(treeUri: Uri): List<CompressFileItem> =
         withContext(Dispatchers.IO) {
@@ -142,8 +161,7 @@ class DefaultBatchCompressionGateway(
                 }
                 val rootDoc = runCatching { DocumentFile.fromTreeUri(context, treeUri) }.getOrNull()
                     ?: return@withContext emptyList()
-                val results = ArrayList<CompressFileItem>()
-                val seenFingerprints = HashMap<String, String>()
+                val rawEntries = ArrayList<RawInspectedEntry>()
                 val queue = ArrayDeque<Pair<DocumentFile, Uri>>()
                 queue.add(rootDoc to rootDoc.uri)
 
@@ -168,14 +186,13 @@ class DefaultBatchCompressionGateway(
                             runCatching {
                                 val mime = child.type ?: guessMimeFromName(childName)
                                 val size = child.length().coerceAtLeast(0L)
-                                results.add(
-                                    buildInspectedItem(
+                                rawEntries.add(
+                                    RawInspectedEntry(
                                         uri = child.uri,
                                         parentTreeUri = dirUri,
                                         displayName = childName,
                                         mimeType = mime,
-                                        sizeBytes = size,
-                                        seenFingerprints = seenFingerprints
+                                        sizeBytes = size
                                     )
                                 )
                             }.onFailure { err ->
@@ -184,7 +201,7 @@ class DefaultBatchCompressionGateway(
                         }
                     }
                 }
-                results
+                materializeInspectedItemsWithLazyCollisionFingerprints(rawEntries)
             } finally {
                 CrashReporter.updateAction("idle")
             }
@@ -450,7 +467,7 @@ class DefaultBatchCompressionGateway(
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val channel = NotificationChannel(
                 NOTIFICATION_CHANNEL_ID,
-                "My Compress Quiet Updates",
+                "My Compressor Quiet Updates",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
                 setShowBadge(false)
@@ -776,22 +793,28 @@ class DefaultBatchCompressionGateway(
         }
     }
 
-    private fun inspectSingleUri(
+    private data class RawInspectedEntry(
+        val uri: Uri,
+        val parentTreeUri: Uri?,
+        val displayName: String,
+        val mimeType: String,
+        val sizeBytes: Long
+    )
+
+    private fun queryRawUriMetadata(
         uri: Uri,
-        parentTreeUri: Uri?,
-        seenFingerprints: MutableMap<String, String>?
-    ): CompressFileItem? {
+        parentTreeUri: Uri?
+    ): RawInspectedEntry? {
         if (uri.scheme == "file") {
             val file = File(uri.path ?: return null)
             if (!file.exists() || !file.isFile) return null
             val mime = guessMimeFromName(file.name)
-            return buildInspectedItem(
+            return RawInspectedEntry(
                 uri = uri,
                 parentTreeUri = parentTreeUri,
                 displayName = file.name,
                 mimeType = mime,
-                sizeBytes = file.length(),
-                seenFingerprints = seenFingerprints
+                sizeBytes = file.length()
             )
         }
 
@@ -817,16 +840,52 @@ class DefaultBatchCompressionGateway(
                 }
             }
         }
-        val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        // Fast-path MIME from extension when unambiguous to save a Binder IPC per picked photo
+        val extMime = guessMimeFromKnownExtensionOrNull(name)
+        val mime = extMime
+            ?: runCatching { context.contentResolver.getType(uri) }.getOrNull()
             ?: guessMimeFromName(name)
-        return buildInspectedItem(
+        return RawInspectedEntry(
             uri = uri,
             parentTreeUri = parentTreeUri,
             displayName = name,
             mimeType = mime,
-            sizeBytes = size,
-            seenFingerprints = seenFingerprints
+            sizeBytes = size
         )
+    }
+
+    /**
+     * Only reads disk bytes for SHA-256 fingerprinting when 2+ files in the selection share
+     * the exact same [RawInspectedEntry.sizeBytes]. Unique-sized files incur ZERO disk reads.
+     */
+    private fun materializeInspectedItemsWithLazyCollisionFingerprints(
+        entries: List<RawInspectedEntry>
+    ): List<CompressFileItem> {
+        if (entries.isEmpty()) return emptyList()
+
+        val sizeCounts = HashMap<Long, Int>(entries.size)
+        for (entry in entries) {
+            if (entry.sizeBytes > 0L) {
+                sizeCounts[entry.sizeBytes] = (sizeCounts[entry.sizeBytes] ?: 0) + 1
+            }
+        }
+
+        val seenFingerprints = HashMap<String, String>()
+        val results = ArrayList<CompressFileItem>(entries.size)
+        for (entry in entries) {
+            val hasSizeCollision = entry.sizeBytes > 0L && (sizeCounts[entry.sizeBytes] ?: 0) >= 2
+            results.add(
+                buildInspectedItem(
+                    uri = entry.uri,
+                    parentTreeUri = entry.parentTreeUri,
+                    displayName = entry.displayName,
+                    mimeType = entry.mimeType,
+                    sizeBytes = entry.sizeBytes,
+                    seenFingerprints = if (hasSizeCollision) seenFingerprints else null
+                )
+            )
+        }
+        return results
     }
 
     private fun buildInspectedItem(
@@ -912,13 +971,13 @@ class DefaultBatchCompressionGateway(
     }
 
     /**
-     * O(1) RAM & <1 ms SHA-256 content fingerprint combining exact byte length + head/tail 64 KB blocks.
+     * O(1) RAM & <1 ms SHA-256 content fingerprint combining exact byte length + head/tail 64 KB blocks,
+     * reusing a ThreadLocal scratch buffer and zero-regex hex encoding.
      */
     internal fun computeFastFingerprint(uri: Uri, sizeBytes: Long): String? {
         if (sizeBytes <= 0L) return null
         return runCatching {
             val digest = MessageDigest.getInstance("SHA-256")
-            // Mix exact file length into digest
             var s = sizeBytes
             repeat(8) {
                 digest.update((s and 0xFF).toByte())
@@ -926,7 +985,7 @@ class DefaultBatchCompressionGateway(
             }
 
             val window = FINGERPRINT_WINDOW_BYTES
-            val buf = ByteArray(window)
+            val buf = fingerprintBufferPool.get() ?: ByteArray(window).also { fingerprintBufferPool.set(it) }
             if (uri.scheme == "file") {
                 val file = File(requireNotNull(uri.path))
                 RandomAccessFile(file, "r").use { raf ->
@@ -969,7 +1028,7 @@ class DefaultBatchCompressionGateway(
                 }
             }
 
-            digest.digest().joinToString("") { "%02x".format(it) }
+            bytesToHexFast(digest.digest())
         }.getOrNull()
     }
 
@@ -984,10 +1043,10 @@ class DefaultBatchCompressionGateway(
         }
     }
 
-    private fun guessMimeFromName(name: String): String {
-        val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
-        if (ext.isEmpty()) return "application/octet-stream"
-        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: when (ext) {
+    private fun guessMimeFromKnownExtensionOrNull(name: String): String? {
+        val dot = name.lastIndexOf('.')
+        if (dot <= 0 || dot == name.length - 1) return null
+        return when (name.substring(dot + 1).lowercase(Locale.US)) {
             "jpg", "jpeg" -> "image/jpeg"
             "png" -> "image/png"
             "webp" -> "image/webp"
@@ -998,8 +1057,16 @@ class DefaultBatchCompressionGateway(
             "3gp" -> "video/3gpp"
             "avi" -> "video/x-msvideo"
             "zst", "tzst" -> "application/zstd"
-            else -> "application/octet-stream"
+            "zip" -> "application/zip"
+            else -> null
         }
+    }
+
+    private fun guessMimeFromName(name: String): String {
+        guessMimeFromKnownExtensionOrNull(name)?.let { return it }
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
+        if (ext.isEmpty()) return "application/octet-stream"
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
     }
 
     companion object {
@@ -1008,6 +1075,19 @@ class DefaultBatchCompressionGateway(
         const val NOTIFICATION_CHANNEL_ID = "my_compress_quiet_done"
         const val NOTIFICATION_ID_BATCH = 1001
         const val NOTIFICATION_ID_AUTO = 1002
+
+        private val HEX_DIGITS = "0123456789abcdef".toCharArray()
+        private val fingerprintBufferPool = ThreadLocal<ByteArray>()
+
+        private fun bytesToHexFast(bytes: ByteArray): String {
+            val out = CharArray(bytes.size * 2)
+            for (i in bytes.indices) {
+                val v = bytes[i].toInt() and 0xFF
+                out[i * 2] = HEX_DIGITS[v ushr 4]
+                out[i * 2 + 1] = HEX_DIGITS[v and 0x0F]
+            }
+            return String(out)
+        }
 
         val SUPPORTED_IMAGE_MIMES = setOf("image/jpeg", "image/jpg", "image/png", "image/webp")
         val SUPPORTED_IMAGE_EXTS = setOf("jpg", "jpeg", "png", "webp")

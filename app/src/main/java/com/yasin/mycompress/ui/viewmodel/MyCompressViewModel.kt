@@ -67,6 +67,7 @@ class MyCompressViewModel(
     private val autoCompressGateway: AutoCompressGateway = UnwiredAutoCompressGateway,
     private val benchmarkGateway: BenchmarkGateway = UnwiredBenchmarkGateway,
     private val appUpdateGateway: AppUpdateGateway = UnwiredAppUpdateGateway,
+    initialSettings: CompressSettings = CompressSettings(),
     private val clockMillis: () -> Long = { System.currentTimeMillis() }
 ) : ViewModel() {
 
@@ -83,6 +84,8 @@ class MyCompressViewModel(
 
     private val _uiState = MutableStateFlow(
         MyCompressUiState(
+            settings = initialSettings,
+            jobOptions = initialSettings.toJobOptions(),
             update = UpdateUiState(
                 installedVersionName = appUpdateGateway.installedVersionName,
                 installedVersionCode = appUpdateGateway.installedVersionCode
@@ -99,11 +102,14 @@ class MyCompressViewModel(
 
     private var hasInitializedJobFromSettings = false
     private var hasEvaluatedLaunchUpdateCheck = false
+    private var lastStorageRefreshElapsedMs: Long = 0L
 
     init {
         observeGateways()
-        refreshStorageStats()
+        refreshStorageStats(force = true)
         viewModelScope.launch(vmErrorHandler) {
+            // Defer expired-trash disk cleanup until after the ~1s launch splash finishes
+            kotlinx.coroutines.delay(1_300L)
             runCatching { trashGateway.purgeExpiredTrash() }
         }
     }
@@ -111,12 +117,12 @@ class MyCompressViewModel(
     private fun observeGateways() {
         viewModelScope.launch(vmErrorHandler) {
             storageGateway.savedTotals.collect { totals ->
-                _uiState.update { it.copy(savedTotals = totals) }
+                _uiState.update { if (it.savedTotals == totals) it else it.copy(savedTotals = totals) }
             }
         }
         viewModelScope.launch(vmErrorHandler) {
             storageGateway.recentHistory.collect { history ->
-                _uiState.update { it.copy(recentHistory = history) }
+                _uiState.update { if (it.recentHistory == history) it else it.copy(recentHistory = history) }
             }
         }
         viewModelScope.launch(vmErrorHandler) {
@@ -130,7 +136,11 @@ class MyCompressViewModel(
                     } else {
                         current.jobOptions
                     }
-                    current.copy(settings = settings, jobOptions = updatedJobOptions)
+                    if (current.settings == settings && current.jobOptions == updatedJobOptions) {
+                        current
+                    } else {
+                        current.copy(settings = settings, jobOptions = updatedJobOptions)
+                    }
                 }
 
                 // Wait for persisted DataStore settings before evaluating launch auto-check so
@@ -179,7 +189,9 @@ class MyCompressViewModel(
     }
 
     fun updateBatteryOptimizationStatus(ignored: Boolean) {
-        _uiState.update { it.copy(isBatteryOptimizationIgnored = ignored) }
+        _uiState.update {
+            if (it.isBatteryOptimizationIgnored == ignored) it else it.copy(isBatteryOptimizationIgnored = ignored)
+        }
     }
 
     // ========================================================================
@@ -195,7 +207,13 @@ class MyCompressViewModel(
         ) {
             return
         }
-        performUpdateCheck(manual = false)
+        viewModelScope.launch(vmErrorHandler) {
+            // Defer network TLS handshake until after the ~1s launch splash completes
+            kotlinx.coroutines.delay(1_400L)
+            if (_uiState.value.settings.checkUpdatesEnabled) {
+                performUpdateCheck(manual = false)
+            }
+        }
     }
 
     fun updateCheckUpdatesEnabled(enabled: Boolean) {
@@ -410,11 +428,18 @@ class MyCompressViewModel(
     // Storage & Selection Actions (Unlimited photos, 4K+ videos, & files)
     // ========================================================================
 
-    fun refreshStorageStats() {
+    fun refreshStorageStats(force: Boolean = false) {
+        val now = clockMillis()
+        if (!force && lastStorageRefreshElapsedMs > 0L && (now - lastStorageRefreshElapsedMs) in 0L until 1_500L) {
+            return
+        }
+        lastStorageRefreshElapsedMs = now
         viewModelScope.launch(vmErrorHandler) {
             val overview = runCatching { storageGateway.getDeviceStorageOverview() }
                 .getOrDefault(StorageOverview())
-            _uiState.update { it.copy(storageOverview = overview) }
+            _uiState.update {
+                if (it.storageOverview == overview) it else it.copy(storageOverview = overview)
+            }
         }
     }
 
@@ -702,7 +727,84 @@ class MyCompressViewModel(
     }
 
     fun updateAccentPalette(palette: AccentPalette) {
-        persistSettings { it.copy(accentPalette = palette) }
+        persistSettings { current ->
+            val syncedPrimary = if (palette != AccentPalette.CUSTOM && palette != AccentPalette.DYNAMIC) {
+                (0xFF shl 24) or (palette.swatchHex.toInt() and 0x00FFFFFF)
+            } else {
+                current.customPrimaryArgb
+            }
+            current.copy(
+                accentPalette = palette,
+                customPrimaryArgb = syncedPrimary
+            )
+        }
+    }
+
+    /**
+     * Updates the active primary/accent color in-memory immediately (zero DataStore disk I/O)
+     * so dragging Hue/Saturation/Value sliders previews across the whole app at locked 60fps.
+     */
+    fun previewCustomPrimaryColor(argb: Int) {
+        val opaque = (0xFF shl 24) or (argb and 0x00FFFFFF)
+        _uiState.update { state ->
+            if (state.settings.accentPalette == AccentPalette.CUSTOM &&
+                state.settings.customPrimaryArgb == opaque
+            ) {
+                state
+            } else {
+                state.copy(
+                    settings = state.settings.copy(
+                        accentPalette = AccentPalette.CUSTOM,
+                        customPrimaryArgb = opaque
+                    )
+                )
+            }
+        }
+    }
+
+    fun commitCustomPrimaryColor(argb: Int) {
+        val opaque = (0xFF shl 24) or (argb and 0x00FFFFFF)
+        persistSettings {
+            it.copy(
+                accentPalette = AccentPalette.CUSTOM,
+                customPrimaryArgb = opaque
+            )
+        }
+    }
+
+    fun updateUseCustomSurfaceTint(enabled: Boolean) {
+        persistSettings { it.copy(useCustomSurfaceTint = enabled) }
+    }
+
+    /**
+     * Updates the custom background & card surface tint in-memory immediately for 60fps live preview.
+     */
+    fun previewCustomSurfaceTintColor(argb: Int) {
+        val opaque = (0xFF shl 24) or (argb and 0x00FFFFFF)
+        _uiState.update { state ->
+            if (state.settings.useCustomSurfaceTint &&
+                state.settings.customSurfaceTintArgb == opaque
+            ) {
+                state
+            } else {
+                state.copy(
+                    settings = state.settings.copy(
+                        useCustomSurfaceTint = true,
+                        customSurfaceTintArgb = opaque
+                    )
+                )
+            }
+        }
+    }
+
+    fun commitCustomSurfaceTintColor(argb: Int) {
+        val opaque = (0xFF shl 24) or (argb and 0x00FFFFFF)
+        persistSettings {
+            it.copy(
+                useCustomSurfaceTint = true,
+                customSurfaceTintArgb = opaque
+            )
+        }
     }
 
     fun onOutputBaseFolderPicked(treeUri: Uri?) {
@@ -939,7 +1041,8 @@ class MyCompressViewModel(
         private val trashGateway: TrashGateway = UnwiredTrashGateway,
         private val autoCompressGateway: AutoCompressGateway = UnwiredAutoCompressGateway,
         private val benchmarkGateway: BenchmarkGateway = UnwiredBenchmarkGateway,
-        private val appUpdateGateway: AppUpdateGateway = UnwiredAppUpdateGateway
+        private val appUpdateGateway: AppUpdateGateway = UnwiredAppUpdateGateway,
+        private val initialSettingsSeed: () -> CompressSettings = { CompressSettings() }
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -951,7 +1054,8 @@ class MyCompressViewModel(
                 trashGateway = trashGateway,
                 autoCompressGateway = autoCompressGateway,
                 benchmarkGateway = benchmarkGateway,
-                appUpdateGateway = appUpdateGateway
+                appUpdateGateway = appUpdateGateway,
+                initialSettings = initialSettingsSeed()
             ) as T
         }
     }
@@ -1008,8 +1112,8 @@ private object UnwiredBenchmarkGateway : BenchmarkGateway {
 }
 
 private object UnwiredAppUpdateGateway : AppUpdateGateway {
-    override val installedVersionCode: Int = 4
-    override val installedVersionName: String = "0.4.0"
+    override val installedVersionCode: Int = 5
+    override val installedVersionName: String = "0.5.0"
     override suspend fun checkForUpdate(checkUpdatesEnabled: Boolean): UpdateCheckOutcome =
         UpdateCheckOutcome.Disabled
     override suspend fun downloadAndVerifyUpdate(

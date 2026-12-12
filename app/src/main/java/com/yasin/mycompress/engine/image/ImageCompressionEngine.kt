@@ -101,17 +101,19 @@ class ImageCompressionEngine(
         options: CompressJobOptions,
         tempOutputFile: File
     ): ImageEncodeResult {
+        val scratchBuf = obtainDecodeScratchBuffer()
         // Pass 1: Read image bounds without allocating pixel memory
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        openUriStream(sourceUri).use { stream ->
-            BitmapFactory.decodeStream(stream, null, bounds)
+        val bounds = BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+            inTempStorage = scratchBuf
         }
+        decodeBoundsFast(sourceUri, bounds)
         require(bounds.outWidth > 0 && bounds.outHeight > 0) {
             "Invalid or unreadable source image dimensions"
         }
 
-        // Pass 2: Read EXIF orientation & metadata snapshot (if JPEG/WebP/PNG has EXIF)
-        val exifSnapshot = readExifSnapshot(sourceUri)
+        // Pass 2: Read EXIF orientation & metadata snapshot (skip 23-tag map allocation when keepExif is false)
+        val exifSnapshot = readExifSnapshot(sourceUri, copyAllAttributes = options.keepExif)
 
         // Pass 3: Subsampled decode into ARGB_8888 to bound peak RAM on 50MP–200MP camera photos
         val sampleSize = computePowerOfTwoSampleSize(
@@ -119,7 +121,7 @@ class ImageCompressionEngine(
             srcHeight = bounds.outHeight,
             maxResolution = options.maxResolution
         )
-        val decoded = decodeBitmapSafely(sourceUri, sampleSize)
+        val decoded = decodeBitmapSafely(sourceUri, sampleSize, scratchBuf)
             ?: throw IllegalStateException("Failed to decode source bitmap")
 
         var working: Bitmap = decoded
@@ -186,7 +188,11 @@ class ImageCompressionEngine(
         if (!encodedFile.exists() || encodedFile.length() < 32L) return false
         if (!hasValidImageMagicHeader(encodedFile)) return false
 
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        val scratchBuf = obtainDecodeScratchBuffer()
+        val bounds = BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+            inTempStorage = scratchBuf
+        }
         BitmapFactory.decodeFile(encodedFile.absolutePath, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
             return false
@@ -196,6 +202,7 @@ class ImageCompressionEngine(
             // Subsample verification decode to keep verification fast and RAM-light while reading full scan stream
             inSampleSize = computeVerificationSampleSize(bounds.outWidth, bounds.outHeight)
             inPreferredConfig = Bitmap.Config.RGB_565
+            inTempStorage = scratchBuf
         }
         val decoded = BitmapFactory.decodeFile(encodedFile.absolutePath, pixelCheckOpts) ?: return false
         val valid = decoded.width > 0 && decoded.height > 0
@@ -308,7 +315,32 @@ class ImageCompressionEngine(
         }
     }
 
-    private fun decodeBitmapSafely(sourceUri: Uri, initialSampleSize: Int): Bitmap? {
+    private fun decodeBoundsFast(sourceUri: Uri, bounds: BitmapFactory.Options) {
+        if (sourceUri.scheme == "file") {
+            val path = sourceUri.path
+            if (path != null) {
+                BitmapFactory.decodeFile(path, bounds)
+                if (bounds.outWidth > 0 && bounds.outHeight > 0) return
+            }
+        } else {
+            val decodedViaFd = runCatching {
+                context.contentResolver.openFileDescriptor(sourceUri, "r")?.use { pfd ->
+                    BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor, null, bounds)
+                    bounds.outWidth > 0 && bounds.outHeight > 0
+                } ?: false
+            }.getOrDefault(false)
+            if (decodedViaFd) return
+        }
+        openUriStream(sourceUri).use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+        }
+    }
+
+    private fun decodeBitmapSafely(
+        sourceUri: Uri,
+        initialSampleSize: Int,
+        scratchBuf: ByteArray
+    ): Bitmap? {
         var sample = initialSampleSize.coerceAtLeast(1)
         repeat(3) {
             try {
@@ -316,6 +348,20 @@ class ImageCompressionEngine(
                     inSampleSize = sample
                     inPreferredConfig = Bitmap.Config.ARGB_8888
                     inMutable = false
+                    inTempStorage = scratchBuf
+                }
+                if (sourceUri.scheme == "file") {
+                    val path = sourceUri.path
+                    if (path != null) {
+                        BitmapFactory.decodeFile(path, opts)?.let { return it }
+                    }
+                } else {
+                    val viaFd = runCatching {
+                        context.contentResolver.openFileDescriptor(sourceUri, "r")?.use { pfd ->
+                            BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor, null, opts)
+                        }
+                    }.getOrNull()
+                    if (viaFd != null) return viaFd
                 }
                 return openUriStream(sourceUri).use { stream ->
                     BitmapFactory.decodeStream(stream, null, opts)
@@ -356,15 +402,19 @@ class ImageCompressionEngine(
         val attributes: Map<String, String> = emptyMap()
     )
 
-    private fun readExifSnapshot(uri: Uri): ExifSnapshot {
+    private fun readExifSnapshot(uri: Uri, copyAllAttributes: Boolean): ExifSnapshot {
         return runCatching {
-            openUriStream(uri).use { stream ->
-                val exif = ExifInterface(stream)
-                val orientation = exif.getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION,
-                    ExifInterface.ORIENTATION_NORMAL
-                )
-                val copied = buildMap {
+            val exif = if (uri.scheme == "file" && uri.path != null) {
+                ExifInterface(requireNotNull(uri.path))
+            } else {
+                openUriStream(uri).use { stream -> ExifInterface(stream) }
+            }
+            val orientation = exif.getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+            val copied = if (copyAllAttributes) {
+                buildMap {
                     for (tag in PRESERVED_EXIF_TAGS) {
                         val value = exif.getAttribute(tag)
                         if (!value.isNullOrEmpty()) {
@@ -372,8 +422,10 @@ class ImageCompressionEngine(
                         }
                     }
                 }
-                ExifSnapshot(orientation = orientation, attributes = copied)
+            } else {
+                emptyMap()
             }
+            ExifSnapshot(orientation = orientation, attributes = copied)
         }.getOrDefault(ExifSnapshot())
     }
 
@@ -420,8 +472,16 @@ class ImageCompressionEngine(
         return if (dot > 0) name.substring(0, dot) + newExt else name + newExt
     }
 
+    private fun obtainDecodeScratchBuffer(): ByteArray {
+        return decodeScratchPool.get() ?: ByteArray(DECODE_SCRATCH_BYTES).also {
+            decodeScratchPool.set(it)
+        }
+    }
+
     private companion object {
         const val MAX_SAFE_DECODE_LONG_EDGE_PX = 8192
+        const val DECODE_SCRATCH_BYTES = 64 * 1024
+        val decodeScratchPool = ThreadLocal<ByteArray>()
         val PRESERVED_EXIF_TAGS = listOf(
             ExifInterface.TAG_ORIENTATION,
             ExifInterface.TAG_DATETIME,

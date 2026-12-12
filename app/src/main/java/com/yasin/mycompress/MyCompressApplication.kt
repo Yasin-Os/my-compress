@@ -83,7 +83,8 @@ class MyCompressApplication : Application() {
             trashGateway = trashGateway,
             autoCompressGateway = autoCompressGateway,
             benchmarkGateway = DeviceBenchmarkGateway(this, imageEngine),
-            appUpdateGateway = appUpdateGateway
+            appUpdateGateway = appUpdateGateway,
+            initialSettingsSeed = { settingsGateway.peekWarmThemeSnapshotOrDefault() }
         )
     }
 
@@ -98,6 +99,10 @@ class MyCompressApplication : Application() {
         super.onCreate()
 
         appInitScope.launch {
+            settingsGateway.prewarmThemeSnapshot()
+            // Defer WorkManager & engine graph initialization until after the ~1s launch splash
+            // so cold start and first-frame rendering have zero background contention.
+            kotlinx.coroutines.delay(1_400L)
             val s = settingsGateway.settings.first()
             autoCompressGateway.syncWorkSchedule(s.autoChargingOnly, s.autoIdleOnly)
         }

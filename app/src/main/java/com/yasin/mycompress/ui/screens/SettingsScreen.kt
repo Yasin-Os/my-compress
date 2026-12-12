@@ -1,12 +1,12 @@
 package com.yasin.mycompress.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -29,9 +29,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -48,28 +50,40 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.yasin.mycompress.data.settings.DataStoreSettingsGateway
 import com.yasin.mycompress.diagnostics.CrashReporter
+import com.yasin.mycompress.ui.components.AppCardDefaults
+import com.yasin.mycompress.ui.components.AppSectionCard
 import com.yasin.mycompress.ui.components.CompactSwitchRow
 import com.yasin.mycompress.ui.components.FormatUtils
 import com.yasin.mycompress.ui.components.TrashBottomSheet
 import com.yasin.mycompress.ui.contract.AccentPalette
 import com.yasin.mycompress.ui.contract.AppThemeMode
 import com.yasin.mycompress.ui.contract.ArchiveFormat
+import com.yasin.mycompress.ui.contract.CompressSettings
 import com.yasin.mycompress.ui.contract.MaxResolution
 import com.yasin.mycompress.ui.contract.MyCompressUiState
 import com.yasin.mycompress.ui.contract.OriginalsPolicy
 import com.yasin.mycompress.ui.contract.QualityPreset
 import com.yasin.mycompress.ui.icons.MyCompressIcons
+import com.yasin.mycompress.ui.theme.CustomThemeGenerator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 private val DEFAULT_VIDEO_BITRATES: List<Pair<String, Int?>> = listOf(
@@ -80,6 +94,16 @@ private val DEFAULT_VIDEO_BITRATES: List<Pair<String, Int?>> = listOf(
     "8 Mbps" to 8_000
 )
 
+private val HUE_RAINBOW_STOPS: List<Color> = listOf(
+    Color(0xFFFF0000),
+    Color(0xFFFFFF00),
+    Color(0xFF00FF00),
+    Color(0xFF00FFFF),
+    Color(0xFF0000FF),
+    Color(0xFFFF00FF),
+    Color(0xFFFF0000)
+)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
@@ -87,6 +111,11 @@ fun SettingsScreen(
     bottomBarPadding: PaddingValues = PaddingValues(),
     onSelectThemeMode: (AppThemeMode) -> Unit,
     onSelectAccentPalette: (AccentPalette) -> Unit,
+    onPreviewCustomPrimaryColor: (Int) -> Unit = {},
+    onCommitCustomPrimaryColor: (Int) -> Unit = {},
+    onToggleUseCustomSurfaceTint: (Boolean) -> Unit = {},
+    onPreviewCustomSurfaceTintColor: (Int) -> Unit = {},
+    onCommitCustomSurfaceTintColor: (Int) -> Unit = {},
     onPickOutputBaseFolder: () -> Unit,
     onResetOutputBaseFolder: () -> Unit,
     onOpenCompressedFolder: () -> Unit,
@@ -116,10 +145,18 @@ fun SettingsScreen(
     onCheckUpdatesNow: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val ioScope = rememberCoroutineScope()
     var showTrashSheet by remember { mutableStateOf(false) }
     var showCrashLogDialog by remember { mutableStateOf(false) }
-    var crashLogCount by remember { mutableIntStateOf(CrashReporter.getLogCount(context)) }
+    var crashLogCount by remember { mutableIntStateOf(0) }
     var crashLogPreviewText by remember { mutableStateOf("") }
+
+    // Off-main-thread crash log count probe (never blocks Settings tab transition)
+    LaunchedEffect(context) {
+        crashLogCount = withContext(Dispatchers.IO) {
+            CrashReporter.getLogCount(context)
+        }
+    }
 
     val settings = state.settings
 
@@ -174,10 +211,14 @@ fun SettingsScreen(
                     if (crashLogCount > 0) {
                         TextButton(
                             onClick = {
-                                CrashReporter.clearLogs(context)
-                                crashLogCount = 0
-                                crashLogPreviewText = ""
                                 showCrashLogDialog = false
+                                ioScope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        CrashReporter.clearLogs(context)
+                                    }
+                                    crashLogCount = 0
+                                    crashLogPreviewText = ""
+                                }
                             }
                         ) {
                             Text("Clear")
@@ -206,68 +247,33 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .padding(top = innerPadding.calculateTopPadding())
                 .padding(bottom = bottomBarPadding.calculateBottomPadding()),
-            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            contentPadding = PaddingValues(
+                horizontal = AppCardDefaults.ScreenHorizontalPadding,
+                vertical = AppCardDefaults.ScreenVerticalPadding
+            ),
+            verticalArrangement = Arrangement.spacedBy(AppCardDefaults.CardSpacing)
         ) {
-            // 1. APPEARANCE
-            item(key = "sec_appearance") {
-                SettingsSectionCard(title = "Appearance") {
-                    Text(
-                        text = "Theme",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        AppThemeMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = settings.themeMode == mode,
-                                onClick = { onSelectThemeMode(mode) },
-                                label = { Text(mode.label) }
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Accent color",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        AccentPalette.entries.forEach { palette ->
-                            val isSelected = settings.accentPalette == palette
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = { onSelectAccentPalette(palette) },
-                                leadingIcon = {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(14.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(palette.swatchHex))
-                                            .border(
-                                                width = if (isSelected) 1.5.dp else 0.5.dp,
-                                                color = MaterialTheme.colorScheme.outline,
-                                                shape = CircleShape
-                                            )
-                                    )
-                                },
-                                label = { Text(palette.label) }
-                            )
-                        }
-                    }
-                }
+            // 1. APPEARANCE (Distinct Card #1 — Theme Mode + Full Custom Color Builder)
+            item(key = "sec_appearance", contentType = "settings_appearance_card") {
+                AppearanceThemeBuilderCard(
+                    settings = settings,
+                    onSelectThemeMode = onSelectThemeMode,
+                    onSelectAccentPalette = onSelectAccentPalette,
+                    onPreviewCustomPrimaryColor = onPreviewCustomPrimaryColor,
+                    onCommitCustomPrimaryColor = onCommitCustomPrimaryColor,
+                    onToggleUseCustomSurfaceTint = onToggleUseCustomSurfaceTint,
+                    onPreviewCustomSurfaceTintColor = onPreviewCustomSurfaceTintColor,
+                    onCommitCustomSurfaceTintColor = onCommitCustomSurfaceTintColor
+                )
             }
 
-            // 2. PHOTOS
-            item(key = "sec_photos") {
-                SettingsSectionCard(title = "Photos") {
+            // 2. PHOTOS (Distinct Card #2)
+            item(key = "sec_photos", contentType = "settings_photos_card") {
+                AppSectionCard(
+                    title = "Photos",
+                    subtitle = "Default quality, max resolution & metadata",
+                    icon = MyCompressIcons.Photo
+                ) {
                     Text(
                         text = "Quality · ${qualitySlider.roundToInt()}%",
                         style = MaterialTheme.typography.labelLarge
@@ -339,9 +345,13 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. VIDEOS
-            item(key = "sec_videos") {
-                SettingsSectionCard(title = "Videos") {
+            // 3. VIDEOS (Distinct Card #3)
+            item(key = "sec_videos", contentType = "settings_videos_card") {
+                AppSectionCard(
+                    title = "Videos",
+                    subtitle = "Hardware H.265/H.264 bitrate & scaling",
+                    icon = MyCompressIcons.Video
+                ) {
                     Text(
                         text = "H.265 bitrate (Auto caps at source)",
                         style = MaterialTheme.typography.labelLarge
@@ -366,9 +376,13 @@ fun SettingsScreen(
                 }
             }
 
-            // 4. ARCHIVES
-            item(key = "sec_archives") {
-                SettingsSectionCard(title = "Archives") {
+            // 4. ARCHIVES (Distinct Card #4)
+            item(key = "sec_archives", contentType = "settings_archives_card") {
+                AppSectionCard(
+                    title = "Archives",
+                    subtitle = "Lossless Zstandard level & output container",
+                    icon = MyCompressIcons.ArchiveFile
+                ) {
                     Text(
                         text = "Zstd level ${zstdSlider.roundToInt()}",
                         style = MaterialTheme.typography.labelLarge
@@ -397,10 +411,17 @@ fun SettingsScreen(
                 }
             }
 
-            // 5. AUTO-COMPRESS
-            item(key = "sec_autocompress") {
-                SettingsSectionCard(title = "Auto-Compress") {
-                    FilledTonalButton(onClick = onAddWatchedFolder) {
+            // 5. AUTO-COMPRESS (Distinct Card #5)
+            item(key = "sec_autocompress", contentType = "settings_autocompress_card") {
+                AppSectionCard(
+                    title = "Auto-Compress",
+                    subtitle = "Background folder watcher for new files",
+                    icon = MyCompressIcons.Folder
+                ) {
+                    FilledTonalButton(
+                        onClick = onAddWatchedFolder,
+                        shape = AppCardDefaults.InnerShape
+                    ) {
                         Icon(MyCompressIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Add Watched Folder")
@@ -408,8 +429,8 @@ fun SettingsScreen(
 
                     state.watchedFolders.forEach { folder ->
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
+                            shape = AppCardDefaults.InnerShape,
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -485,9 +506,13 @@ fun SettingsScreen(
                 }
             }
 
-            // 6. SAFETY & TRASH (includes self-created Compressed/ destination folder)
-            item(key = "sec_safety_trash") {
-                SettingsSectionCard(title = "Safety & Trash") {
+            // 6. SAFETY & TRASH (Distinct Card #6)
+            item(key = "sec_safety_trash", contentType = "settings_safety_card") {
+                AppSectionCard(
+                    title = "Safety & Trash",
+                    subtitle = "Compressed/ destination & 7-day original recovery",
+                    icon = MyCompressIcons.ShieldCheck
+                ) {
                     Text(
                         text = "Destination folder (auto-created)",
                         style = MaterialTheme.typography.labelLarge
@@ -520,6 +545,7 @@ fun SettingsScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable { onSelectOriginalsPolicy(policy) }
                                 .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -547,7 +573,10 @@ fun SettingsScreen(
                         onCheckedChange = onToggleDefaultSkipDuplicates
                     )
 
-                    OutlinedButton(onClick = { showTrashSheet = true }) {
+                    OutlinedButton(
+                        onClick = { showTrashSheet = true },
+                        shape = AppCardDefaults.InnerShape
+                    ) {
                         Icon(MyCompressIcons.Trash, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("7-Day Trash (${state.trashItems.size})")
@@ -555,9 +584,13 @@ fun SettingsScreen(
                 }
             }
 
-            // 7. BACKUP & DIAGNOSTICS
-            item(key = "sec_backup_diagnostics") {
-                SettingsSectionCard(title = "Backup & Diagnostics") {
+            // 7. BACKUP & DIAGNOSTICS (Distinct Card #7)
+            item(key = "sec_backup_diagnostics", contentType = "settings_diagnostics_card") {
+                AppSectionCard(
+                    title = "Backup & Diagnostics",
+                    subtitle = "In-app updater, JSON backup & flight recorder",
+                    icon = MyCompressIcons.Settings
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -565,7 +598,7 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Version ${state.update.installedVersionName} (${state.update.installedVersionCode})",
+                                text = "My Compressor v${state.update.installedVersionName} (${state.update.installedVersionCode})",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -646,9 +679,15 @@ fun SettingsScreen(
                         }
                         TextButton(
                             onClick = {
-                                crashLogCount = CrashReporter.getLogCount(context)
-                                crashLogPreviewText = CrashReporter.readCombinedLogs(context)
-                                showCrashLogDialog = true
+                                ioScope.launch {
+                                    val (cnt, combined) = withContext(Dispatchers.IO) {
+                                        CrashReporter.getLogCount(context) to
+                                            CrashReporter.readCombinedLogs(context)
+                                    }
+                                    crashLogCount = cnt
+                                    crashLogPreviewText = combined
+                                    showCrashLogDialog = true
+                                }
                             }
                         ) {
                             Text("View")
@@ -656,8 +695,12 @@ fun SettingsScreen(
                         if (crashLogCount > 0) {
                             FilledTonalButton(
                                 onClick = {
-                                    val logs = CrashReporter.readCombinedLogs(context)
-                                    if (logs.isNotBlank()) onShareCrashLogs(logs)
+                                    ioScope.launch {
+                                        val logs = withContext(Dispatchers.IO) {
+                                            CrashReporter.readCombinedLogs(context)
+                                        }
+                                        if (logs.isNotBlank()) onShareCrashLogs(logs)
+                                    }
                                 }
                             ) {
                                 Text("Share")
@@ -670,30 +713,423 @@ fun SettingsScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SettingsSectionCard(
-    title: String,
-    content: @Composable ColumnScope.() -> Unit
+private fun AppearanceThemeBuilderCard(
+    settings: CompressSettings,
+    onSelectThemeMode: (AppThemeMode) -> Unit,
+    onSelectAccentPalette: (AccentPalette) -> Unit,
+    onPreviewCustomPrimaryColor: (Int) -> Unit,
+    onCommitCustomPrimaryColor: (Int) -> Unit,
+    onToggleUseCustomSurfaceTint: (Boolean) -> Unit,
+    onPreviewCustomSurfaceTintColor: (Int) -> Unit,
+    onCommitCustomSurfaceTintColor: (Int) -> Unit
 ) {
-    Column(modifier = Modifier.fillMaxWidth()) {
+    val activeAccentArgb = when (settings.accentPalette) {
+        AccentPalette.CUSTOM -> settings.customPrimaryArgb
+        else -> settings.accentPalette.swatchHex.toInt()
+    }
+
+    val initialHsv = remember(activeAccentArgb) { CustomThemeGenerator.argbToHsv(activeAccentArgb) }
+    var hue by remember { mutableFloatStateOf(initialHsv.hue) }
+    var sat by remember { mutableFloatStateOf(initialHsv.saturation) }
+    var bri by remember { mutableFloatStateOf(initialHsv.value) }
+    var hexInput by remember { mutableStateOf(DataStoreSettingsGateway.formatHexRgb(activeAccentArgb)) }
+
+    // Sync sliders & hex text when user taps a starter preset or imports a backup,
+    // without clobbering hue when user drags saturation or brightness to 0.
+    LaunchedEffect(activeAccentArgb) {
+        val currentSliderArgb = CustomThemeGenerator.hsvToArgb(hue, sat, bri)
+        if ((currentSliderArgb and 0x00FFFFFF) != (activeAccentArgb and 0x00FFFFFF)) {
+            val synced = CustomThemeGenerator.argbToHsv(activeAccentArgb)
+            hue = synced.hue
+            sat = synced.saturation
+            bri = synced.value
+            hexInput = DataStoreSettingsGateway.formatHexRgb(activeAccentArgb)
+        }
+    }
+
+    val initialSurfaceHsv = remember(settings.customSurfaceTintArgb) {
+        CustomThemeGenerator.argbToHsv(settings.customSurfaceTintArgb)
+    }
+    var surfHue by remember { mutableFloatStateOf(initialSurfaceHsv.hue) }
+    var surfSat by remember { mutableFloatStateOf(initialSurfaceHsv.saturation.coerceIn(0f, 0.50f)) }
+    var surfHexInput by remember {
+        mutableStateOf(DataStoreSettingsGateway.formatHexRgb(settings.customSurfaceTintArgb))
+    }
+
+    LaunchedEffect(settings.customSurfaceTintArgb) {
+        val currentSurfArgb = CustomThemeGenerator.hsvToArgb(surfHue, surfSat, 0.96f)
+        if ((currentSurfArgb and 0x00FFFFFF) != (settings.customSurfaceTintArgb and 0x00FFFFFF)) {
+            val synced = CustomThemeGenerator.argbToHsv(settings.customSurfaceTintArgb)
+            surfHue = synced.hue
+            surfSat = synced.saturation.coerceIn(0f, 0.50f)
+            surfHexInput = DataStoreSettingsGateway.formatHexRgb(settings.customSurfaceTintArgb)
+        }
+    }
+
+    AppSectionCard(
+        title = "Appearance",
+        subtitle = "Theme mode & custom color builder",
+        icon = MyCompressIcons.Palette
+    ) {
         Text(
-            text = title,
+            text = "Theme mode",
             style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(start = 6.dp, bottom = 6.dp)
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLowest,
-            tonalElevation = 1.dp,
-            modifier = Modifier.fillMaxWidth()
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            AppThemeMode.entries.forEach { mode ->
+                FilterChip(
+                    selected = settings.themeMode == mode,
+                    onClick = { onSelectThemeMode(mode) },
+                    label = { Text(mode.label) }
+                )
+            }
+        }
+
+        Text(
+            text = "Starter presets (1-tap starting points)",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            AccentPalette.entries.forEach { palette ->
+                val isSelected = settings.accentPalette == palette
+                val swatchColor = if (palette == AccentPalette.CUSTOM) {
+                    Color(DataStoreSettingsGateway.forceOpaqueArgb(settings.customPrimaryArgb))
+                } else {
+                    Color(palette.swatchHex)
+                }
+                FilterChip(
+                    selected = isSelected,
+                    onClick = { onSelectAccentPalette(palette) },
+                    leadingIcon = {
+                        Box(
+                            modifier = Modifier
+                                .size(14.dp)
+                                .clip(CircleShape)
+                                .background(swatchColor)
+                                .border(
+                                    width = if (isSelected) 1.5.dp else 0.75.dp,
+                                    color = MaterialTheme.colorScheme.outline,
+                                    shape = CircleShape
+                                )
+                        )
+                    },
+                    label = { Text(palette.label) }
+                )
+            }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+        // Custom Accent Color Builder (HSV Sliders + Hex Input + Live Contrast Preview)
+        Text(
+            text = "Create your own accent color",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold
+        )
+
+        val livePickedColor = Color(CustomThemeGenerator.hsvToArgb(hue, sat, bri))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(livePickedColor)
+                    .border(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outline,
+                        shape = RoundedCornerShape(12.dp)
+                    )
+            )
+
+            OutlinedTextField(
+                value = hexInput,
+                onValueChange = { raw ->
+                    val filtered = buildString {
+                        val trimmed = raw.uppercase()
+                        if (trimmed.startsWith("#")) append('#')
+                        for (c in trimmed.removePrefix("#")) {
+                            if ((c in '0'..'9' || c in 'A'..'F') && length < 7) {
+                                if (isEmpty()) append('#')
+                                append(c)
+                            }
+                        }
+                    }
+                    hexInput = filtered
+                    val cleanLen = filtered.removePrefix("#").length
+                    if (cleanLen == 6) {
+                        DataStoreSettingsGateway.parseHexRgbOrNull(filtered)?.let { parsedArgb ->
+                            val parsedHsv = CustomThemeGenerator.argbToHsv(parsedArgb)
+                            hue = parsedHsv.hue
+                            sat = parsedHsv.saturation
+                            bri = parsedHsv.value
+                            onCommitCustomPrimaryColor(parsedArgb)
+                        }
+                    }
+                },
+                label = { Text("Hex (#RRGGBB)") },
+                singleLine = true,
+                textStyle = TextStyle(
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp
+                ),
+                modifier = Modifier.weight(1f)
+            )
+
+            // Live readability preview pills demonstrating auto-derived onPrimary & onPrimaryContainer
             Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                content = content
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalAlignment = Alignment.End
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.primary
+                ) {
+                    Text(
+                        text = "Button",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.primaryContainer
+                ) {
+                    Text(
+                        text = "Tonal",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        }
+
+        // Hue Slider (0..360°)
+        GradientLabeledSlider(
+            label = "Hue",
+            valueLabel = "${hue.roundToInt()}°",
+            value = hue,
+            valueRange = 0f..360f,
+            gradientColors = HUE_RAINBOW_STOPS,
+            onValueChange = { nextHue ->
+                hue = nextHue
+                val argb = CustomThemeGenerator.hsvToArgb(hue, sat, bri)
+                hexInput = DataStoreSettingsGateway.formatHexRgb(argb)
+                onPreviewCustomPrimaryColor(argb)
+            },
+            onValueChangeFinished = {
+                onCommitCustomPrimaryColor(CustomThemeGenerator.hsvToArgb(hue, sat, bri))
+            }
+        )
+
+        // Saturation Slider (0..100%)
+        val satStart = remember(hue, bri) { Color(CustomThemeGenerator.hsvToArgb(hue, 0f, bri)) }
+        val satEnd = remember(hue, bri) { Color(CustomThemeGenerator.hsvToArgb(hue, 1f, bri)) }
+        GradientLabeledSlider(
+            label = "Saturation",
+            valueLabel = "${(sat * 100f).roundToInt()}%",
+            value = sat,
+            valueRange = 0f..1f,
+            gradientColors = listOf(satStart, satEnd),
+            onValueChange = { nextSat ->
+                sat = nextSat
+                val argb = CustomThemeGenerator.hsvToArgb(hue, sat, bri)
+                hexInput = DataStoreSettingsGateway.formatHexRgb(argb)
+                onPreviewCustomPrimaryColor(argb)
+            },
+            onValueChangeFinished = {
+                onCommitCustomPrimaryColor(CustomThemeGenerator.hsvToArgb(hue, sat, bri))
+            }
+        )
+
+        // Brightness / Value Slider (0..100%)
+        val briEnd = remember(hue, sat) { Color(CustomThemeGenerator.hsvToArgb(hue, sat, 1f)) }
+        GradientLabeledSlider(
+            label = "Brightness",
+            valueLabel = "${(bri * 100f).roundToInt()}%",
+            value = bri,
+            valueRange = 0f..1f,
+            gradientColors = listOf(Color(0xFF0A0A0A), briEnd),
+            onValueChange = { nextBri ->
+                bri = nextBri
+                val argb = CustomThemeGenerator.hsvToArgb(hue, sat, bri)
+                hexInput = DataStoreSettingsGateway.formatHexRgb(argb)
+                onPreviewCustomPrimaryColor(argb)
+            },
+            onValueChangeFinished = {
+                onCommitCustomPrimaryColor(CustomThemeGenerator.hsvToArgb(hue, sat, bri))
+            }
+        )
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+        // Optional Custom Background & Card Surface Tint
+        CompactSwitchRow(
+            title = "Custom background & surface tint",
+            hint = "Tint page & cards independently in Light & Dark modes",
+            checked = settings.useCustomSurfaceTint,
+            onCheckedChange = onToggleUseCustomSurfaceTint
+        )
+
+        if (settings.useCustomSurfaceTint) {
+            val liveSurfColor = Color(CustomThemeGenerator.hsvToArgb(surfHue, surfSat, 0.94f))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.background,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.size(42.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(liveSurfColor)
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = surfHexInput,
+                    onValueChange = { raw ->
+                        val filtered = buildString {
+                            val trimmed = raw.uppercase()
+                            if (trimmed.startsWith("#")) append('#')
+                            for (c in trimmed.removePrefix("#")) {
+                                if ((c in '0'..'9' || c in 'A'..'F') && length < 7) {
+                                    if (isEmpty()) append('#')
+                                    append(c)
+                                }
+                            }
+                        }
+                        surfHexInput = filtered
+                        if (filtered.removePrefix("#").length == 6) {
+                            DataStoreSettingsGateway.parseHexRgbOrNull(filtered)?.let { parsed ->
+                                val parsedHsv = CustomThemeGenerator.argbToHsv(parsed)
+                                surfHue = parsedHsv.hue
+                                surfSat = parsedHsv.saturation.coerceIn(0f, 0.50f)
+                                onCommitCustomSurfaceTintColor(parsed)
+                            }
+                        }
+                    },
+                    label = { Text("Surface Tint Hex") },
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp
+                    ),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            GradientLabeledSlider(
+                label = "Surface Hue",
+                valueLabel = "${surfHue.roundToInt()}°",
+                value = surfHue,
+                valueRange = 0f..360f,
+                gradientColors = HUE_RAINBOW_STOPS,
+                onValueChange = { nextH ->
+                    surfHue = nextH
+                    val argb = CustomThemeGenerator.hsvToArgb(surfHue, surfSat, 0.94f)
+                    surfHexInput = DataStoreSettingsGateway.formatHexRgb(argb)
+                    onPreviewCustomSurfaceTintColor(argb)
+                },
+                onValueChangeFinished = {
+                    onCommitCustomSurfaceTintColor(CustomThemeGenerator.hsvToArgb(surfHue, surfSat, 0.94f))
+                }
+            )
+
+            val tintStart = remember { Color(0xFFF4F4F4) }
+            val tintEnd = remember(surfHue) { Color(CustomThemeGenerator.hsvToArgb(surfHue, 0.50f, 0.92f)) }
+            GradientLabeledSlider(
+                label = "Tint Strength",
+                valueLabel = "${(surfSat * 200f).roundToInt()}%",
+                value = surfSat,
+                valueRange = 0f..0.50f,
+                gradientColors = listOf(tintStart, tintEnd),
+                onValueChange = { nextS ->
+                    surfSat = nextS
+                    val argb = CustomThemeGenerator.hsvToArgb(surfHue, surfSat, 0.94f)
+                    surfHexInput = DataStoreSettingsGateway.formatHexRgb(argb)
+                    onPreviewCustomSurfaceTintColor(argb)
+                },
+                onValueChangeFinished = {
+                    onCommitCustomSurfaceTintColor(CustomThemeGenerator.hsvToArgb(surfHue, surfSat, 0.94f))
+                }
             )
         }
+    }
+}
+
+@Composable
+private fun GradientLabeledSlider(
+    label: String,
+    valueLabel: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    gradientColors: List<Color>,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = valueLabel,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+        Spacer(modifier = Modifier.height(3.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(10.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Brush.horizontalGradient(gradientColors))
+                .border(
+                    width = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                    shape = RoundedCornerShape(50)
+                )
+        )
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            onValueChangeFinished = onValueChangeFinished,
+            valueRange = valueRange
+        )
     }
 }

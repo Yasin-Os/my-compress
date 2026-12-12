@@ -17,7 +17,7 @@ enum class AppThemeMode(val label: String) {
 }
 
 /**
- * Curated Material 3 accent color presets persisted in DataStore.
+ * Curated Material 3 accent color presets + full user-created CUSTOM color mode persisted in DataStore.
  */
 enum class AccentPalette(val label: String, val swatchHex: Long) {
     EMERALD("Emerald", 0xFF006B5A),
@@ -25,7 +25,8 @@ enum class AccentPalette(val label: String, val swatchHex: Long) {
     VIOLET("Violet", 0xFF6750A4),
     AMBER("Amber", 0xFF8B5000),
     ROSE("Rose", 0xFF9C4146),
-    DYNAMIC("Wallpaper", 0xFF3B6939)
+    DYNAMIC("Wallpaper", 0xFF3B6939),
+    CUSTOM("Custom", 0xFF006B5A)
 }
 
 /**
@@ -142,6 +143,12 @@ data class CompressJobOptions(
 data class CompressSettings(
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val accentPalette: AccentPalette = AccentPalette.EMERALD,
+    /** Opaque 32-bit ARGB (0xFFRRGGBB) primary/accent color chosen in the Custom Theme Builder. */
+    val customPrimaryArgb: Int = DEFAULT_CUSTOM_PRIMARY_ARGB,
+    /** When true, derives background & card surface tints from [customSurfaceTintArgb]. */
+    val useCustomSurfaceTint: Boolean = false,
+    /** Opaque 32-bit ARGB (0xFFRRGGBB) seed for custom background & card surface tint. */
+    val customSurfaceTintArgb: Int = DEFAULT_CUSTOM_SURFACE_TINT_ARGB,
     val defaultPreset: QualityPreset = QualityPreset.BALANCED,
     val customQuality: Int = 82,
     val defaultMaxResolution: MaxResolution = MaxResolution.ORIGINAL,
@@ -183,6 +190,8 @@ data class CompressSettings(
 
     companion object {
         const val DEFAULT_COMPRESSED_FOLDER_LABEL = "Download/Compressed"
+        const val DEFAULT_CUSTOM_PRIMARY_ARGB: Int = 0xFF006B5A.toInt()
+        const val DEFAULT_CUSTOM_SURFACE_TINT_ARGB: Int = 0xFFF3FAF7.toInt()
     }
 }
 
@@ -440,12 +449,95 @@ sealed interface UpdateDownloadState {
 
 @Immutable
 data class UpdateUiState(
-    val installedVersionName: String = "0.4.0",
-    val installedVersionCode: Int = 4,
+    val installedVersionName: String = "0.5.0",
+    val installedVersionCode: Int = 5,
     val isChecking: Boolean = false,
     val availableUpdate: UpdateReleaseInfo? = null,
     val downloadState: UpdateDownloadState = UpdateDownloadState.Idle
 )
+
+@Immutable
+internal data class BatchFilesSummary(
+    val imageCount: Int = 0,
+    val videoCount: Int = 0,
+    val archiveCandidateCount: Int = 0,
+    val duplicateCount: Int = 0,
+    val savedDoneCount: Int = 0,
+    val skippedAlreadySmallCount: Int = 0,
+    val totalSelectedBytes: Long = 0L,
+    val hasDoneImages: Boolean = false,
+    val hasDoneVideos: Boolean = false,
+    val hasDoneArchives: Boolean = false,
+    val lastDoneOutputUri: String? = null
+) {
+    companion object {
+        val EMPTY = BatchFilesSummary()
+
+        @Volatile
+        private var lastCachedPair: Pair<List<CompressFileItem>, BatchFilesSummary>? = null
+
+        fun of(files: List<CompressFileItem>): BatchFilesSummary {
+            if (files.isEmpty()) return EMPTY
+            val cached = lastCachedPair
+            if (cached != null && cached.first === files) return cached.second
+
+            var images = 0
+            var videos = 0
+            var archives = 0
+            var duplicates = 0
+            var savedDone = 0
+            var skippedSmall = 0
+            var totalBytes = 0L
+            var doneImg = false
+            var doneVid = false
+            var doneArch = false
+            var lastOutUri: String? = null
+
+            for (item in files) {
+                totalBytes += item.originalSizeBytes
+                if (item.isDuplicate) duplicates++
+                when (item.kind) {
+                    MediaKind.IMAGE -> images++
+                    MediaKind.VIDEO -> videos++
+                    MediaKind.ARCHIVE_CANDIDATE -> archives++
+                    MediaKind.ALREADY_COMPRESSED -> Unit
+                }
+                if (item.status == FileJobStatus.DONE) {
+                    savedDone++
+                    when (item.kind) {
+                        MediaKind.IMAGE -> doneImg = true
+                        MediaKind.VIDEO -> doneVid = true
+                        MediaKind.ARCHIVE_CANDIDATE -> doneArch = true
+                        MediaKind.ALREADY_COMPRESSED -> Unit
+                    }
+                    if (!item.outputUriString.isNullOrBlank()) {
+                        lastOutUri = item.outputUriString
+                    }
+                } else if (item.status == FileJobStatus.SKIPPED &&
+                    item.statusNote?.contains("Already small", ignoreCase = true) == true
+                ) {
+                    skippedSmall++
+                }
+            }
+
+            return BatchFilesSummary(
+                imageCount = images,
+                videoCount = videos,
+                archiveCandidateCount = archives,
+                duplicateCount = duplicates,
+                savedDoneCount = savedDone,
+                skippedAlreadySmallCount = skippedSmall,
+                totalSelectedBytes = totalBytes,
+                hasDoneImages = doneImg,
+                hasDoneVideos = doneVid,
+                hasDoneArchives = doneArch,
+                lastDoneOutputUri = lastOutUri
+            ).also { summary ->
+                lastCachedPair = files to summary
+            }
+        }
+    }
+}
 
 @Immutable
 data class MyCompressUiState(
@@ -467,6 +559,8 @@ data class MyCompressUiState(
     val update: UpdateUiState = UpdateUiState(),
     val isInspectingSelection: Boolean = false
 ) {
+    private val summary: BatchFilesSummary = BatchFilesSummary.of(files)
+
     val visibleHomeUpdate: UpdateReleaseInfo?
         get() {
             if (!settings.checkUpdatesEnabled) return null
@@ -488,38 +582,34 @@ data class MyCompressUiState(
         }
 
     val imageCount: Int
-        get() = files.count { it.kind == MediaKind.IMAGE }
+        get() = summary.imageCount
 
     val videoCount: Int
-        get() = files.count { it.kind == MediaKind.VIDEO }
+        get() = summary.videoCount
 
     val archiveCandidateCount: Int
-        get() = files.count { it.kind == MediaKind.ARCHIVE_CANDIDATE }
+        get() = summary.archiveCandidateCount
 
     val duplicateCount: Int
-        get() = files.count { it.isDuplicate }
+        get() = summary.duplicateCount
 
     val savedDoneCount: Int
-        get() = files.count { it.status == FileJobStatus.DONE }
+        get() = summary.savedDoneCount
 
     val skippedAlreadySmallCount: Int
-        get() = files.count {
-            it.status == FileJobStatus.SKIPPED &&
-                it.statusNote?.contains("Already small", ignoreCase = true) == true
-        }
+        get() = summary.skippedAlreadySmallCount
 
     val lastCommittedOutputUri: String?
-        get() = files.lastOrNull { it.status == FileJobStatus.DONE && !it.outputUriString.isNullOrBlank() }
-            ?.outputUriString
+        get() = summary.lastDoneOutputUri
             ?: recentHistory.firstOrNull { it.outputUriString.isNotBlank() }?.outputUriString
 
     val batchDestinationSummary: String
         get() {
             val base = settings.outputBaseLabel
-            val cats = buildList {
-                if (files.any { it.status == FileJobStatus.DONE && it.kind == MediaKind.IMAGE }) add(OutputCategory.PHOTOS.folderName)
-                if (files.any { it.status == FileJobStatus.DONE && it.kind == MediaKind.VIDEO }) add(OutputCategory.VIDEOS.folderName)
-                if (files.any { it.status == FileJobStatus.DONE && it.kind == MediaKind.ARCHIVE_CANDIDATE }) add(OutputCategory.ARCHIVES.folderName)
+            val cats = buildList(3) {
+                if (summary.hasDoneImages) add(OutputCategory.PHOTOS.folderName)
+                if (summary.hasDoneVideos) add(OutputCategory.VIDEOS.folderName)
+                if (summary.hasDoneArchives) add(OutputCategory.ARCHIVES.folderName)
             }
             return when (cats.size) {
                 0 -> base
@@ -529,7 +619,7 @@ data class MyCompressUiState(
         }
 
     val totalSelectedBytes: Long
-        get() = files.sumOf { it.originalSizeBytes }
+        get() = summary.totalSelectedBytes
 
     val estimatedSavedBytesCurrent: Long
         get() = SavingsEstimator.estimateSavedBytes(files, jobOptions, settings)

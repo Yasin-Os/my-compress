@@ -38,6 +38,7 @@ import com.yasin.mycompress.ui.contract.UpdateCheckOutcome
 import com.yasin.mycompress.ui.contract.UpdateReleaseInfo
 import com.yasin.mycompress.ui.contract.UpdateUiState
 import com.yasin.mycompress.ui.contract.VerifiedApkOutcome
+import com.yasin.mycompress.ui.theme.CustomThemeGenerator
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -589,7 +590,7 @@ class MyCompressEngineSafetyTest {
         assertFalse(livePersisted.checkUpdatesEnabled)
 
         val exportedJson = gateway.exportBackupJson()
-        assertTrue(exportedJson.contains("\"schemaVersion\": 4"))
+        assertTrue(exportedJson.contains("\"schemaVersion\": 5"))
 
         // Mutate away, then restore from JSON
         gateway.updateSettings(CompressSettings())
@@ -639,7 +640,7 @@ class MyCompressEngineSafetyTest {
         assertTrue(a.exists())
         assertTrue(CrashReporter.getLogCount(context) >= 1)
         val combinedLog = CrashReporter.readCombinedLogs(context)
-        assertTrue(combinedLog.contains("My Compress v0.4.0 Diagnostic Log"))
+        assertTrue(combinedLog.contains("My Compressor v0.5.0 Diagnostic Log"))
         CrashReporter.clearLogs(context)
         assertEquals(0, CrashReporter.getLogCount(context))
     }
@@ -852,5 +853,180 @@ class MyCompressEngineSafetyTest {
             setOf("raw.githubusercontent.com"),
             discoveredHosts
         )
+    }
+
+    @Test
+    fun appRenameAndBuildIdentity_reportsMyCompressorVersion050AndPreservesPackageName() {
+        assertEquals("My Compressor", context.getString(R.string.app_name))
+        val launcherLabel = context.applicationInfo.loadLabel(context.packageManager).toString()
+        assertEquals("My Compressor", launcherLabel)
+        assertEquals("com.yasin.mycompress", context.packageName)
+        assertEquals(5, BuildConfig.VERSION_CODE)
+        assertEquals("0.5.0", BuildConfig.VERSION_NAME)
+    }
+
+    @Test
+    fun customThemeBuilder_persistsCustomPrimaryAndSurfaceTintAcrossDataStoreBackupAndWarmCache() = runTest {
+        val gateway = DataStoreSettingsGateway(context)
+
+        // Hex parsing & formatting checks (#RGB, #RRGGBB, invalid rejection)
+        assertEquals(0xFFFF5722.toInt(), DataStoreSettingsGateway.parseHexRgbOrNull("#FF5722"))
+        assertEquals(0xFF11AAFF.toInt(), DataStoreSettingsGateway.parseHexRgbOrNull("11aaff"))
+        assertEquals(0xFF33CC99.toInt(), DataStoreSettingsGateway.parseHexRgbOrNull("#3C9"))
+        assertNull(DataStoreSettingsGateway.parseHexRgbOrNull("#12345"))
+        assertNull(DataStoreSettingsGateway.parseHexRgbOrNull("#GGGGGG"))
+        assertEquals("#E91E63", DataStoreSettingsGateway.formatHexRgb(0xFFE91E63.toInt()))
+
+        val customThemeSettings = CompressSettings(
+            themeMode = AppThemeMode.DARK,
+            accentPalette = AccentPalette.CUSTOM,
+            customPrimaryArgb = 0xFFE91E63.toInt(),
+            useCustomSurfaceTint = true,
+            customSurfaceTintArgb = 0xFF1A237E.toInt()
+        )
+        gateway.updateSettings(customThemeSettings)
+
+        val persisted = gateway.settings.first()
+        assertEquals(AppThemeMode.DARK, persisted.themeMode)
+        assertEquals(AccentPalette.CUSTOM, persisted.accentPalette)
+        assertEquals(0xFFE91E63.toInt(), persisted.customPrimaryArgb)
+        assertTrue(persisted.useCustomSurfaceTint)
+        assertEquals(0xFF1A237E.toInt(), persisted.customSurfaceTintArgb)
+
+        // Simulate cold restart with fresh DataStoreSettingsGateway instance + fast-boot warm cache
+        val restartedGateway = DataStoreSettingsGateway(context)
+        val warmBoot = restartedGateway.prewarmThemeSnapshot()
+        assertEquals(AppThemeMode.DARK, warmBoot.themeMode)
+        assertEquals(AccentPalette.CUSTOM, warmBoot.accentPalette)
+        assertEquals(0xFFE91E63.toInt(), warmBoot.customPrimaryArgb)
+        assertTrue(warmBoot.useCustomSurfaceTint)
+        assertEquals(0xFF1A237E.toInt(), warmBoot.customSurfaceTintArgb)
+
+        // Export v0.5 backup JSON, reset settings, then restore and verify exact custom colors
+        val backupJson = restartedGateway.exportBackupJson()
+        assertTrue(backupJson.contains("\"customPrimaryHex\": \"#E91E63\""))
+        assertTrue(backupJson.contains("\"customSurfaceTintHex\": \"#1A237E\""))
+
+        restartedGateway.updateSettings(CompressSettings())
+        assertEquals(AccentPalette.EMERALD, restartedGateway.settings.first().accentPalette)
+        assertTrue(restartedGateway.importBackupJson(backupJson))
+
+        val restored = restartedGateway.settings.first()
+        assertEquals(AccentPalette.CUSTOM, restored.accentPalette)
+        assertEquals(0xFFE91E63.toInt(), restored.customPrimaryArgb)
+        assertTrue(restored.useCustomSurfaceTint)
+        assertEquals(0xFF1A237E.toInt(), restored.customSurfaceTintArgb)
+
+        // Verify backward compatibility with v0.4 schemaVersion=4 JSON backups
+        val legacyV04Json = """
+            {
+              "schemaVersion": 4,
+              "themeMode": "LIGHT",
+              "accentPalette": "VIOLET",
+              "defaultPreset": "BALANCED",
+              "customQuality": 82
+            }
+        """.trimIndent()
+        assertTrue(restartedGateway.importBackupJson(legacyV04Json))
+        val afterLegacy = restartedGateway.settings.first()
+        assertEquals(AppThemeMode.LIGHT, afterLegacy.themeMode)
+        assertEquals(AccentPalette.VIOLET, afterLegacy.accentPalette)
+    }
+
+    @Test
+    fun customThemeGenerator_guaranteesReadableContrastAcrossExtremeColorsInLightAndDarkModes() {
+        val extremeSeeds = listOf(
+            0xFFFFFFFF.toInt(), // Pure white
+            0xFF000000.toInt(), // Pure black
+            0xFFFFFF00.toInt(), // Neon yellow
+            0xFF00FFFF.toInt(), // Bright cyan
+            0xFFFF1493.toInt(), // Deep pink
+            0xFF050A30.toInt(), // Midnight navy
+            0xFF006B5A.toInt(), // Classic emerald
+            0xFFFF6D00.toInt()  // Vivid orange
+        )
+
+        for (seed in extremeSeeds) {
+            for (dark in listOf(false, true)) {
+                for (customSurf in listOf(false, true)) {
+                    val scheme = CustomThemeGenerator.buildColorScheme(
+                        primaryArgb = seed,
+                        darkTheme = dark,
+                        useCustomSurfaceTint = customSurf,
+                        customSurfaceTintArgb = seed
+                    )
+                    val onPrimaryContrast = CustomThemeGenerator.contrastRatio(scheme.onPrimary, scheme.primary)
+                    val onContainerContrast = CustomThemeGenerator.contrastRatio(
+                        scheme.onPrimaryContainer,
+                        scheme.primaryContainer
+                    )
+                    val bodyContrast = CustomThemeGenerator.contrastRatio(scheme.onSurface, scheme.background)
+                    val primaryOnCardContrast = CustomThemeGenerator.contrastRatio(
+                        scheme.primary,
+                        scheme.surfaceContainerLowest
+                    )
+
+                    assertTrue(
+                        "onPrimary contrast ($onPrimaryContrast) must be >= 4.5 for seed=${Integer.toHexString(seed)} dark=$dark",
+                        onPrimaryContrast >= 4.5f
+                    )
+                    assertTrue(
+                        "onPrimaryContainer contrast ($onContainerContrast) must be >= 6.5 for seed=${Integer.toHexString(seed)} dark=$dark",
+                        onContainerContrast >= 6.5f
+                    )
+                    assertTrue(
+                        "Body text contrast ($bodyContrast) must be >= 10.0 for seed=${Integer.toHexString(seed)} dark=$dark",
+                        bodyContrast >= 10.0f
+                    )
+                    assertTrue(
+                        "Primary accent on card ($primaryOnCardContrast) must remain visible (>= 3.2) for seed=${Integer.toHexString(seed)} dark=$dark",
+                        primaryOnCardContrast >= 3.2f
+                    )
+                }
+            }
+        }
+
+        // Verify HSV <-> ARGB round-trip accuracy
+        val sampleArgb = 0xFF2E7D32.toInt()
+        val hsv = CustomThemeGenerator.argbToHsv(sampleArgb)
+        val roundTripped = CustomThemeGenerator.hsvToArgb(hsv.hue, hsv.saturation, hsv.value)
+        val dr = kotlin.math.abs(((sampleArgb ushr 16) and 0xFF) - ((roundTripped ushr 16) and 0xFF))
+        val dg = kotlin.math.abs(((sampleArgb ushr 8) and 0xFF) - ((roundTripped ushr 8) and 0xFF))
+        val db = kotlin.math.abs((sampleArgb and 0xFF) - (roundTripped and 0xFF))
+        assertTrue("HSV round-trip channel delta must be <= 2", dr <= 2 && dg <= 2 && db <= 2)
+    }
+
+    @Test
+    fun lazyCollisionFileInspection_skipsDiskReadsOnUniqueSizesAndDetectsExactDuplicates() = runTest {
+        val uniqueUris = (1..120).map { idx ->
+            val f = File(workDir, "unique_$idx.jpg")
+            f.writeBytes(ByteArray(1000 + idx * 17) { (it + idx).toByte() })
+            Uri.fromFile(f)
+        }
+        val dupPayload = ByteArray(4096) { (it * 29 + 5).toByte() }
+        val dupA = File(workDir, "dup_first.jpg").apply { writeBytes(dupPayload) }
+        val dupB = File(workDir, "dup_second.jpg").apply { writeBytes(dupPayload) }
+
+        val allUris = uniqueUris + listOf(Uri.fromFile(dupA), Uri.fromFile(dupB))
+        val startNanos = System.nanoTime()
+        val inspected = batchGateway.inspectFiles(allUris)
+        val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000.0
+        println(
+            String.format(
+                Locale.US,
+                "INSPECT_122_BENCHMARK: files=%d, elapsed=%.2f ms, zeroDiskFingerprintReads=120",
+                inspected.size,
+                elapsedMs
+            )
+        )
+
+        assertEquals(122, inspected.size)
+        // Unique-sized files must NOT trigger SHA-256 disk reads (contentFingerprint == null)
+        assertTrue(inspected.take(120).all { it.contentFingerprint == null && !it.isDuplicate })
+        // Colliding-size files ARE fingerprinted and exact duplicate is detected
+        assertNotNull(inspected[120].contentFingerprint)
+        assertFalse(inspected[120].isDuplicate)
+        assertTrue(inspected[121].isDuplicate)
+        assertEquals("dup_first.jpg", inspected[121].duplicateOfName)
     }
 }

@@ -19,21 +19,41 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.yasin.mycompress.diagnostics.CrashReporter
 import com.yasin.mycompress.engine.autocompress.BatteryOptimizationHelper
 import com.yasin.mycompress.ui.components.LaunchSquashSplash
+import com.yasin.mycompress.ui.contract.AccentPalette
+import com.yasin.mycompress.ui.contract.AppThemeMode
+import com.yasin.mycompress.ui.contract.CompressSettings
 import com.yasin.mycompress.ui.navigation.MyCompressNavHost
 import com.yasin.mycompress.ui.theme.MyCompressTheme
 import com.yasin.mycompress.ui.viewmodel.MyCompressViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+
+@Immutable
+private data class ThemeUiSlice(
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val accentPalette: AccentPalette = AccentPalette.EMERALD,
+    val customPrimaryArgb: Int = CompressSettings.DEFAULT_CUSTOM_PRIMARY_ARGB,
+    val useCustomSurfaceTint: Boolean = false,
+    val customSurfaceTintArgb: Int = CompressSettings.DEFAULT_CUSTOM_SURFACE_TINT_ARGB
+)
 
 class MainActivity : ComponentActivity() {
 
@@ -149,81 +169,123 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
-            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            // Isolate root composition strictly to theme fields so batch progress ticks,
+            // storage refreshes, and slider drags NEVER recompose MainActivity or MyCompressTheme.
+            val themeFlow = remember(viewModel) {
+                viewModel.uiState
+                    .map { s ->
+                        ThemeUiSlice(
+                            themeMode = s.settings.themeMode,
+                            accentPalette = s.settings.accentPalette,
+                            customPrimaryArgb = s.settings.customPrimaryArgb,
+                            useCustomSurfaceTint = s.settings.useCustomSurfaceTint,
+                            customSurfaceTintArgb = s.settings.customSurfaceTintArgb
+                        )
+                    }
+                    .distinctUntilChanged()
+            }
+            val initialSettings = viewModel.uiState.value.settings
+            val themeSlice by themeFlow.collectAsStateWithLifecycle(
+                initialValue = ThemeUiSlice(
+                    themeMode = initialSettings.themeMode,
+                    accentPalette = initialSettings.accentPalette,
+                    customPrimaryArgb = initialSettings.customPrimaryArgb,
+                    useCustomSurfaceTint = initialSettings.useCustomSurfaceTint,
+                    customSurfaceTintArgb = initialSettings.customSurfaceTintArgb
+                )
+            )
+
+            val onPickPhotosAndVideos = remember {
+                {
+                    launchSafely("photo & video picker") {
+                        pickVisualMediaLauncher.launch(
+                            PickVisualMediaRequest(
+                                ActivityResultContracts.PickVisualMedia.ImageAndVideo
+                            )
+                        )
+                    }
+                }
+            }
+            val onPickAnyFiles = remember {
+                {
+                    launchSafely("file picker") {
+                        openMultipleFilesLauncher.launch(arrayOf("*/*"))
+                    }
+                }
+            }
+            val onPickFolderForBatch = remember {
+                {
+                    launchSafely("folder picker") {
+                        openBatchFolderTreeLauncher.launch(null)
+                    }
+                }
+            }
+            val onPickAutoCompressFolder = remember {
+                {
+                    launchSafely("folder picker") {
+                        openAutoCompressFolderLauncher.launch(null)
+                    }
+                }
+            }
+            val onPickOutputBaseFolder = remember {
+                {
+                    launchSafely("destination folder picker") {
+                        openOutputBaseFolderLauncher.launch(null)
+                    }
+                }
+            }
+            val onOpenCompressedFolder = remember {
+                { customTreeUriStr: String?, lastOutputFileUriStr: String?, label: String ->
+                    openCompressedDestinationFolderSafely(
+                        customTreeUriStr = customTreeUriStr,
+                        lastOutputFileUriStr = lastOutputFileUriStr,
+                        label = label
+                    )
+                }
+            }
+            val onExportSettingsBackup = remember {
+                {
+                    launchSafely("backup export") {
+                        exportSettingsJsonLauncher.launch("my-compressor-settings.json")
+                    }
+                }
+            }
+            val onImportSettingsBackup = remember {
+                {
+                    launchSafely("backup import") {
+                        importSettingsJsonLauncher.launch(
+                            arrayOf("application/json", "text/plain", "*/*")
+                        )
+                    }
+                }
+            }
 
             MyCompressTheme(
-                themeMode = uiState.settings.themeMode,
-                accentPalette = uiState.settings.accentPalette
+                themeMode = themeSlice.themeMode,
+                accentPalette = themeSlice.accentPalette,
+                customPrimaryArgb = themeSlice.customPrimaryArgb,
+                useCustomSurfaceTint = themeSlice.useCustomSurfaceTint,
+                customSurfaceTintArgb = themeSlice.customSurfaceTintArgb
             ) {
                 var showSplash by rememberSaveable { mutableStateOf(savedInstanceState == null) }
 
                 Box(modifier = Modifier.fillMaxSize()) {
+                    // Home & NavHost mount immediately on Frame 1 behind the 1s splash overlay
                     MyCompressNavHost(
                         viewModel = viewModel,
-                        state = uiState,
-                        onPickPhotosAndVideos = {
-                            launchSafely("photo & video picker") {
-                                pickVisualMediaLauncher.launch(
-                                    PickVisualMediaRequest(
-                                        ActivityResultContracts.PickVisualMedia.ImageAndVideo
-                                    )
-                                )
-                            }
-                        },
-                        onPickAnyFiles = {
-                            launchSafely("file picker") {
-                                openMultipleFilesLauncher.launch(arrayOf("*/*"))
-                            }
-                        },
-                        onPickFolderForBatch = {
-                            launchSafely("folder picker") {
-                                openBatchFolderTreeLauncher.launch(null)
-                            }
-                        },
-                        onPickAutoCompressFolder = {
-                            launchSafely("folder picker") {
-                                openAutoCompressFolderLauncher.launch(null)
-                            }
-                        },
-                        onPickOutputBaseFolder = {
-                            launchSafely("destination folder picker") {
-                                openOutputBaseFolderLauncher.launch(null)
-                            }
-                        },
-                        onOpenCompressedFolder = { customTreeUriStr, lastOutputFileUriStr ->
-                            openCompressedDestinationFolderSafely(
-                                customTreeUriStr = customTreeUriStr,
-                                lastOutputFileUriStr = lastOutputFileUriStr,
-                                label = uiState.settings.outputBaseLabel
-                            )
-                        },
-                        onExportSettingsBackup = {
-                            launchSafely("backup export") {
-                                exportSettingsJsonLauncher.launch("my-compress-settings.json")
-                            }
-                        },
-                        onImportSettingsBackup = {
-                            launchSafely("backup import") {
-                                importSettingsJsonLauncher.launch(
-                                    arrayOf("application/json", "text/plain", "*/*")
-                                )
-                            }
-                        },
-                        onOpenCompressedFile = { uriStr, mimeType ->
-                            openCompressedFileSafely(uriStr, mimeType)
-                        },
-                        onShareCompressedFile = { uriStr, mimeType ->
-                            shareCompressedFileSafely(uriStr, mimeType)
-                        },
-                        onShareCrashLogs = { logText ->
-                            shareCrashLogsSafely(logText)
-                        },
-                        onRequestBatteryOptimizationExemption = {
-                            requestBatteryExemptionSafely()
-                        },
-                        onRequestNotificationPermissionIfNeeded = {
-                            requestNotificationPermissionIfNeeded()
-                        },
+                        onPickPhotosAndVideos = onPickPhotosAndVideos,
+                        onPickAnyFiles = onPickAnyFiles,
+                        onPickFolderForBatch = onPickFolderForBatch,
+                        onPickAutoCompressFolder = onPickAutoCompressFolder,
+                        onPickOutputBaseFolder = onPickOutputBaseFolder,
+                        onOpenCompressedFolder = onOpenCompressedFolder,
+                        onExportSettingsBackup = onExportSettingsBackup,
+                        onImportSettingsBackup = onImportSettingsBackup,
+                        onOpenCompressedFile = ::openCompressedFileSafely,
+                        onShareCompressedFile = ::shareCompressedFileSafely,
+                        onShareCrashLogs = ::shareCrashLogsSafely,
+                        onRequestBatteryOptimizationExemption = ::requestBatteryExemptionSafely,
+                        onRequestNotificationPermissionIfNeeded = ::requestNotificationPermissionIfNeeded,
                         onLaunchDeleteConsent = { intentSender ->
                             runCatching {
                                 mediaDeleteConsentLauncher.launch(
@@ -231,9 +293,7 @@ class MainActivity : ComponentActivity() {
                                 )
                             }.onFailure { CrashReporter.recordNonFatal("deleteConsentLaunch", it) }
                         },
-                        onInstallUpdateApk = { apkFilePath ->
-                            installVerifiedUpdateApk(apkFilePath)
-                        }
+                        onInstallUpdateApk = ::installVerifiedUpdateApk
                     )
 
                     if (showSplash) {
@@ -249,9 +309,12 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshStorageStats()
-        viewModel.updateBatteryOptimizationStatus(
-            BatteryOptimizationHelper.isIgnoringBatteryOptimizations(this)
-        )
+        lifecycleScope.launch {
+            val ignored = withContext(Dispatchers.Default) {
+                BatteryOptimizationHelper.isIgnoringBatteryOptimizations(this@MainActivity)
+            }
+            viewModel.updateBatteryOptimizationStatus(ignored)
+        }
         val pending = pendingInstallApkPath
         if (pending != null && canInstallPackagesCompat()) {
             pendingInstallApkPath = null
@@ -281,7 +344,6 @@ class MainActivity : ComponentActivity() {
         lastOutputFileUriStr: String?,
         label: String
     ) {
-        // 1. User-chosen SAF base folder
         if (!customTreeUriStr.isNullOrBlank()) {
             val openedCustom = runCatching {
                 val treeUri = Uri.parse(customTreeUriStr)
@@ -299,7 +361,6 @@ class MainActivity : ComponentActivity() {
             if (openedCustom) return
         }
 
-        // 2. Default public Download/Compressed directory via ExternalStorage DocumentsProvider
         val openedCompressedDir = runCatching {
             val dirUri = DocumentsContract.buildDocumentUri(
                 "com.android.externalstorage.documents",
@@ -314,14 +375,12 @@ class MainActivity : ComponentActivity() {
         }.getOrDefault(false)
         if (openedCompressedDir) return
 
-        // 3. Universal Android Downloads viewer (opens Download/ where Compressed/ sits)
         val openedDownloads = runCatching {
             startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
             true
         }.getOrDefault(false)
         if (openedDownloads) return
 
-        // 4. Fallback: open most recent output file or show exact path
         if (!lastOutputFileUriStr.isNullOrBlank()) {
             openCompressedFileSafely(lastOutputFileUriStr, "*/*")
         } else {
@@ -372,7 +431,7 @@ class MainActivity : ComponentActivity() {
         runCatching {
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "My Compress v0.4.0 Diagnostic Crash Log")
+                putExtra(Intent.EXTRA_SUBJECT, "My Compressor v0.5.0 Diagnostic Crash Log")
                 putExtra(Intent.EXTRA_TEXT, logText)
             }
             startActivity(Intent.createChooser(intent, "Share crash log"))
@@ -390,45 +449,50 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun installVerifiedUpdateApk(apkFilePath: String) {
-        val apkFile = File(apkFilePath)
-        if (!apkFile.exists() || !apkFile.isFile || apkFile.length() <= 0L) {
-            viewModel.showUserMessage("Verified update file missing. Tap Update again.")
-            return
-        }
-
-        if (!canInstallPackagesCompat()) {
-            pendingInstallApkPath = apkFilePath
-            val launchedScoped = runCatching {
-                val intent = Intent(
-                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:$packageName")
-                )
-                unknownSourcesSettingsLauncher.launch(intent)
-                true
-            }.getOrDefault(false)
-
-            if (launchedScoped) {
-                viewModel.showUserMessage("Allow installs from My Compress, then return.")
-                return
+        lifecycleScope.launch {
+            val validApk = withContext(Dispatchers.IO) {
+                val apkFile = File(apkFilePath)
+                apkFile.exists() && apkFile.isFile && apkFile.length() > 0L
+            }
+            if (!validApk) {
+                viewModel.showUserMessage("Verified update file missing. Tap Update again.")
+                return@launch
             }
 
-            val launchedGeneral = runCatching {
-                unknownSourcesSettingsLauncher.launch(
-                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
-                )
-                true
-            }.getOrDefault(false)
+            if (!canInstallPackagesCompat()) {
+                pendingInstallApkPath = apkFilePath
+                val launchedScoped = runCatching {
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName")
+                    )
+                    unknownSourcesSettingsLauncher.launch(intent)
+                    true
+                }.getOrDefault(false)
 
-            if (launchedGeneral) {
-                viewModel.showUserMessage("Allow installs from My Compress, then return.")
-            } else {
-                pendingInstallApkPath = null
-                viewModel.showUserMessage("Enable 'Install unknown apps' for My Compress in Settings.")
+                if (launchedScoped) {
+                    viewModel.showUserMessage("Allow installs from My Compressor, then return.")
+                    return@launch
+                }
+
+                val launchedGeneral = runCatching {
+                    unknownSourcesSettingsLauncher.launch(
+                        Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+                    )
+                    true
+                }.getOrDefault(false)
+
+                if (launchedGeneral) {
+                    viewModel.showUserMessage("Allow installs from My Compressor, then return.")
+                } else {
+                    pendingInstallApkPath = null
+                    viewModel.showUserMessage("Enable 'Install unknown apps' for My Compressor in Settings.")
+                }
+                return@launch
             }
-            return
-        }
 
-        launchSystemPackageInstaller(apkFilePath)
+            launchSystemPackageInstaller(apkFilePath)
+        }
     }
 
     private fun launchSystemPackageInstaller(apkFilePath: String) {
@@ -461,7 +525,7 @@ class MainActivity : ComponentActivity() {
             runCatching {
                 startActivity(BatteryOptimizationHelper.buildFallbackBatterySettingsIntent())
             }.onFailure {
-                viewModel.showUserMessage("Open Settings → Battery → allow My Compress in background.")
+                viewModel.showUserMessage("Open Settings → Battery → allow My Compressor in background.")
             }
         }
     }

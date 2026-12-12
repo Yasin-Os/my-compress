@@ -1,6 +1,6 @@
 # Versioning & Self-Update Release Policy
 
-`My Compress` (`com.yasin.mycompress`) uses an in-app self-update system backed by the separate public releases repository [`Yasin-Os/my-compress-releases`](https://github.com/Yasin-Os/my-compress-releases) while keeping the source repository (`Yasin-Os/my-compress`) private.
+`My Compressor` (`com.yasin.mycompress`) uses an in-app self-update system backed by the separate public releases repository [`Yasin-Os/my-compress-releases`](https://github.com/Yasin-Os/my-compress-releases) while keeping the source repository (`Yasin-Os/my-compress`) private.
 
 ## Mandatory `versionCode` Rule
 
@@ -10,13 +10,14 @@
      - `v0.2.0` → `versionCode = 2`
      - `v0.3.0` → `versionCode = 3`
      - `v0.4.0` → `versionCode = 4`
+     - `v0.5.0` → `versionCode = 5`
    - Never reuse or decrement `versionCode`. Both Android's `PackageInstaller` and the in-app update comparator (`remote.versionCode > installedVersionCode`) rely on strictly monotonically increasing `versionCode` integers.
 2. **Keep `versionName` synchronized** across:
    - `app/build.gradle.kts` (`versionName = "X.Y.Z"`)
-   - `CrashReporter.kt` diagnostic log header (`My Compress vX.Y.Z Diagnostic Log`)
+   - `CrashReporter.kt` diagnostic log header (`My Compressor vX.Y.Z Diagnostic Log`)
    - `latest.json` in `Yasin-Os/my-compress-releases`
-3. **Preserve the pinned signing keystore (`app/keystore/my-compress-debug.jks`):**
-   - Android verifies that every in-app update APK is signed with the exact same certificate as the installed app. Never regenerate or replace `app/keystore/my-compress-debug.jks` across builds.
+3. **Preserve the pinned signing keystore (`app/keystore/my-compress-debug.jks`) & `applicationId` (`com.yasin.mycompress`):**
+   - Android verifies that every in-app update APK has the exact same `applicationId` and signing certificate as the installed app. Never regenerate or replace `app/keystore/my-compress-debug.jks` across builds.
 
 ## Public Release Channel (`latest.json` Schema)
 
@@ -30,9 +31,9 @@ Schema:
 
 ```json
 {
-  "versionCode": 4,
-  "versionName": "0.4.0",
-  "apkUrl": "https://raw.githubusercontent.com/Yasin-Os/my-compress-releases/main/dist/my-compress-v0.4.0-arm64-v8a.apk",
+  "versionCode": 5,
+  "versionName": "0.5.0",
+  "apkUrl": "https://raw.githubusercontent.com/Yasin-Os/my-compress-releases/main/dist/my-compress-v0.5.0-arm64-v8a.apk",
   "sha256": "<64-char lowercase hex SHA-256 of the APK>",
   "notes": "Short plain-language what's-new summary"
 }

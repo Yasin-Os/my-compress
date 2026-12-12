@@ -11,7 +11,7 @@ import androidx.compose.ui.unit.dp
 
 /**
  * Lightweight built-in vector icon set (eliminates ~10 MB material-icons-extended APK bloat)
- * including the signature "Squeezed File" My Compress brand mark.
+ * including the signature "Squeezed File" My Compressor brand mark.
  */
 object MyCompressIcons {
 
@@ -306,6 +306,26 @@ object MyCompressIcons {
             moveTo(12f, 8.5f)
             lineTo(12f, 12.3f)
             lineTo(15f, 14f)
+        }
+    }
+
+    val Palette: ImageVector by lazy {
+        strokeIcon("Palette") {
+            moveTo(12f, 3.5f)
+            quadTo(20.5f, 3.5f, 20.5f, 11.5f)
+            quadTo(20.5f, 15.5f, 17f, 15.5f)
+            lineTo(15.2f, 15.5f)
+            quadTo(13.8f, 15.5f, 13.8f, 17f)
+            quadTo(13.8f, 20.5f, 11.2f, 20.5f)
+            quadTo(3.5f, 20.5f, 3.5f, 12f)
+            quadTo(3.5f, 3.5f, 12f, 3.5f)
+            close()
+            moveTo(8f, 10.5f)
+            lineTo(8.05f, 10.5f)
+            moveTo(11.5f, 7.8f)
+            lineTo(11.55f, 7.8f)
+            moveTo(15.5f, 9.8f)
+            lineTo(15.55f, 9.8f)
         }
     }
 

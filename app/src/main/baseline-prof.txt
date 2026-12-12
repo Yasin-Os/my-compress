@@ -1,0 +1,14 @@
+# My Compressor Baseline Profile (compiled by AGP profgen into assets/dexopt/baseline.prof)
+# Precompiles cold-start, custom theme generation, navigation, and all 4 Compose screens for locked 60fps.
+HSPLcom/yasin/mycompress/MyCompressApplication;-><init>()V
+HSPLcom/yasin/mycompress/MyCompressApplication;->onCreate()V
+HSPLcom/yasin/mycompress/MainActivity;-><init>()V
+HSPLcom/yasin/mycompress/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLcom/yasin/mycompress/MainActivity;->onResume()V
+HSPLcom/yasin/mycompress/ui/**;->**(**)**
+HSPLcom/yasin/mycompress/data/settings/**;->**(**)**
+HSPLcom/yasin/mycompress/data/storage/**;->**(**)**
+HSPLcom/yasin/mycompress/data/db/**;->**(**)**
+HSPLcom/yasin/mycompress/engine/batch/**;->**(**)**
+HSPLcom/yasin/mycompress/engine/image/**;->**(**)**
+Lcom/yasin/mycompress/**;

@@ -1,22 +1,22 @@
-name: Android v0.4 Build & Verify
+name: Android v0.5 Build & Verify
 
 on:
   push:
-    branches: [ "v0.4" ]
+    branches: [ "v0.5" ]
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  build-debug-apk:
+  build-release-apk:
     if: "!contains(github.event.head_commit.message, '[skip ci]')"
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          ref: v0.4
+          ref: v0.5
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -31,41 +31,64 @@ jobs:
           yes | "$SDKMANAGER" --licenses > /dev/null || true
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "ndk;27.0.12077973"
 
-      - name: Build Split Debug APKs (R8 + Resource Shrinking + Pinned Self-Update Keystore)
+      - name: Build Split Release APKs (R8 Full Mode + Resource Shrinking + Baseline Profile + Pinned Keystore)
         run: |
           set -euo pipefail
           mkdir -p dist
           rm -f dist/last-assemble-tail.txt dist/last-test-tail.txt
-          ./gradlew assembleDebug 2>&1 | tee dist/assemble-log.txt
+          ./gradlew assembleRelease 2>&1 | tee dist/assemble-log.txt
 
-      - name: Verify Self-Update Network Isolation, Permissions, 16KB Alignment & APK Size
+      - name: Verify Rename, Non-Debuggable Release, Baseline Profile, DEX Metrics, Network Isolation & 16KB Alignment
         run: |
           set -euo pipefail
           AAPT2="${ANDROID_HOME}/build-tools/35.0.0/aapt2"
           READELF="${ANDROID_HOME}/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
-          ARM64_APK="app/build/outputs/apk/debug/app-arm64-v8a-debug.apk"
-          OUT_APK="dist/my-compress-v0.4.0-arm64-v8a.apk"
+          ARM64_APK="app/build/outputs/apk/release/app-arm64-v8a-release.apk"
+          OUT_APK="dist/my-compress-v0.5.0-arm64-v8a.apk"
           cp "$ARM64_APK" "$OUT_APK"
 
+          "$AAPT2" dump badging "$OUT_APK" > dist/badging.txt
+          grep -q "package: name='com.yasin.mycompress' versionCode='5' versionName='0.5.0'" dist/badging.txt
+          grep -q "application-label:'My Compressor'" dist/badging.txt
+          if grep -q "application-debuggable" dist/badging.txt; then
+            echo "ERROR: v0.5.0 APK must NOT be application-debuggable!" >&2
+            exit 1
+          fi
+
           python3 - <<'PY' > dist/size-breakdown.txt
-          import zipfile, os
-          apk_path = "dist/my-compress-v0.4.0-arm64-v8a.apk"
+          import zipfile, os, struct, glob, json
+
+          apk_path = "dist/my-compress-v0.5.0-arm64-v8a.apk"
           v01_bytes = 14695114
           v02_bytes = 5195971
           v03_bytes = 5245123
+          v04_bytes = 5294984
           total_file = os.path.getsize(apk_path)
-          cats = {"dex": 0, "native_so": 0, "res_arsc": 0, "meta_inf": 0, "other": 0}
+          cats = {"dex": 0, "native_so": 0, "res_arsc": 0, "baseline_prof": 0, "meta_inf": 0, "other": 0}
           cats_uncomp = {k: 0 for k in cats}
           so_details = []
+          prof_entries = []
+          dex_stats = []
+
           with zipfile.ZipFile(apk_path, "r") as zf:
               for info in zf.infolist():
                   n = info.filename
                   c, u = info.compress_size, info.file_size
                   if n.endswith(".dex"):
                       k = "dex"
+                      raw_dex = zf.read(n)
+                      f_sz = struct.unpack_from("<I", raw_dex, 32)[0]
+                      str_sz = struct.unpack_from("<I", raw_dex, 56)[0]
+                      fld_sz = struct.unpack_from("<I", raw_dex, 80)[0]
+                      mth_sz = struct.unpack_from("<I", raw_dex, 88)[0]
+                      cls_sz = struct.unpack_from("<I", raw_dex, 96)[0]
+                      dex_stats.append((n, f_sz, cls_sz, mth_sz, fld_sz, str_sz))
                   elif n.startswith("lib/") and n.endswith(".so"):
                       k = "native_so"
                       so_details.append((n, c, u))
+                  elif n.startswith("assets/dexopt/baseline.prof"):
+                      k = "baseline_prof"
+                      prof_entries.append((n, c, u))
                   elif n == "resources.arsc" or n.startswith("res/"):
                       k = "res_arsc"
                   elif n.startswith("META-INF/"):
@@ -75,21 +98,48 @@ jobs:
                   cats[k] += c
                   cats_uncomp[k] += u
 
-          print("=== APK Size Progression (v0.1 -> v0.2 -> v0.3 -> v0.4.0 arm64-v8a) ===")
-          print(f"v0.1 universal debug APK : {v01_bytes:,} B ({v01_bytes/(1024*1024):.2f} MB)")
-          print(f"v0.2 arm64-v8a debug APK : {v02_bytes:,} B ({v02_bytes/(1024*1024):.2f} MB)")
-          print(f"v0.3 arm64-v8a debug APK : {v03_bytes:,} B ({v03_bytes/(1024*1024):.2f} MB)")
-          print(f"v0.4.0 arm64-v8a APK     : {total_file:,} B ({total_file/(1024*1024):.2f} MB)")
-          print(f"Delta vs v0.3            : {total_file - v03_bytes:+,} B ({(total_file - v03_bytes)/1024:+.1f} KB)")
+          assert any(n == "assets/dexopt/baseline.prof" and u > 0 for n, _, u in prof_entries), (
+              f"Expected compiled ART Baseline Profile assets/dexopt/baseline.prof in APK, found: {prof_entries}"
+          )
+
+          print("=== APK Size Progression (v0.1 -> v0.2 -> v0.3 -> v0.4.0 -> v0.5.0 arm64-v8a) ===")
+          print(f"v0.1 universal debug APK  : {v01_bytes:,} B ({v01_bytes/(1024*1024):.2f} MB)")
+          print(f"v0.2 arm64-v8a debug APK  : {v02_bytes:,} B ({v02_bytes/(1024*1024):.2f} MB)")
+          print(f"v0.3 arm64-v8a debug APK  : {v03_bytes:,} B ({v03_bytes/(1024*1024):.2f} MB)")
+          print(f"v0.4.0 arm64-v8a debug APK: {v04_bytes:,} B ({v04_bytes/(1024*1024):.2f} MB)")
+          print(f"v0.5.0 arm64-v8a release  : {total_file:,} B ({total_file/(1024*1024):.2f} MB)")
+          print(f"Delta vs v0.4.0           : {total_file - v04_bytes:+,} B ({(total_file - v04_bytes)/1024:+.1f} KB)")
           print("")
-          print("=== v0.4.0 APK Entry Breakdown (Compressed in ZIP / Uncompressed) ===")
-          for k in ["dex", "native_so", "res_arsc", "meta_inf", "other"]:
-              print(f"  {k:<12}: {cats[k]:>10,} B ({cats[k]/1024:>7.1f} KB) | uncomp {cats_uncomp[k]:>10,} B")
+          print("=== v0.5.0 APK Entry Breakdown (Compressed in ZIP / Uncompressed) ===")
+          for k in ["dex", "native_so", "res_arsc", "baseline_prof", "meta_inf", "other"]:
+              print(f"  {k:<14}: {cats[k]:>10,} B ({cats[k]/1024:>7.1f} KB) | uncomp {cats_uncomp[k]:>10,} B")
           print("")
+          print("=== R8 Full-Mode DEX Comparison (v0.4.0 Debug vs v0.5.0 Release) ===")
+          print("  v0.4.0 classes.dex : 9,477,296 B | classes=8,767 | methods=52,609 | fields=23,537 | strings=70,794")
+          tot_dex_b = sum(x[1] for x in dex_stats)
+          tot_cls = sum(x[2] for x in dex_stats)
+          tot_mth = sum(x[3] for x in dex_stats)
+          tot_fld = sum(x[4] for x in dex_stats)
+          tot_str = sum(x[5] for x in dex_stats)
+          print(f"  v0.5.0 total DEX   : {tot_dex_b:,} B | classes={tot_cls:,} | methods={tot_mth:,} | fields={tot_fld:,} | strings={tot_str:,}")
+          print("")
+          print("=== Compiled ART Baseline Profile Entries ===")
+          for name, c, u in sorted(prof_entries):
+              print(f"  {name}: zip={c:,} B, raw={u:,} B")
+          print("")
+          mod_files = sorted(glob.glob("app/build/compose_compiler/*release-module.json"))
+          if mod_files:
+              print("=== Compose Compiler Stability & Skippability Metrics ===")
+              with open(mod_files[-1], "r", encoding="utf-8") as mf:
+                  mdata = json.load(mf)
+              for mk in ["skippableComposables", "restartableComposables", "readonlyComposables", "totalComposables"]:
+                  if mk in mdata:
+                      print(f"  {mk:<24}: {mdata[mk]}")
+              print("")
           print("=== Native .so Libraries (arm64-v8a) ===")
           for name, c, u in sorted(so_details):
               print(f"  {name}: zip={c:,} B ({c/1024:.1f} KB), raw={u:,} B ({u/1024:.1f} KB)")
-          assert total_file < 6_500_000, f"Expected v0.4.0 APK ({total_file}) to stay ~5 MB (<6.5 MB)"
+          assert total_file < 6_500_000, f"Expected v0.5.0 APK ({total_file}) to stay ~5 MB (<6.5 MB)"
           PY
 
           "$AAPT2" dump permissions "$OUT_APK" > dist/merged-permissions.txt
@@ -112,7 +162,7 @@ jobs:
               "android.permission.REQUEST_INSTALL_PACKAGES",
           }
           missing = required_update_perms - set(uses_perms)
-          assert not missing, f"Missing required v0.4 self-update permissions: {sorted(missing)}"
+          assert not missing, f"Missing required self-update permissions: {sorted(missing)}"
 
           allowed_all_perms = required_update_perms | {
               "android.permission.READ_MEDIA_IMAGES",
@@ -130,7 +180,6 @@ jobs:
           forbidden_extra = set(uses_perms) - allowed_all_perms
           assert not forbidden_extra, f"Forbidden unexpected permissions in merged APK: {sorted(forbidden_extra)}"
 
-          # Scan all Kotlin/Java source files under app/src/main/java for any http(s):// hosts
           hosts = set()
           url_occurrences = []
           for root, _, files in os.walk("app/src/main/java"):
@@ -146,6 +195,7 @@ jobs:
           assert hosts == {"raw.githubusercontent.com"}, (
               f"Expected ONLY raw.githubusercontent.com in app/src/main/java, found: {sorted(hosts)}"
           )
+          print("VERIFIED IDENTITY: package=com.yasin.mycompress, label='My Compressor', versionCode=5, versionName=0.5.0, debuggable=false.")
           print("VERIFIED PERMISSIONS: INTERNET, ACCESS_NETWORK_STATE, REQUEST_INSTALL_PACKAGES present; zero unexpected/radio/ad permissions.")
           print(f"VERIFIED UPDATE HOST ALLOWLIST: {sorted(hosts)} ({len(url_occurrences)} source occurrence(s)).")
           for occ in url_occurrences:
@@ -153,8 +203,8 @@ jobs:
           PY
 
           {
-            echo "=== My Compress v0.4.0 Build Verification ==="
-            ls -lh app/build/outputs/apk/debug/*.apk
+            echo "=== My Compressor v0.5.0 Build Verification ==="
+            ls -lh app/build/outputs/apk/release/*.apk
             sha256sum "$OUT_APK"
             echo ""
             cat dist/size-breakdown.txt
@@ -162,13 +212,13 @@ jobs:
             echo "=== Merged APK Permissions (aapt2 dump permissions) ==="
             cat dist/merged-permissions.txt
             echo ""
-            echo "=== Self-Update Permission & Host Isolation Audit ==="
+            echo "=== Identity, Self-Update Permission & Host Isolation Audit ==="
             cat dist/network-isolation-audit.txt
             echo ""
             echo "=== Android 15 16KB ELF Alignment Check (libmozjpeg.so) ==="
             unzip -p "$OUT_APK" lib/arm64-v8a/libmozjpeg.so > /tmp/libmozjpeg.so
             "$READELF" -l /tmp/libmozjpeg.so | grep -E "Type|LOAD"
-            rm -f /tmp/libmozjpeg.so dist/size-breakdown.txt dist/merged-permissions.txt dist/network-isolation-audit.txt
+            rm -f /tmp/libmozjpeg.so dist/badging.txt dist/size-breakdown.txt dist/merged-permissions.txt dist/network-isolation-audit.txt
           } | tee dist/build-verification-report.txt
 
       - name: Run Automated Unit & Regression Safety Tests
@@ -178,22 +228,22 @@ jobs:
           {
             echo ""
             echo "=== Unit Tests & Benchmark Throughput ==="
-            grep -E "MyCompressEngineSafetyTest|BENCHMARK_RESULT|BATCH_122_Q85_RESULT|BUILD SUCCESSFUL" dist/test-log.txt || true
+            grep -E "MyCompressEngineSafetyTest|BENCHMARK_RESULT|BATCH_122_Q85_RESULT|INSPECT_122_BENCHMARK|BUILD SUCCESSFUL" dist/test-log.txt || true
           } >> dist/build-verification-report.txt
           rm -f dist/assemble-log.txt dist/test-log.txt
 
-      - name: Upload Split Debug APK Artifacts
+      - name: Upload Split Release APK Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: my-compress-v0.4-debug-apks
+          name: my-compress-v0.5-release-apks
           path: |
-            dist/my-compress-v0.4.0-arm64-v8a.apk
-            app/build/outputs/apk/debug/app-armeabi-v7a-debug.apk
-            app/build/outputs/apk/debug/app-x86_64-debug.apk
+            dist/my-compress-v0.5.0-arm64-v8a.apk
+            app/build/outputs/apk/release/app-armeabi-v7a-release.apk
+            app/build/outputs/apk/release/app-x86_64-release.apk
             dist/build-verification-report.txt
           if-no-files-found: error
 
-      - name: Publish Built arm64 Debug APK & Verification Report to v0.4 dist/
+      - name: Publish Built arm64 Release APK & Verification Report to v0.5 dist/
         if: always()
         run: |
           if [ -f dist/assemble-log.txt ]; then tail -n 120 dist/assemble-log.txt > dist/last-assemble-tail.txt && rm -f dist/assemble-log.txt; fi
@@ -202,6 +252,6 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add dist/
           if ! git diff --cached --quiet; then
-            git commit -m "chore(v0.4): publish arm64 debug APK and verification report [skip ci]"
-            git push origin v0.4
+            git commit -m "chore(v0.5): publish arm64 release APK and verification report [skip ci]"
+            git push origin v0.5
           fi

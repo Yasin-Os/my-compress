@@ -1,6 +1,11 @@
 package com.yasin.mycompress.ui.navigation
 
 import android.content.IntentSender
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,8 +22,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -55,7 +62,7 @@ fun MyCompressNavHost(
     onPickFolderForBatch: () -> Unit,
     onPickAutoCompressFolder: () -> Unit,
     onPickOutputBaseFolder: () -> Unit,
-    onOpenCompressedFolder: (String?, String?) -> Unit,
+    onOpenCompressedFolder: (String?, String?, String) -> Unit,
     onExportSettingsBackup: () -> Unit,
     onImportSettingsBackup: () -> Unit,
     onOpenCompressedFile: (String, String) -> Unit,
@@ -67,12 +74,49 @@ fun MyCompressNavHost(
     onInstallUpdateApk: (String) -> Unit = {},
     navController: NavHostController = rememberNavController()
 ) {
-    val liveState by viewModel.uiState.collectAsStateWithLifecycle()
-    val effectiveState = state ?: liveState
+    // Single StateFlow collector: only collect viewModel.uiState when caller didn't supply a test snapshot
+    val effectiveState: MyCompressUiState = if (state != null) {
+        state
+    } else {
+        val liveState by viewModel.uiState.collectAsStateWithLifecycle()
+        liveState
+    }
+
     val snackbarHostState = remember { SnackbarHostState() }
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route ?: Routes.HOME
     val showBottomBar = currentRoute != Routes.COMPRESS
+
+    val trashCount by remember(effectiveState.trashItems) {
+        derivedStateOf { effectiveState.trashItems.size }
+    }
+
+    val latestState by rememberUpdatedState(effectiveState)
+    val latestOpenFolder by rememberUpdatedState(onOpenCompressedFolder)
+    val openDestinationAction = remember {
+        {
+            val snap = latestState
+            latestOpenFolder(
+                snap.settings.outputBaseTreeUri,
+                snap.lastCommittedOutputUri,
+                snap.settings.outputBaseLabel
+            )
+        }
+    }
+
+    val openCompressSetupAction = remember(navController) {
+        {
+            navController.navigate(Routes.COMPRESS) { launchSingleTop = true }
+        }
+    }
+
+    val latestRequestNotifPerm by rememberUpdatedState(onRequestNotificationPermissionIfNeeded)
+    val toggleNotificationsAction = remember(viewModel) {
+        { enabled: Boolean ->
+            if (enabled) latestRequestNotifPerm()
+            viewModel.updateNotificationsEnabled(enabled)
+        }
+    }
 
     DisposableEffect(navController) {
         val listener = NavController.OnDestinationChangedListener { _, destination, _ ->
@@ -118,13 +162,6 @@ fun MyCompressNavHost(
         }
     }
 
-    val openDestinationAction = {
-        onOpenCompressedFolder(
-            effectiveState.settings.outputBaseTreeUri,
-            effectiveState.lastCommittedOutputUri
-        )
-    }
-
     Scaffold(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
@@ -142,8 +179,8 @@ fun MyCompressNavHost(
                         icon = {
                             BadgedBox(
                                 badge = {
-                                    if (effectiveState.trashItems.isNotEmpty()) {
-                                        Badge { Text(effectiveState.trashItems.size.toString()) }
+                                    if (trashCount > 0) {
+                                        Badge { Text(trashCount.toString()) }
                                     }
                                 }
                             ) {
@@ -166,7 +203,11 @@ fun MyCompressNavHost(
         Box(modifier = Modifier.fillMaxSize()) {
             NavHost(
                 navController = navController,
-                startDestination = Routes.HOME
+                startDestination = Routes.HOME,
+                enterTransition = { fadeIn(animationSpec = tween(140)) },
+                exitTransition = { fadeOut(animationSpec = tween(110)) },
+                popEnterTransition = { EnterTransition.None },
+                popExitTransition = { ExitTransition.None }
             ) {
                 composable(Routes.HOME) {
                     HomeScreen(
@@ -177,9 +218,7 @@ fun MyCompressNavHost(
                         onPickFolder = onPickFolderForBatch,
                         onAddAutoCompressFolder = onPickAutoCompressFolder,
                         onRunAutoScanNow = viewModel::runAutoCompressScanNow,
-                        onOpenCompressSetup = {
-                            navController.navigate(Routes.COMPRESS) { launchSingleTop = true }
-                        },
+                        onOpenCompressSetup = openCompressSetupAction,
                         onOpenCompressedFolder = openDestinationAction,
                         onPauseBatch = viewModel::pauseBatch,
                         onResumeBatch = viewModel::resumeBatch,
@@ -208,6 +247,11 @@ fun MyCompressNavHost(
                         bottomBarPadding = tabBottomPadding,
                         onSelectThemeMode = viewModel::updateThemeMode,
                         onSelectAccentPalette = viewModel::updateAccentPalette,
+                        onPreviewCustomPrimaryColor = viewModel::previewCustomPrimaryColor,
+                        onCommitCustomPrimaryColor = viewModel::commitCustomPrimaryColor,
+                        onToggleUseCustomSurfaceTint = viewModel::updateUseCustomSurfaceTint,
+                        onPreviewCustomSurfaceTintColor = viewModel::previewCustomSurfaceTintColor,
+                        onCommitCustomSurfaceTintColor = viewModel::commitCustomSurfaceTintColor,
                         onPickOutputBaseFolder = onPickOutputBaseFolder,
                         onResetOutputBaseFolder = viewModel::resetOutputBaseFolderToDefault,
                         onOpenCompressedFolder = openDestinationAction,
@@ -228,10 +272,7 @@ fun MyCompressNavHost(
                         onArchiveLevelChange = viewModel::updateArchiveLevel,
                         onSelectArchiveFormat = viewModel::updateArchiveFormat,
                         onSelectOriginalsPolicy = viewModel::updateOriginalsPolicy,
-                        onToggleNotifications = { enabled ->
-                            if (enabled) onRequestNotificationPermissionIfNeeded()
-                            viewModel.updateNotificationsEnabled(enabled)
-                        },
+                        onToggleNotifications = toggleNotificationsAction,
                         onExportSettingsBackup = onExportSettingsBackup,
                         onImportSettingsBackup = onImportSettingsBackup,
                         onShareCrashLogs = onShareCrashLogs,

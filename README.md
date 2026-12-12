@@ -16,6 +16,8 @@
   - Every Settings section uses compact segmented controls, chip rows, and GPU-only (`graphicsLayer`) staggered entrance and spring expand animations tailored per section.
 - **Prominent Live Compression Percentage Everywhere:**
   - Smooth 60fps tabular count-up percentage badge and inline progress bar directly on every running file card (`FileJobRow`) AND on the batch progress cards (both overall `%` and active per-file `%`, with zero jumps), plus 1-tap **Share** for completed batches, **Empty Trash**, and **Clear History**.
+- **Redesigned Squeeze App Icon & ~1s Skippable Launch Animation:**
+  - Smooth cubic-Bezier elastic hourglass adaptive icon (with emerald-teal depth gradient, vice-press jaws, and dedicated Android 13+ monochrome layer) paired with a ~1s 60fps hydraulic-squeeze launch animation (`© Powered by: Yasin Adnan`) that loads the app behind it and skips on first tap.
 
 ## Build & Verify
 

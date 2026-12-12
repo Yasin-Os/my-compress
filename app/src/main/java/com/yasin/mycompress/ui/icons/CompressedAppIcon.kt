@@ -16,7 +16,8 @@ import androidx.compose.ui.unit.dp
 object MyCompressIcons {
 
     /**
-     * Brand mark: A folded document visibly pinched inward at the waist by left & right squeeze arrows.
+     * Brand mark: Smooth cubic-Bezier elastic hourglass document squeezed at the waist
+     * by precision press jaws & inward chevrons, with pinched compression bars inside.
      */
     val SqueezedFileLogo: ImageVector by lazy {
         ImageVector.Builder(
@@ -26,7 +27,52 @@ object MyCompressIcons {
             viewportWidth = 24f,
             viewportHeight = 24f
         ).apply {
-            // Squeezed hourglass-waist document outline
+            // Smooth cubic-Bezier elastic hourglass-squeezed document outline + folded ear
+            path(
+                fill = SolidColor(Color.Transparent),
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 1.85f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(7.8f, 2.8f)
+                lineTo(14.0f, 2.8f)
+                lineTo(17.4f, 6.2f)
+                // Upper-right flare curving smoothly into pinched waist (15.1, 12.0)
+                curveTo(17.4f, 8.2f, 15.1f, 9.6f, 15.1f, 12.0f)
+                // Pinched waist flaring smoothly out to bottom-right (17.4, 19.6)
+                curveTo(15.1f, 14.4f, 17.4f, 15.8f, 17.4f, 19.6f)
+                quadTo(17.4f, 21.2f, 15.8f, 21.2f)
+                lineTo(8.2f, 21.2f)
+                quadTo(6.6f, 21.2f, 6.6f, 19.6f)
+                // Bottom-left flare curving smoothly into pinched waist (8.9, 12.0)
+                curveTo(6.6f, 15.8f, 8.9f, 14.4f, 8.9f, 12.0f)
+                // Pinched waist flaring smoothly out to top-left (6.6, 4.4)
+                curveTo(8.9f, 9.6f, 6.6f, 8.2f, 6.6f, 4.4f)
+                quadTo(6.6f, 2.8f, 7.8f, 2.8f)
+                close()
+
+                // Rounded top-right folded ear
+                moveTo(13.9f, 3.0f)
+                lineTo(13.9f, 5.4f)
+                quadTo(13.9f, 6.3f, 14.8f, 6.3f)
+                lineTo(17.2f, 6.3f)
+            }
+            // Internal pinched compression bars (wide top/bottom -> narrow waist)
+            path(
+                fill = SolidColor(Color.Transparent),
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 1.55f,
+                strokeLineCap = StrokeCap.Round
+            ) {
+                moveTo(9.4f, 8.6f)
+                lineTo(14.6f, 8.6f)
+                moveTo(10.6f, 12.0f)
+                lineTo(13.4f, 12.0f)
+                moveTo(9.4f, 15.4f)
+                lineTo(14.6f, 15.4f)
+            }
+            // Left vice-press chevron & force bar (»|)
             path(
                 fill = SolidColor(Color.Transparent),
                 stroke = SolidColor(Color.Black),
@@ -34,52 +80,25 @@ object MyCompressIcons {
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
             ) {
-                moveTo(7f, 3f)
-                lineTo(14f, 3f)
-                lineTo(17.5f, 6.5f)
-                // Cinched right waist
-                lineTo(15.2f, 12f)
-                lineTo(17.5f, 19.5f)
-                quadTo(17.5f, 21f, 16f, 21f)
-                lineTo(8f, 21f)
-                quadTo(6.5f, 21f, 6.5f, 19.5f)
-                // Cinched left waist
-                lineTo(8.8f, 12f)
-                lineTo(6.5f, 4.5f)
-                quadTo(6.5f, 3f, 7f, 3f)
-                close()
-                // Folded ear
-                moveTo(13.8f, 3.2f)
-                lineTo(13.8f, 6.8f)
-                lineTo(17.3f, 6.8f)
+                moveTo(1.6f, 12.0f)
+                lineTo(5.6f, 12.0f)
+                moveTo(3.5f, 9.7f)
+                lineTo(5.8f, 12.0f)
+                lineTo(3.5f, 14.3f)
             }
-            // Left inward squeeze arrow (-->)
+            // Right vice-press chevron & force bar (|«)
             path(
                 fill = SolidColor(Color.Transparent),
                 stroke = SolidColor(Color.Black),
-                strokeLineWidth = 2.0f,
+                strokeLineWidth = 1.9f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
             ) {
-                moveTo(1.5f, 12f)
-                lineTo(6.3f, 12f)
-                moveTo(4.3f, 9.8f)
-                lineTo(6.5f, 12f)
-                lineTo(4.3f, 14.2f)
-            }
-            // Right inward squeeze arrow (<--)
-            path(
-                fill = SolidColor(Color.Transparent),
-                stroke = SolidColor(Color.Black),
-                strokeLineWidth = 2.0f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round
-            ) {
-                moveTo(22.5f, 12f)
-                lineTo(17.7f, 12f)
-                moveTo(19.7f, 9.8f)
-                lineTo(17.5f, 12f)
-                lineTo(19.7f, 14.2f)
+                moveTo(22.4f, 12.0f)
+                lineTo(18.4f, 12.0f)
+                moveTo(20.5f, 9.7f)
+                lineTo(18.2f, 12.0f)
+                lineTo(20.5f, 14.3f)
             }
         }.build()
     }

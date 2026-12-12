@@ -1,15 +1,51 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Deep Emerald-Teal canvas -->
+
+    <!-- Deep Emerald-to-Teal diagonal canvas -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="10"
+                android:startY="8"
+                android:endX="98"
+                android:endY="100"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FF042B29" />
+                <item android:offset="0.52" android:color="#FF0B5E56" />
+                <item android:offset="1.0" android:color="#FF0D8A7E" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Soft radial luminous bloom behind the compression waist -->
+    <path android:pathData="M54,10A44,44 0 1,1 54,98A44,44 0 1,1 54,10Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="54"
+                android:centerY="52"
+                android:gradientRadius="44"
+                android:type="radial">
+                <item android:offset="0.0" android:color="#385EEAD4" />
+                <item android:offset="0.6" android:color="#162DD4BF" />
+                <item android:offset="1.0" android:color="#000D8A7E" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle concentric pressure-wave rings inside the adaptive safe zone -->
     <path
-        android:fillColor="#004D40"
-        android:pathData="M0,0h108v108h-108z" />
-    <!-- Subtle inner teal glow circle inside adaptive safe zone -->
+        android:fillColor="#00000000"
+        android:pathData="M54,20A34,34 0 1,1 54,88A34,34 0 1,1 54,20Z"
+        android:strokeColor="#1E99F6E4"
+        android:strokeWidth="1.0" />
     <path
-        android:fillColor="#00695C"
-        android:pathData="M54,18A36,36 0 1,1 54,90A36,36 0 1,1 54,18Z" />
+        android:fillColor="#00000000"
+        android:pathData="M54,27A27,27 0 1,1 54,81A27,27 0 1,1 54,27Z"
+        android:strokeColor="#1499F6E4"
+        android:strokeWidth="0.9" />
 </vector>

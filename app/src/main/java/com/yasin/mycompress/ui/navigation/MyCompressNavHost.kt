@@ -67,6 +67,7 @@ fun MyCompressNavHost(
     onImportSettingsBackup: () -> Unit,
     onOpenCompressedFile: (String, String) -> Unit,
     onShareCompressedFile: (String, String) -> Unit,
+    onShareMultipleCompressedFiles: (List<Pair<String, String>>) -> Unit = {},
     onShareCrashLogs: (String) -> Unit,
     onRequestBatteryOptimizationExemption: () -> Unit,
     onRequestNotificationPermissionIfNeeded: () -> Unit,
@@ -237,6 +238,8 @@ fun MyCompressNavHost(
                         onOpenCompressedFile = onOpenCompressedFile,
                         onShareCompressedFile = onShareCompressedFile,
                         onRestoreTrashItem = viewModel::restoreFromTrash,
+                        onEmptyTrash = viewModel::emptyAllTrash,
+                        onClearHistory = viewModel::clearCompressionHistory,
                         onClearBatch = viewModel::clearBatchList
                     )
                 }
@@ -246,12 +249,8 @@ fun MyCompressNavHost(
                         state = effectiveState,
                         bottomBarPadding = tabBottomPadding,
                         onSelectThemeMode = viewModel::updateThemeMode,
-                        onSelectAccentPalette = viewModel::updateAccentPalette,
                         onPreviewCustomPrimaryColor = viewModel::previewCustomPrimaryColor,
                         onCommitCustomPrimaryColor = viewModel::commitCustomPrimaryColor,
-                        onToggleUseCustomSurfaceTint = viewModel::updateUseCustomSurfaceTint,
-                        onPreviewCustomSurfaceTintColor = viewModel::previewCustomSurfaceTintColor,
-                        onCommitCustomSurfaceTintColor = viewModel::commitCustomSurfaceTintColor,
                         onPickOutputBaseFolder = onPickOutputBaseFolder,
                         onResetOutputBaseFolder = viewModel::resetOutputBaseFolderToDefault,
                         onOpenCompressedFolder = openDestinationAction,
@@ -262,9 +261,16 @@ fun MyCompressNavHost(
                         onToggleAutoIdleOnly = viewModel::updateAutoIdleOnly,
                         onRequestBatteryOptimizationExemption = onRequestBatteryOptimizationExemption,
                         onSelectDefaultPreset = viewModel::updateDefaultPreset,
+                        onPreviewDefaultCustomQuality = viewModel::previewDefaultCustomQuality,
                         onDefaultCustomQualityChange = viewModel::updateDefaultCustomQuality,
                         onSelectDefaultMaxResolution = viewModel::updateDefaultMaxResolution,
-                        onSelectDefaultVideoBitrateKbps = viewModel::updateDefaultVideoBitrateKbps,
+                        onSelectTargetPhotoSizeKb = viewModel::updateTargetPhotoSizeKb,
+                        onSelectVideoPreset = viewModel::updateVideoPreset,
+                        onPreviewVideoCustomBitrateKbps = viewModel::previewVideoCustomBitrateKbps,
+                        onUpdateVideoCustomBitrateKbps = viewModel::updateVideoCustomBitrateKbps,
+                        onSelectVideoMaxResolution = viewModel::updateVideoMaxResolution,
+                        onSelectVideoCodec = viewModel::updateVideoCodec,
+                        onToggleRemoveVideoAudio = viewModel::updateRemoveVideoAudio,
                         onToggleDefaultTurboMode = viewModel::updateDefaultTurboMode,
                         onToggleDefaultPngToWebp = viewModel::updateDefaultConvertPngToWebp,
                         onToggleDefaultKeepExif = viewModel::updateDefaultKeepExif,
@@ -277,6 +283,9 @@ fun MyCompressNavHost(
                         onImportSettingsBackup = onImportSettingsBackup,
                         onShareCrashLogs = onShareCrashLogs,
                         onRestoreTrashItem = viewModel::restoreFromTrash,
+                        onEmptyTrash = viewModel::emptyAllTrash,
+                        onClearHistory = viewModel::clearCompressionHistory,
+                        onRefreshMediaSamples = viewModel::refreshMediaSamples,
                         onToggleCheckUpdates = viewModel::updateCheckUpdatesEnabled,
                         onCheckUpdatesNow = viewModel::checkForUpdatesManually
                     )
@@ -290,7 +299,12 @@ fun MyCompressNavHost(
                             onSelectPreset = viewModel::selectJobPreset,
                             onCustomQualityChange = viewModel::setJobCustomQuality,
                             onSelectMaxResolution = viewModel::setJobMaxResolution,
+                            onSelectTargetPhotoSizeKb = viewModel::setJobTargetPhotoSizeKb,
+                            onSelectVideoPreset = viewModel::selectJobVideoPreset,
                             onSelectVideoBitrateKbps = viewModel::setJobVideoBitrateKbps,
+                            onSelectVideoMaxResolution = viewModel::setJobVideoMaxResolution,
+                            onSelectVideoCodec = viewModel::setJobVideoCodec,
+                            onToggleRemoveVideoAudio = viewModel::setJobRemoveVideoAudio,
                             onToggleTurboMode = viewModel::setJobTurboMode,
                             onTogglePngToWebp = viewModel::setJobConvertPngToWebp,
                             onToggleKeepExif = viewModel::setJobKeepExif,
@@ -302,7 +316,8 @@ fun MyCompressNavHost(
                             onCancelBatch = viewModel::cancelBatch,
                             onOpenCompressedFolder = openDestinationAction,
                             onOpenCompressedFile = onOpenCompressedFile,
-                            onShareCompressedFile = onShareCompressedFile
+                            onShareCompressedFile = onShareCompressedFile,
+                            onShareBatchOutputs = onShareMultipleCompressedFiles
                         )
                     }
                 }

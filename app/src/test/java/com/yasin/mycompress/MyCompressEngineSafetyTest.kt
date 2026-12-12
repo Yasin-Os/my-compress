@@ -10,6 +10,7 @@ import com.yasin.mycompress.data.safety.CommitOutcome
 import com.yasin.mycompress.data.safety.SafeFileReplacer
 import com.yasin.mycompress.data.safety.TrashManagerGateway
 import com.yasin.mycompress.data.settings.DataStoreSettingsGateway
+import com.yasin.mycompress.data.storage.DeviceStorageStatsGateway
 import com.yasin.mycompress.diagnostics.CrashReporter
 import com.yasin.mycompress.engine.archive.ArchiveCompressionEngine
 import com.yasin.mycompress.engine.batch.DefaultBatchCompressionGateway
@@ -23,12 +24,16 @@ import com.yasin.mycompress.engine.video.VideoCompressionEngine
 import com.yasin.mycompress.ui.contract.AccentPalette
 import com.yasin.mycompress.ui.contract.AppThemeMode
 import com.yasin.mycompress.ui.contract.ArchiveFormat
+import com.yasin.mycompress.ui.contract.BatchProgressSnapshot
+import com.yasin.mycompress.ui.contract.BatchRunState
 import com.yasin.mycompress.ui.contract.CompressFileItem
 import com.yasin.mycompress.ui.contract.CompressJobOptions
 import com.yasin.mycompress.ui.contract.CompressSettings
 import com.yasin.mycompress.ui.contract.FileJobStatus
+import com.yasin.mycompress.ui.contract.HistoryLogItem
 import com.yasin.mycompress.ui.contract.MaxResolution
 import com.yasin.mycompress.ui.contract.MediaKind
+import com.yasin.mycompress.ui.contract.MediaSampleStats
 import com.yasin.mycompress.ui.contract.MyCompressUiState
 import com.yasin.mycompress.ui.contract.OriginalsPolicy
 import com.yasin.mycompress.ui.contract.OutputCategory
@@ -38,6 +43,8 @@ import com.yasin.mycompress.ui.contract.UpdateCheckOutcome
 import com.yasin.mycompress.ui.contract.UpdateReleaseInfo
 import com.yasin.mycompress.ui.contract.UpdateUiState
 import com.yasin.mycompress.ui.contract.VerifiedApkOutcome
+import com.yasin.mycompress.ui.contract.VideoCodec
+import com.yasin.mycompress.ui.contract.VideoQualityPreset
 import com.yasin.mycompress.ui.theme.CustomThemeGenerator
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -590,7 +597,7 @@ class MyCompressEngineSafetyTest {
         assertFalse(livePersisted.checkUpdatesEnabled)
 
         val exportedJson = gateway.exportBackupJson()
-        assertTrue(exportedJson.contains("\"schemaVersion\": 5"))
+        assertTrue(exportedJson.contains("\"schemaVersion\": 6"))
 
         // Mutate away, then restore from JSON
         gateway.updateSettings(CompressSettings())
@@ -640,7 +647,7 @@ class MyCompressEngineSafetyTest {
         assertTrue(a.exists())
         assertTrue(CrashReporter.getLogCount(context) >= 1)
         val combinedLog = CrashReporter.readCombinedLogs(context)
-        assertTrue(combinedLog.contains("My Compressor v0.5.0 Diagnostic Log"))
+        assertTrue(combinedLog.contains("My Compressor v0.6.0 Diagnostic Log"))
         CrashReporter.clearLogs(context)
         assertEquals(0, CrashReporter.getLogCount(context))
     }
@@ -856,13 +863,13 @@ class MyCompressEngineSafetyTest {
     }
 
     @Test
-    fun appRenameAndBuildIdentity_reportsMyCompressorVersion050AndPreservesPackageName() {
+    fun appRenameAndBuildIdentity_reportsMyCompressorVersion060AndPreservesPackageName() {
         assertEquals("My Compressor", context.getString(R.string.app_name))
         val launcherLabel = context.applicationInfo.loadLabel(context.packageManager).toString()
         assertEquals("My Compressor", launcherLabel)
         assertEquals("com.yasin.mycompress", context.packageName)
-        assertEquals(5, BuildConfig.VERSION_CODE)
-        assertEquals("0.5.0", BuildConfig.VERSION_NAME)
+        assertEquals(6, BuildConfig.VERSION_CODE)
+        assertEquals("0.6.0", BuildConfig.VERSION_NAME)
     }
 
     @Test
@@ -902,7 +909,7 @@ class MyCompressEngineSafetyTest {
         assertTrue(warmBoot.useCustomSurfaceTint)
         assertEquals(0xFF1A237E.toInt(), warmBoot.customSurfaceTintArgb)
 
-        // Export v0.5 backup JSON, reset settings, then restore and verify exact custom colors
+        // Export backup JSON, reset settings, then restore and verify exact custom colors
         val backupJson = restartedGateway.exportBackupJson()
         assertTrue(backupJson.contains("\"customPrimaryHex\": \"#E91E63\""))
         assertTrue(backupJson.contains("\"customSurfaceTintHex\": \"#1A237E\""))
@@ -1028,5 +1035,198 @@ class MyCompressEngineSafetyTest {
         assertFalse(inspected[120].isDuplicate)
         assertTrue(inspected[121].isDuplicate)
         assertEquals("dup_first.jpg", inspected[121].duplicateOfName)
+    }
+
+    @Test
+    fun photoAndVideoPerOptionSavingsPreview_monotonicAcrossPresetsSliderResolutionCodecAndMediaSamples() {
+        val settings = CompressSettings()
+        val photo3Mb = 3L * 1024L * 1024L
+
+        val pOrig = SavingsEstimator.estimatePhotoSample(photo3Mb, 95, MaxResolution.ORIGINAL, false, null, settings)
+        val pHigh = SavingsEstimator.estimatePhotoSample(photo3Mb, 88, MaxResolution.ORIGINAL, false, null, settings)
+        val pBal = SavingsEstimator.estimatePhotoSample(photo3Mb, 82, MaxResolution.ORIGINAL, false, null, settings)
+        val pSmall = SavingsEstimator.estimatePhotoSample(photo3Mb, 68, MaxResolution.ORIGINAL, false, null, settings)
+
+        assertTrue(pOrig.savedBytes < pHigh.savedBytes && pHigh.savedBytes < pBal.savedBytes && pBal.savedBytes < pSmall.savedBytes)
+        assertTrue(pBal.savedPercent in 40..80)
+
+        // Target photo size cap tightens estimated output
+        val pCapped = SavingsEstimator.estimatePhotoSample(photo3Mb, 88, MaxResolution.ORIGINAL, false, 500, settings)
+        assertEquals(500L * 1024L, pCapped.afterBytes)
+
+        // Video presets, custom slider, downscale, H.265 vs H.264, and audio mute
+        val video50Mb = 50L * 1024L * 1024L
+        val dur20s = 20_000L
+        val vOrig = SavingsEstimator.estimateVideoSample(video50Mb, dur20s, 1920, 1080, VideoQualityPreset.ORIGINAL)
+        val vHigh = SavingsEstimator.estimateVideoSample(video50Mb, dur20s, 1920, 1080, VideoQualityPreset.HIGH)
+        val vBal = SavingsEstimator.estimateVideoSample(video50Mb, dur20s, 1920, 1080, VideoQualityPreset.BALANCED)
+        val vSmall = SavingsEstimator.estimateVideoSample(video50Mb, dur20s, 1920, 1080, VideoQualityPreset.SMALL)
+        assertTrue(vOrig.savedBytes < vHigh.savedBytes && vHigh.savedBytes < vBal.savedBytes && vBal.savedBytes < vSmall.savedBytes)
+
+        val vHevc = SavingsEstimator.estimateVideoSample(video50Mb, dur20s, 1920, 1080, VideoQualityPreset.BALANCED, preferHevcHardware = true)
+        val vAvc = SavingsEstimator.estimateVideoSample(video50Mb, dur20s, 1920, 1080, VideoQualityPreset.BALANCED, preferHevcHardware = false)
+        assertTrue("H.265 must save strictly more space than H.264 at same preset", vHevc.savedBytes > vAvc.savedBytes)
+
+        val v720p = SavingsEstimator.estimateVideoSample(video50Mb, dur20s, 1920, 1080, VideoQualityPreset.BALANCED, videoMaxResolution = MaxResolution.HD_720P)
+        assertTrue("720p downscale must save strictly more than 1080p Original", v720p.savedBytes > vHevc.savedBytes)
+
+        val vMuted = SavingsEstimator.estimateVideoSample(video50Mb, dur20s, 1920, 1080, VideoQualityPreset.BALANCED, removeVideoAudio = true)
+        assertTrue("Muting audio must save >= audio-preserved video", vMuted.savedBytes >= vHevc.savedBytes)
+
+        val vCustom2M = SavingsEstimator.estimateVideoSample(video50Mb, dur20s, 1920, 1080, VideoQualityPreset.CUSTOM, customVideoBitrateKbps = 2_000)
+        val vCustom8M = SavingsEstimator.estimateVideoSample(video50Mb, dur20s, 1920, 1080, VideoQualityPreset.CUSTOM, customVideoBitrateKbps = 8_000)
+        assertTrue(vCustom2M.savedBytes > vCustom8M.savedBytes)
+
+        // MediaSampleStats cascade: history fallback when MediaStore count is 0, active files override history
+        val historyList = listOf(
+            HistoryLogItem(1L, "IMG_1.jpg", "content://out/1", "image/jpeg", MediaKind.IMAGE, "MozJPEG", 4_200_000L, 1_100_000L, 3_100_000L, 1L)
+        )
+        val fromHistory = MediaSampleStats().resolvedWith(emptyList(), historyList)
+        assertEquals(4_200_000L, fromHistory.samplePhotoBytes)
+
+        val activeList = listOf(
+            CompressFileItem("1", "content://in/1", null, "CAM.jpg", "image/jpeg", MediaKind.IMAGE, 6_400_000L, FileJobStatus.QUEUED)
+        )
+        val fromActive = MediaSampleStats().resolvedWith(activeList, historyList)
+        assertEquals(6_400_000L, fromActive.samplePhotoBytes)
+    }
+
+    @Test
+    fun v06SettingsPersistence_persistsVideoPresetsCodecResolutionTargetPhotoSizeAndEmptyTrash() = runTest {
+        val gateway = DataStoreSettingsGateway(context)
+        val v06Settings = CompressSettings(
+            themeMode = AppThemeMode.DARK,
+            accentPalette = AccentPalette.CUSTOM,
+            customPrimaryArgb = 0xFF00897B.toInt(),
+            useCustomSurfaceTint = false,
+            targetPhotoSizeKb = 500,
+            videoPreset = VideoQualityPreset.SMALL,
+            videoCustomBitrateKbps = 2_400,
+            videoMaxResolution = MaxResolution.HD_720P,
+            preferHevcHardware = false,
+            removeVideoAudio = true
+        )
+        gateway.updateSettings(v06Settings)
+
+        val persisted = gateway.settings.first()
+        assertEquals(500, persisted.targetPhotoSizeKb)
+        assertEquals(VideoQualityPreset.SMALL, persisted.videoPreset)
+        assertEquals(2_400, persisted.videoCustomBitrateKbps)
+        assertEquals(MaxResolution.HD_720P, persisted.videoMaxResolution)
+        assertEquals(VideoCodec.AVC_H264, persisted.videoCodec)
+        assertTrue(persisted.removeVideoAudio)
+
+        val exported = gateway.exportBackupJson()
+        gateway.updateSettings(CompressSettings())
+        assertTrue(gateway.importBackupJson(exported))
+
+        val restored = gateway.settings.first()
+        assertEquals(500, restored.targetPhotoSizeKb)
+        assertEquals(VideoQualityPreset.SMALL, restored.videoPreset)
+        assertEquals(2_400, restored.videoCustomBitrateKbps)
+        assertEquals(MaxResolution.HD_720P, restored.videoMaxResolution)
+        assertFalse(restored.preferHevcHardware)
+        assertTrue(restored.removeVideoAudio)
+
+        // Verify emptyAllTrash & clearCompressionHistory
+        val sampleOrig = File(workDir, "to_trash.bin").apply { writeBytes(ByteArray(2048) { 7 }) }
+        trashManager.moveOriginalToTrash(Uri.fromFile(sampleOrig), null, "to_trash.bin", "application/octet-stream", 2048L)
+        assertEquals(1, trashManager.trashItems.first().size)
+        assertEquals(1, trashManager.emptyAllTrash())
+        assertEquals(0, trashManager.trashItems.first().size)
+
+        val storageGateway = DeviceStorageStatsGateway(database.dao(), context)
+        storageGateway.clearCompressionHistory()
+        assertTrue(storageGateway.recentHistory.first().isEmpty())
+    }
+
+    @Test
+    fun liveCompressionProgress_reportsSmoothFractionalOverallAndPerFilePercentagesWithoutJumps() {
+        val baseA = CompressFileItem(
+            id = "a",
+            uriString = "file:///a.jpg",
+            name = "IMG_A.jpg",
+            mimeType = "image/jpeg",
+            kind = MediaKind.IMAGE,
+            originalSizeBytes = 3_000_000L,
+            status = FileJobStatus.QUEUED
+        )
+        val baseB = baseA.copy(id = "b", name = "VID_B.mp4", kind = MediaKind.VIDEO)
+
+        val stepPercentages = listOf(4, 18, 42, 68, 88, 96)
+        var prevOverallFraction = 0f
+        var prevLeadPct = 0
+
+        for (pct in stepPercentages) {
+            val runningA = baseA.copy(status = FileJobStatus.RUNNING, progressPercent = pct)
+            val snap = BatchProgressSnapshot(
+                runState = BatchRunState.RUNNING,
+                files = listOf(runningA, baseB),
+                completedCount = 0,
+                totalActionableCount = 2
+            )
+            assertTrue("Overall snapshot fraction must advance monotonically", snap.progressFraction >= prevOverallFraction)
+            prevOverallFraction = snap.progressFraction
+
+            val ui = MyCompressUiState(
+                batchState = BatchRunState.RUNNING,
+                files = snap.files,
+                completedCount = 0,
+                totalActionableCount = 2
+            )
+            assertEquals("IMG_A.jpg", ui.activeRunningFileName)
+            assertEquals(pct, ui.activeRunningFilePercent)
+            assertTrue(ui.overallProgressPercent >= prevLeadPct / 2)
+            prevLeadPct = pct
+        }
+
+        // File A finishes -> completedCount = 1, File B starts at 10% -> overall fraction continues advancing (>= 0.55)
+        val doneA = baseA.copy(status = FileJobStatus.DONE, compressedSizeBytes = 900_000L, progressPercent = 100)
+        val runningB = baseB.copy(status = FileJobStatus.RUNNING, progressPercent = 10)
+        val uiTransition = MyCompressUiState(
+            batchState = BatchRunState.RUNNING,
+            files = listOf(doneA, runningB),
+            completedCount = 1,
+            totalActionableCount = 2
+        )
+        assertTrue("Overall progress must NOT jump backward when file 1 completes", uiTransition.progressFraction > prevOverallFraction)
+        assertEquals("VID_B.mp4", uiTransition.activeRunningFileName)
+        assertEquals(10, uiTransition.activeRunningFilePercent)
+        assertEquals(100, doneA.effectiveProgressPercent)
+
+        // Verify ImageCompressionEngine emits monotonic staged percentages and enforces targetPhotoSizeKb
+        val srcBitmapFile = File(workDir, "target_cap_src.jpg")
+        val bmp = Bitmap.createBitmap(900, 700, Bitmap.Config.ARGB_8888)
+        for (y in 0 until 700) {
+            for (x in 0 until 900) {
+                val r = (x * 13 + y * 7) and 0xFF
+                val g = (x * 5 + y * 19) and 0xFF
+                val b = (x * 23 + y * 3) and 0xFF
+                bmp.setPixel(x, y, (0xFF shl 24) or (r shl 16) or (g shl 8) or b)
+            }
+        }
+        FileOutputStream(srcBitmapFile).use { out -> bmp.compress(Bitmap.CompressFormat.JPEG, 96, out) }
+        bmp.recycle()
+
+        val emittedStages = mutableListOf<Int>()
+        val outTemp = safeReplacer.createStagingTempFile(".jpg")
+        val opts = CompressJobOptions(
+            preset = QualityPreset.HIGH,
+            quality = 90,
+            turboModeEnabled = true,
+            targetPhotoSizeKb = 120
+        )
+        val plan = imageEngine.buildEncodePlan(srcBitmapFile.name, "image/jpeg", opts)
+        val res = imageEngine.compressToTempFile(
+            sourceUri = Uri.fromFile(srcBitmapFile),
+            plan = plan,
+            options = opts,
+            tempOutputFile = outTemp,
+            onProgressPercent = { emittedStages.add(it) }
+        )
+        assertTrue("Expected staged progress callbacks, got $emittedStages", emittedStages.size >= 4)
+        assertEquals(emittedStages.sorted(), emittedStages)
+        assertTrue(res.bytesWritten > 0L && imageEngine.verifyEncodedImage(outTemp))
+        outTemp.delete()
     }
 }

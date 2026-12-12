@@ -122,6 +122,23 @@ class TrashManagerGateway(
         }
     }
 
+    override suspend fun emptyAllTrash(): Int = withContext(Dispatchers.IO) {
+        try {
+            val allEntries = dao.getAllTrashEntries()
+            for (entry in allEntries) {
+                runCatching { File(entry.trashFilePath).delete() }
+            }
+            runCatching {
+                trashDir.listFiles()?.forEach { it.delete() }
+            }
+            dao.deleteAllTrashEntries()
+            allEntries.size
+        } catch (t: Throwable) {
+            com.yasin.mycompress.diagnostics.CrashReporter.recordNonFatal("TrashEmptyAll", t)
+            0
+        }
+    }
+
     private fun copyUriToFile(sourceUri: Uri, targetFile: File): Long {
         val input = if (sourceUri.scheme == "file") {
             FileInputStream(File(requireNotNull(sourceUri.path)))

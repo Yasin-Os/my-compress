@@ -78,7 +78,7 @@ class MyCompressApplication : Application() {
     val viewModelFactory: MyCompressViewModel.Factory by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         MyCompressViewModel.Factory(
             batchGateway = batchGateway,
-            storageGateway = DeviceStorageStatsGateway(database.dao()),
+            storageGateway = DeviceStorageStatsGateway(database.dao(), this),
             settingsGateway = settingsGateway,
             trashGateway = trashGateway,
             autoCompressGateway = autoCompressGateway,

@@ -63,9 +63,24 @@ class ArchiveCompressionEngine(
         zstdLevel: Int,
         format: ArchiveFormat,
         tempOutputFile: File,
-        onChunkCheck: (() -> Unit)? = null
+        onChunkCheck: (() -> Unit)? = null,
+        onProgressPercent: ((Int) -> Unit)? = null
     ): String {
         val level = zstdLevel.coerceIn(1, 19)
+        onProgressPercent?.invoke(6)
+        var processedBytes = 0L
+        var lastReportedPct = 6
+
+        fun reportBytes(added: Int, totalExpected: Long) {
+            if (onProgressPercent == null || added <= 0 || totalExpected <= 0L) return
+            processedBytes += added.toLong()
+            val pct = (6 + ((processedBytes * 84L) / totalExpected).toInt()).coerceIn(6, 90)
+            if (pct >= lastReportedPct + 2) {
+                lastReportedPct = pct
+                onProgressPercent(pct)
+            }
+        }
+
         return when (format) {
             ArchiveFormat.ZSTD_SINGLE -> {
                 openUriStream(sourceUri).use { input ->
@@ -79,11 +94,13 @@ class ArchiveCompressionEngine(
                                 val read = input.read(buf)
                                 if (read < 0) break
                                 zstdOut.write(buf, 0, read)
+                                reportBytes(read, expectedSourceSize)
                             }
                             zstdOut.flush()
                         }
                     }
                 }
+                onProgressPercent?.invoke(92)
                 "Zstd L$level (.zst)"
             }
             ArchiveFormat.TAR_ZSTD -> {
@@ -92,6 +109,7 @@ class ArchiveCompressionEngine(
                 } else {
                     measureStreamLength(sourceUri)
                 }
+                var chunkIndex = 0L
                 openUriStream(sourceUri).use { input ->
                     BufferedOutputStream(FileOutputStream(tempOutputFile), BUFFER_BYTES).use { rawOut ->
                         ZstdOutputStream(rawOut, level).apply {
@@ -102,7 +120,11 @@ class ArchiveCompressionEngine(
                                     entryName = originalName,
                                     sizeBytes = exactBytes,
                                     inputStream = input,
-                                    onChunkCheckPauseOrCancel = onChunkCheck
+                                    onChunkCheckPauseOrCancel = {
+                                        onChunkCheck?.invoke()
+                                        chunkIndex++
+                                        reportBytes(BUFFER_BYTES, exactBytes.coerceAtLeast(1L))
+                                    }
                                 )
                                 tar.finish()
                             }
@@ -110,6 +132,7 @@ class ArchiveCompressionEngine(
                         }
                     }
                 }
+                onProgressPercent?.invoke(92)
                 "Tar+Zstd L$level (.tar.zst)"
             }
             ArchiveFormat.ZIP_FALLBACK -> {
@@ -125,11 +148,13 @@ class ArchiveCompressionEngine(
                             val read = input.read(buf)
                             if (read < 0) break
                             zipOut.write(buf, 0, read)
+                            reportBytes(read, expectedSourceSize)
                         }
                         zipOut.closeEntry()
                         zipOut.finish()
                     }
                 }
+                onProgressPercent?.invoke(92)
                 "ZIP Deflate L$zipLevel (.zip)"
             }
         }

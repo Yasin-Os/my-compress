@@ -1,21 +1,16 @@
 package com.yasin.mycompress.ui.theme
 
 import android.app.Activity
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import com.yasin.mycompress.ui.contract.AccentPalette
@@ -495,51 +490,20 @@ fun MyCompressTheme(
         AppThemeMode.DARK -> true
     }
 
-    val context = LocalContext.current
     val colorScheme = remember(
         darkTheme,
         accentPalette,
-        customPrimaryArgb,
-        useCustomSurfaceTint,
-        customSurfaceTintArgb
+        customPrimaryArgb
     ) {
-        if (accentPalette == AccentPalette.DYNAMIC && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val dynamicBase = if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-            if (useCustomSurfaceTint) {
-                val tinted = CustomThemeGenerator.buildColorScheme(
-                    primaryArgb = dynamicBase.primary.toArgb(),
-                    darkTheme = darkTheme,
-                    useCustomSurfaceTint = true,
-                    customSurfaceTintArgb = customSurfaceTintArgb
-                )
-                dynamicBase.copy(
-                    background = tinted.background,
-                    onBackground = tinted.onBackground,
-                    surface = tinted.surface,
-                    onSurface = tinted.onSurface,
-                    surfaceContainerLowest = tinted.surfaceContainerLowest,
-                    surfaceContainerLow = tinted.surfaceContainerLow,
-                    surfaceContainer = tinted.surfaceContainer,
-                    surfaceVariant = tinted.surfaceVariant,
-                    onSurfaceVariant = tinted.onSurfaceVariant,
-                    outlineVariant = tinted.outlineVariant
-                )
-            } else {
-                dynamicBase
-            }
-        } else {
-            val effectiveSeedArgb = when (accentPalette) {
-                AccentPalette.CUSTOM -> customPrimaryArgb
-                AccentPalette.DYNAMIC -> AccentPalette.EMERALD.swatchHex.toInt()
-                else -> accentPalette.swatchHex.toInt()
-            }
-            CustomThemeGenerator.buildColorScheme(
-                primaryArgb = effectiveSeedArgb,
-                darkTheme = darkTheme,
-                useCustomSurfaceTint = useCustomSurfaceTint,
-                customSurfaceTintArgb = customSurfaceTintArgb
-            )
+        val effectiveSeedArgb = when (accentPalette) {
+            AccentPalette.CUSTOM, AccentPalette.DYNAMIC -> customPrimaryArgb
+            else -> accentPalette.swatchHex.toInt()
         }
+        CustomThemeGenerator.buildColorScheme(
+            primaryArgb = effectiveSeedArgb,
+            darkTheme = darkTheme,
+            useCustomSurfaceTint = false
+        )
     }
 
     val view = LocalView.current

@@ -226,15 +226,17 @@ class DefaultBatchCompressionGateway(
             val initial = when {
                 skipAsDuplicate -> item.copy(
                     status = FileJobStatus.SKIPPED,
-                    statusNote = "Duplicate of ${item.duplicateOfName} — skipped"
+                    statusNote = "Duplicate of ${item.duplicateOfName} — skipped",
+                    progressPercent = 0
                 )
                 isCompressibleKind -> item.copy(
                     status = FileJobStatus.QUEUED,
                     statusNote = item.resolutionLabel,
                     compressedSizeBytes = null,
-                    outputUriString = null
+                    outputUriString = null,
+                    progressPercent = 0
                 )
-                else -> item
+                else -> item.copy(progressPercent = 0)
             }
             workingMap[item.id] = initial
             item.id
@@ -285,7 +287,8 @@ class DefaultBatchCompressionGateway(
 
                             workingMap[item.id] = item.copy(
                                 status = FileJobStatus.RUNNING,
-                                statusNote = runningLabelFor(item, options)
+                                statusNote = runningLabelFor(item, options),
+                                progressPercent = 4
                             )
                             publishSnapshot(currentActiveState(), force = false)
 
@@ -295,10 +298,15 @@ class DefaultBatchCompressionGateway(
                                 settings = settings,
                                 pendingMediaDeleteUris = pendingMediaDeleteUris,
                                 onVideoProgress = { pct ->
+                                    val clamped = pct.coerceIn(1, 99)
                                     val cur = workingMap[item.id]
-                                    if (cur != null && cur.status == FileJobStatus.RUNNING) {
+                                    if (cur != null &&
+                                        cur.status == FileJobStatus.RUNNING &&
+                                        clamped > cur.progressPercent
+                                    ) {
                                         workingMap[item.id] = cur.copy(
-                                            statusNote = "HW H.265/H.264 · $pct%"
+                                            progressPercent = clamped,
+                                            statusNote = runningLabelFor(item, options)
                                         )
                                         engineScope.launch {
                                             publishSnapshot(currentActiveState(), force = false)
@@ -341,7 +349,8 @@ class DefaultBatchCompressionGateway(
                     if (cur.status == FileJobStatus.RUNNING || cur.status == FileJobStatus.QUEUED) {
                         workingMap[id] = cur.copy(
                             status = FileJobStatus.SKIPPED,
-                            statusNote = "Cancelled · Original kept"
+                            statusNote = "Cancelled · Original kept",
+                            progressPercent = 0
                         )
                     }
                 }
@@ -356,7 +365,8 @@ class DefaultBatchCompressionGateway(
                     if (cur.status == FileJobStatus.RUNNING || cur.status == FileJobStatus.QUEUED) {
                         workingMap[id] = cur.copy(
                             status = FileJobStatus.FAILED,
-                            statusNote = "Interrupted · Original kept"
+                            statusNote = "Interrupted · Original kept",
+                            progressPercent = 0
                         )
                     }
                 }
@@ -394,7 +404,8 @@ class DefaultBatchCompressionGateway(
                     outputBaseTreeUri = outputBaseTreeUri,
                     options = options,
                     settings = settings,
-                    pendingMediaDeleteUris = pendingMediaDeleteUris
+                    pendingMediaDeleteUris = pendingMediaDeleteUris,
+                    onItemProgress = onVideoProgress
                 )
                 MediaKind.VIDEO -> compressVideoItem(
                     item = item,
@@ -413,11 +424,13 @@ class DefaultBatchCompressionGateway(
                     outputBaseTreeUri = outputBaseTreeUri,
                     options = options,
                     settings = settings,
-                    pendingMediaDeleteUris = pendingMediaDeleteUris
+                    pendingMediaDeleteUris = pendingMediaDeleteUris,
+                    onItemProgress = onVideoProgress
                 )
                 MediaKind.ALREADY_COMPRESSED -> item.copy(
                     status = FileJobStatus.SKIPPED,
-                    statusNote = "Already compressed"
+                    statusNote = "Already compressed",
+                    progressPercent = 0
                 )
             }
         } catch (cancelled: CancellationException) {
@@ -426,7 +439,8 @@ class DefaultBatchCompressionGateway(
             CrashReporter.recordNonFatal("compressSingleItem(${item.kind})", t)
             item.copy(
                 status = FileJobStatus.FAILED,
-                statusNote = "Failed (${t.javaClass.simpleName}) · Original kept"
+                statusNote = "Failed (${t.javaClass.simpleName}) · Original kept",
+                progressPercent = 0
             )
         }
     }
@@ -533,9 +547,9 @@ class DefaultBatchCompressionGateway(
 
     private fun runningLabelFor(item: CompressFileItem, options: CompressJobOptions): String =
         when (item.kind) {
-            MediaKind.IMAGE -> if (options.turboModeEnabled) "Turbo JPEG/WebP…" else "MozJPEG / WebP…"
-            MediaKind.VIDEO -> "HW H.265/H.264…"
-            else -> "Lossless ${options.archiveFormat.extension}…"
+            MediaKind.IMAGE -> if (options.turboModeEnabled) "Turbo JPEG/WebP" else "MozJPEG / WebP"
+            MediaKind.VIDEO -> if (options.preferHevcHardware) "HW H.265" else "HW H.264"
+            else -> "Lossless ${options.archiveFormat.extension}"
         }
 
     private suspend fun compressImageItem(
@@ -545,7 +559,8 @@ class DefaultBatchCompressionGateway(
         outputBaseTreeUri: Uri?,
         options: CompressJobOptions,
         settings: CompressSettings,
-        pendingMediaDeleteUris: MutableList<Uri>?
+        pendingMediaDeleteUris: MutableList<Uri>?,
+        onItemProgress: ((Int) -> Unit)?
     ): CompressFileItem {
         val plan = imageEngine.buildEncodePlan(item.name, item.mimeType, options)
         val tempFile = safeFileReplacer.createStagingTempFile(plan.tempSuffix)
@@ -555,7 +570,8 @@ class DefaultBatchCompressionGateway(
                     sourceUri = sourceUri,
                     plan = plan,
                     options = options,
-                    tempOutputFile = tempFile
+                    tempOutputFile = tempFile,
+                    onProgressPercent = onItemProgress
                 )
             } catch (c: CancellationException) {
                 throw c
@@ -564,10 +580,12 @@ class DefaultBatchCompressionGateway(
                 tempFile.delete()
                 return item.copy(
                     status = FileJobStatus.FAILED,
-                    statusNote = "Unreadable photo · Original kept"
+                    statusNote = "Unreadable photo · Original kept",
+                    progressPercent = 0
                 )
             }
 
+            onItemProgress?.invoke(96)
             val outcome = safeFileReplacer.verifyAndCommit(
                 sourceUri = sourceUri,
                 parentTreeUri = parentTreeUri,
@@ -625,10 +643,12 @@ class DefaultBatchCompressionGateway(
                 tempFile.delete()
                 return item.copy(
                     status = FileJobStatus.FAILED,
-                    statusNote = "Video transcode failed · Original kept"
+                    statusNote = "Video transcode failed · Original kept",
+                    progressPercent = 0
                 )
             }
 
+            onVideoProgress?.invoke(96)
             val outcome = safeFileReplacer.verifyAndCommit(
                 sourceUri = sourceUri,
                 parentTreeUri = parentTreeUri,
@@ -665,7 +685,8 @@ class DefaultBatchCompressionGateway(
         outputBaseTreeUri: Uri?,
         options: CompressJobOptions,
         settings: CompressSettings,
-        pendingMediaDeleteUris: MutableList<Uri>?
+        pendingMediaDeleteUris: MutableList<Uri>?,
+        onItemProgress: ((Int) -> Unit)?
     ): CompressFileItem {
         val plan = archiveEngine.buildSingleFilePlan(item.name, options.archiveFormat)
         val tempFile = safeFileReplacer.createStagingTempFile(plan.tempSuffix)
@@ -689,7 +710,8 @@ class DefaultBatchCompressionGateway(
                                 throw CancellationException("Interrupted while paused")
                             }
                         }
-                    }
+                    },
+                    onProgressPercent = onItemProgress
                 )
             } catch (c: CancellationException) {
                 throw c
@@ -698,10 +720,12 @@ class DefaultBatchCompressionGateway(
                 tempFile.delete()
                 return item.copy(
                     status = FileJobStatus.FAILED,
-                    statusNote = "Archive failed · Original kept"
+                    statusNote = "Archive failed · Original kept",
+                    progressPercent = 0
                 )
             }
 
+            onItemProgress?.invoke(96)
             val outcome = safeFileReplacer.verifyAndCommit(
                 sourceUri = sourceUri,
                 parentTreeUri = parentTreeUri,
@@ -775,20 +799,23 @@ class DefaultBatchCompressionGateway(
                     status = FileJobStatus.DONE,
                     compressedSizeBytes = outcome.outputSizeBytes,
                     outputUriString = outcome.outputUri.toString(),
-                    statusNote = detail
+                    statusNote = detail,
+                    progressPercent = 100
                 )
             }
             is CommitOutcome.SkippedNoGain -> item.copy(
                 status = FileJobStatus.SKIPPED,
                 compressedSizeBytes = null,
                 outputUriString = null,
-                statusNote = outcome.reason
+                statusNote = outcome.reason,
+                progressPercent = 0
             )
             is CommitOutcome.FailedVerification -> item.copy(
                 status = FileJobStatus.FAILED,
                 compressedSizeBytes = null,
                 outputUriString = null,
-                statusNote = "${outcome.reason} · Original kept"
+                statusNote = "${outcome.reason} · Original kept",
+                progressPercent = 0
             )
         }
     }
@@ -1070,7 +1097,7 @@ class DefaultBatchCompressionGateway(
     }
 
     companion object {
-        private const val UI_THROTTLE_MS = 70L
+        private const val UI_THROTTLE_MS = 50L
         private const val FINGERPRINT_WINDOW_BYTES = 64 * 1024
         const val NOTIFICATION_CHANNEL_ID = "my_compress_quiet_done"
         const val NOTIFICATION_ID_BATCH = 1001

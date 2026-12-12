@@ -25,6 +25,7 @@ import com.yasin.mycompress.ui.contract.DualBenchmarkResult
 import com.yasin.mycompress.ui.contract.HistoryLogItem
 import com.yasin.mycompress.ui.contract.MaxResolution
 import com.yasin.mycompress.ui.contract.MediaKind
+import com.yasin.mycompress.ui.contract.MediaSampleStats
 import com.yasin.mycompress.ui.contract.MyCompressUiEvent
 import com.yasin.mycompress.ui.contract.MyCompressUiState
 import com.yasin.mycompress.ui.contract.OriginalsPolicy
@@ -41,6 +42,8 @@ import com.yasin.mycompress.ui.contract.UpdateDownloadState
 import com.yasin.mycompress.ui.contract.UpdateReleaseInfo
 import com.yasin.mycompress.ui.contract.UpdateUiState
 import com.yasin.mycompress.ui.contract.VerifiedApkOutcome
+import com.yasin.mycompress.ui.contract.VideoCodec
+import com.yasin.mycompress.ui.contract.VideoQualityPreset
 import com.yasin.mycompress.ui.contract.WatchedFolderItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
@@ -108,9 +111,10 @@ class MyCompressViewModel(
         observeGateways()
         refreshStorageStats(force = true)
         viewModelScope.launch(vmErrorHandler) {
-            // Defer expired-trash disk cleanup until after the ~1s launch splash finishes
+            // Defer expired-trash disk cleanup & MediaStore sampling until after the ~1s launch splash finishes
             kotlinx.coroutines.delay(1_300L)
             runCatching { trashGateway.purgeExpiredTrash() }
+            refreshMediaSamples()
         }
     }
 
@@ -443,6 +447,16 @@ class MyCompressViewModel(
         }
     }
 
+    fun refreshMediaSamples() {
+        viewModelScope.launch(vmErrorHandler) {
+            val sampled = runCatching { storageGateway.sampleDeviceMediaStats() }
+                .getOrDefault(MediaSampleStats())
+            _uiState.update { current ->
+                if (current.mediaSamples == sampled) current else current.copy(mediaSamples = sampled)
+            }
+        }
+    }
+
     fun onFilesPicked(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch(vmErrorHandler) {
@@ -541,9 +555,61 @@ class MyCompressViewModel(
         }
     }
 
+    fun setJobTargetPhotoSizeKb(targetKb: Int?) {
+        _uiState.update { current ->
+            current.copy(jobOptions = current.jobOptions.copy(targetPhotoSizeKb = targetKb?.takeIf { it > 0 }))
+        }
+    }
+
+    fun selectJobVideoPreset(preset: VideoQualityPreset) {
+        _uiState.update { current ->
+            val customKbps = if (preset == VideoQualityPreset.CUSTOM) {
+                current.jobOptions.customVideoBitrateKbps ?: current.settings.videoCustomBitrateKbps
+            } else {
+                null
+            }
+            current.copy(
+                jobOptions = current.jobOptions.copy(
+                    videoPreset = preset,
+                    customVideoBitrateKbps = customKbps
+                )
+            )
+        }
+    }
+
     fun setJobVideoBitrateKbps(bitrateKbps: Int?) {
         _uiState.update { current ->
-            current.copy(jobOptions = current.jobOptions.copy(customVideoBitrateKbps = bitrateKbps))
+            val preset = if (bitrateKbps != null && bitrateKbps > 0) {
+                VideoQualityPreset.CUSTOM
+            } else if (current.jobOptions.videoPreset == VideoQualityPreset.CUSTOM) {
+                VideoQualityPreset.BALANCED
+            } else {
+                current.jobOptions.videoPreset
+            }
+            current.copy(
+                jobOptions = current.jobOptions.copy(
+                    videoPreset = preset,
+                    customVideoBitrateKbps = bitrateKbps?.coerceIn(400, 25_000)
+                )
+            )
+        }
+    }
+
+    fun setJobVideoMaxResolution(maxResolution: MaxResolution) {
+        _uiState.update { current ->
+            current.copy(jobOptions = current.jobOptions.copy(videoMaxResolution = maxResolution))
+        }
+    }
+
+    fun setJobVideoCodec(codec: VideoCodec) {
+        _uiState.update { current ->
+            current.copy(jobOptions = current.jobOptions.copy(preferHevcHardware = codec.preferHevc))
+        }
+    }
+
+    fun setJobRemoveVideoAudio(removeAudio: Boolean) {
+        _uiState.update { current ->
+            current.copy(jobOptions = current.jobOptions.copy(removeVideoAudio = removeAudio))
         }
     }
 
@@ -748,14 +814,16 @@ class MyCompressViewModel(
         val opaque = (0xFF shl 24) or (argb and 0x00FFFFFF)
         _uiState.update { state ->
             if (state.settings.accentPalette == AccentPalette.CUSTOM &&
-                state.settings.customPrimaryArgb == opaque
+                state.settings.customPrimaryArgb == opaque &&
+                !state.settings.useCustomSurfaceTint
             ) {
                 state
             } else {
                 state.copy(
                     settings = state.settings.copy(
                         accentPalette = AccentPalette.CUSTOM,
-                        customPrimaryArgb = opaque
+                        customPrimaryArgb = opaque,
+                        useCustomSurfaceTint = false
                     )
                 )
             }
@@ -767,42 +835,8 @@ class MyCompressViewModel(
         persistSettings {
             it.copy(
                 accentPalette = AccentPalette.CUSTOM,
-                customPrimaryArgb = opaque
-            )
-        }
-    }
-
-    fun updateUseCustomSurfaceTint(enabled: Boolean) {
-        persistSettings { it.copy(useCustomSurfaceTint = enabled) }
-    }
-
-    /**
-     * Updates the custom background & card surface tint in-memory immediately for 60fps live preview.
-     */
-    fun previewCustomSurfaceTintColor(argb: Int) {
-        val opaque = (0xFF shl 24) or (argb and 0x00FFFFFF)
-        _uiState.update { state ->
-            if (state.settings.useCustomSurfaceTint &&
-                state.settings.customSurfaceTintArgb == opaque
-            ) {
-                state
-            } else {
-                state.copy(
-                    settings = state.settings.copy(
-                        useCustomSurfaceTint = true,
-                        customSurfaceTintArgb = opaque
-                    )
-                )
-            }
-        }
-    }
-
-    fun commitCustomSurfaceTintColor(argb: Int) {
-        val opaque = (0xFF shl 24) or (argb and 0x00FFFFFF)
-        persistSettings {
-            it.copy(
-                useCustomSurfaceTint = true,
-                customSurfaceTintArgb = opaque
+                customPrimaryArgb = opaque,
+                useCustomSurfaceTint = false
             )
         }
     }
@@ -847,6 +881,27 @@ class MyCompressViewModel(
         }
     }
 
+    /**
+     * In-memory 60fps live update while dragging the Photos custom quality slider (zero DataStore disk I/O).
+     */
+    fun previewDefaultCustomQuality(quality: Int) {
+        val clamped = quality.coerceIn(10, 100)
+        _uiState.update { state ->
+            if (state.settings.defaultPreset == QualityPreset.CUSTOM &&
+                state.settings.customQuality == clamped
+            ) {
+                state
+            } else {
+                val updated = state.settings.copy(
+                    defaultPreset = QualityPreset.CUSTOM,
+                    customQuality = clamped
+                )
+                val syncJob = if (state.batchState == BatchRunState.IDLE) updated.toJobOptions() else state.jobOptions
+                state.copy(settings = updated, jobOptions = syncJob)
+            }
+        }
+    }
+
     fun updateDefaultCustomQuality(quality: Int) {
         val clamped = quality.coerceIn(10, 100)
         persistSettings { current ->
@@ -858,8 +913,66 @@ class MyCompressViewModel(
         persistSettings { it.copy(defaultMaxResolution = resolution) }
     }
 
-    fun updateDefaultVideoBitrateKbps(bitrateKbps: Int?) {
-        persistSettings { it.copy(customVideoBitrateKbps = bitrateKbps) }
+    fun updateTargetPhotoSizeKb(targetKb: Int?) {
+        persistSettings { it.copy(targetPhotoSizeKb = targetKb?.takeIf { kb -> kb > 0 }) }
+    }
+
+    fun updateVideoPreset(preset: VideoQualityPreset) {
+        persistSettings { current ->
+            current.copy(
+                videoPreset = preset,
+                customVideoBitrateKbps = if (preset == VideoQualityPreset.CUSTOM) {
+                    current.videoCustomBitrateKbps.coerceIn(400, 25_000)
+                } else {
+                    null
+                }
+            )
+        }
+    }
+
+    /**
+     * In-memory 60fps live update while dragging the Videos custom bitrate slider (zero DataStore disk I/O).
+     */
+    fun previewVideoCustomBitrateKbps(bitrateKbps: Int) {
+        val clamped = bitrateKbps.coerceIn(400, 25_000)
+        _uiState.update { state ->
+            if (state.settings.videoPreset == VideoQualityPreset.CUSTOM &&
+                state.settings.videoCustomBitrateKbps == clamped
+            ) {
+                state
+            } else {
+                val updated = state.settings.copy(
+                    videoPreset = VideoQualityPreset.CUSTOM,
+                    videoCustomBitrateKbps = clamped,
+                    customVideoBitrateKbps = clamped
+                )
+                val syncJob = if (state.batchState == BatchRunState.IDLE) updated.toJobOptions() else state.jobOptions
+                state.copy(settings = updated, jobOptions = syncJob)
+            }
+        }
+    }
+
+    fun updateVideoCustomBitrateKbps(bitrateKbps: Int) {
+        val clamped = bitrateKbps.coerceIn(400, 25_000)
+        persistSettings { current ->
+            current.copy(
+                videoPreset = VideoQualityPreset.CUSTOM,
+                videoCustomBitrateKbps = clamped,
+                customVideoBitrateKbps = clamped
+            )
+        }
+    }
+
+    fun updateVideoMaxResolution(resolution: MaxResolution) {
+        persistSettings { it.copy(videoMaxResolution = resolution) }
+    }
+
+    fun updateVideoCodec(codec: VideoCodec) {
+        persistSettings { it.copy(preferHevcHardware = codec.preferHevc) }
+    }
+
+    fun updateRemoveVideoAudio(removeAudio: Boolean) {
+        persistSettings { it.copy(removeVideoAudio = removeAudio) }
     }
 
     fun updateDefaultTurboMode(enabled: Boolean) {
@@ -957,7 +1070,7 @@ class MyCompressViewModel(
     }
 
     // ========================================================================
-    // Trash & Dual-Engine Benchmark Actions
+    // Trash, History Cleanup & Dual-Engine Benchmark Actions
     // ========================================================================
 
     fun restoreFromTrash(trashItemId: String) {
@@ -971,6 +1084,25 @@ class MyCompressViewModel(
             }
             _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage(msg))
             refreshStorageStats()
+        }
+    }
+
+    fun emptyAllTrash() {
+        viewModelScope.launch(vmErrorHandler) {
+            val removed = runCatching { trashGateway.emptyAllTrash() }.getOrDefault(0)
+            _uiEvents.tryEmit(
+                MyCompressUiEvent.ShowMessage(
+                    if (removed > 0) "Emptied Trash ($removed file(s) freed)." else "Trash is already empty."
+                )
+            )
+            refreshStorageStats(force = true)
+        }
+    }
+
+    fun clearCompressionHistory() {
+        viewModelScope.launch(vmErrorHandler) {
+            runCatching { storageGateway.clearCompressionHistory() }
+            _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage("Compression history cleared."))
         }
     }
 
@@ -1112,8 +1244,8 @@ private object UnwiredBenchmarkGateway : BenchmarkGateway {
 }
 
 private object UnwiredAppUpdateGateway : AppUpdateGateway {
-    override val installedVersionCode: Int = 5
-    override val installedVersionName: String = "0.5.0"
+    override val installedVersionCode: Int = 6
+    override val installedVersionName: String = "0.6.0"
     override suspend fun checkForUpdate(checkUpdatesEnabled: Boolean): UpdateCheckOutcome =
         UpdateCheckOutcome.Disabled
     override suspend fun downloadAndVerifyUpdate(

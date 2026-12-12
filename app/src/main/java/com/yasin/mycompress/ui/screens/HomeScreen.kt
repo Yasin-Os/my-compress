@@ -1,5 +1,8 @@
 package com.yasin.mycompress.ui.screens
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -29,6 +32,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -488,9 +493,26 @@ private fun CompactBatchStatusCard(
     val estSaved = remember(state.files, state.jobOptions, state.settings) {
         state.estimatedSavedBytesCurrent
     }
+    val isRunningOrPaused = state.batchState == BatchRunState.RUNNING ||
+        state.batchState == BatchRunState.PAUSED
+    val targetOverall = when {
+        state.batchState == BatchRunState.COMPLETED -> 1f
+        isRunningOrPaused -> state.progressFraction.coerceIn(0.01f, 0.995f)
+        else -> 0f
+    }
+    val animatedOverallFraction by animateFloatAsState(
+        targetValue = targetOverall,
+        animationSpec = tween(durationMillis = 340, easing = FastOutSlowInEasing),
+        label = "homeBatchOverallPct"
+    )
+    val animatedOverallPercent = (animatedOverallFraction * 100f).roundToInt().coerceIn(
+        if (isRunningOrPaused && state.totalActionableCount > 0) 1 else 0,
+        if (isRunningOrPaused) 99 else 100
+    )
+
     val subtitle = when (state.batchState) {
         BatchRunState.READY -> "${state.files.size} selected · ≈ −${FormatUtils.formatCompactMb(estSaved)}"
-        BatchRunState.RUNNING -> "Compressing ${state.completedCount}/${state.totalActionableCount}"
+        BatchRunState.RUNNING -> "${state.completedCount}/${state.totalActionableCount} files · Saved ${FormatUtils.formatBytes(state.batchSavedBytes)}"
         BatchRunState.PAUSED -> "Paused ${state.completedCount}/${state.totalActionableCount}"
         BatchRunState.COMPLETED -> if (state.savedDoneCount > 0) {
             "Saved ${FormatUtils.formatBytes(state.batchSavedBytes)} → ${state.batchDestinationSummary}"
@@ -504,16 +526,70 @@ private fun CompactBatchStatusCard(
     AppSectionCard(
         title = "Active Batch",
         subtitle = subtitle,
-        icon = MyCompressIcons.ArchiveFile
+        icon = MyCompressIcons.ArchiveFile,
+        trailingHeader = if (isRunningOrPaused) {
+            {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer
+                ) {
+                    Text(
+                        text = "$animatedOverallPercent%",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontFeatureSettings = "tnum"
+                        ),
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        } else {
+            null
+        }
     ) {
-        if (state.batchState == BatchRunState.RUNNING || state.batchState == BatchRunState.PAUSED) {
+        if (isRunningOrPaused) {
             LinearProgressIndicator(
-                progress = { state.progressFraction },
+                progress = { animatedOverallFraction },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(6.dp)
+                    .height(7.dp)
                     .clip(RoundedCornerShape(50))
             )
+            val activeName = state.activeRunningFileName
+            val activeRawPct = state.activeRunningFilePercent
+            if (activeName != null && activeRawPct != null) {
+                key(activeName) {
+                    val animatedFileFrac by animateFloatAsState(
+                        targetValue = (activeRawPct / 100f).coerceIn(0.01f, 0.99f),
+                        animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+                        label = "homeActiveFilePct"
+                    )
+                    val filePct = (animatedFileFrac * 100f).roundToInt().coerceIn(1, 99)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = activeName,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "$filePct%",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontFeatureSettings = "tnum"
+                            ),
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -1,5 +1,19 @@
 package com.yasin.mycompress.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -7,6 +21,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -34,7 +49,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -51,48 +65,50 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yasin.mycompress.data.settings.DataStoreSettingsGateway
 import com.yasin.mycompress.diagnostics.CrashReporter
 import com.yasin.mycompress.ui.components.AppCardDefaults
-import com.yasin.mycompress.ui.components.AppSectionCard
-import com.yasin.mycompress.ui.components.CompactSwitchRow
 import com.yasin.mycompress.ui.components.FormatUtils
 import com.yasin.mycompress.ui.components.TrashBottomSheet
-import com.yasin.mycompress.ui.contract.AccentPalette
 import com.yasin.mycompress.ui.contract.AppThemeMode
 import com.yasin.mycompress.ui.contract.ArchiveFormat
 import com.yasin.mycompress.ui.contract.CompressSettings
 import com.yasin.mycompress.ui.contract.MaxResolution
+import com.yasin.mycompress.ui.contract.MediaSampleStats
 import com.yasin.mycompress.ui.contract.MyCompressUiState
 import com.yasin.mycompress.ui.contract.OriginalsPolicy
 import com.yasin.mycompress.ui.contract.QualityPreset
+import com.yasin.mycompress.ui.contract.SavingsEstimator
+import com.yasin.mycompress.ui.contract.SingleMediaEstimate
+import com.yasin.mycompress.ui.contract.VideoCodec
+import com.yasin.mycompress.ui.contract.VideoQualityPreset
 import com.yasin.mycompress.ui.icons.MyCompressIcons
 import com.yasin.mycompress.ui.theme.CustomThemeGenerator
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import kotlin.math.roundToInt
-
-private val DEFAULT_VIDEO_BITRATES: List<Pair<String, Int?>> = listOf(
-    "Auto" to null,
-    "2 Mbps" to 2_000,
-    "4 Mbps" to 4_000,
-    "6 Mbps" to 6_000,
-    "8 Mbps" to 8_000
-)
 
 private val HUE_RAINBOW_STOPS: List<Color> = listOf(
     Color(0xFFFF0000),
@@ -104,18 +120,24 @@ private val HUE_RAINBOW_STOPS: List<Color> = listOf(
     Color(0xFFFF0000)
 )
 
+private enum class SectionMotionStyle(val delayMs: Long) {
+    SCALE_POP(0L),
+    SLIDE_FROM_LEFT(40L),
+    SLIDE_FROM_RIGHT(80L),
+    SQUEEZE_UNFOLD(120L),
+    RISE_GLIDE(160L),
+    COMPRESS_SETTLE(200L),
+    CASCADE_DROP(240L)
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     state: MyCompressUiState,
     bottomBarPadding: PaddingValues = PaddingValues(),
     onSelectThemeMode: (AppThemeMode) -> Unit,
-    onSelectAccentPalette: (AccentPalette) -> Unit,
     onPreviewCustomPrimaryColor: (Int) -> Unit = {},
     onCommitCustomPrimaryColor: (Int) -> Unit = {},
-    onToggleUseCustomSurfaceTint: (Boolean) -> Unit = {},
-    onPreviewCustomSurfaceTintColor: (Int) -> Unit = {},
-    onCommitCustomSurfaceTintColor: (Int) -> Unit = {},
     onPickOutputBaseFolder: () -> Unit,
     onResetOutputBaseFolder: () -> Unit,
     onOpenCompressedFolder: () -> Unit,
@@ -126,9 +148,16 @@ fun SettingsScreen(
     onToggleAutoIdleOnly: (Boolean) -> Unit,
     onRequestBatteryOptimizationExemption: () -> Unit,
     onSelectDefaultPreset: (QualityPreset) -> Unit,
+    onPreviewDefaultCustomQuality: (Int) -> Unit = {},
     onDefaultCustomQualityChange: (Int) -> Unit,
     onSelectDefaultMaxResolution: (MaxResolution) -> Unit,
-    onSelectDefaultVideoBitrateKbps: (Int?) -> Unit,
+    onSelectTargetPhotoSizeKb: (Int?) -> Unit = {},
+    onSelectVideoPreset: (VideoQualityPreset) -> Unit = {},
+    onPreviewVideoCustomBitrateKbps: (Int) -> Unit = {},
+    onUpdateVideoCustomBitrateKbps: (Int) -> Unit = {},
+    onSelectVideoMaxResolution: (MaxResolution) -> Unit = {},
+    onSelectVideoCodec: (VideoCodec) -> Unit = {},
+    onToggleRemoveVideoAudio: (Boolean) -> Unit = {},
     onToggleDefaultTurboMode: (Boolean) -> Unit,
     onToggleDefaultPngToWebp: (Boolean) -> Unit,
     onToggleDefaultKeepExif: (Boolean) -> Unit,
@@ -141,6 +170,9 @@ fun SettingsScreen(
     onImportSettingsBackup: () -> Unit,
     onShareCrashLogs: (String) -> Unit,
     onRestoreTrashItem: (String) -> Unit,
+    onEmptyTrash: () -> Unit = {},
+    onClearHistory: () -> Unit = {},
+    onRefreshMediaSamples: () -> Unit = {},
     onToggleCheckUpdates: (Boolean) -> Unit = {},
     onCheckUpdatesNow: () -> Unit = {}
 ) {
@@ -151,32 +183,23 @@ fun SettingsScreen(
     var crashLogCount by remember { mutableIntStateOf(0) }
     var crashLogPreviewText by remember { mutableStateOf("") }
 
-    // Off-main-thread crash log count probe (never blocks Settings tab transition)
     LaunchedEffect(context) {
+        onRefreshMediaSamples()
         crashLogCount = withContext(Dispatchers.IO) {
             CrashReporter.getLogCount(context)
         }
     }
 
     val settings = state.settings
-
-    var qualitySlider by remember(settings.effectiveQuality) {
-        mutableFloatStateOf(settings.effectiveQuality.toFloat())
-    }
-    var zstdSlider by remember(settings.archiveLevel) {
-        mutableFloatStateOf(settings.archiveLevel.toFloat())
-    }
-    LaunchedEffect(settings.effectiveQuality) {
-        qualitySlider = settings.effectiveQuality.toFloat()
-    }
-    LaunchedEffect(settings.archiveLevel) {
-        zstdSlider = settings.archiveLevel.toFloat()
+    val mediaSamples = remember(state.mediaSamples, state.files, state.recentHistory) {
+        state.effectiveMediaSamples
     }
 
     if (showTrashSheet) {
         TrashBottomSheet(
             items = state.trashItems,
             onRestore = onRestoreTrashItem,
+            onEmptyAll = onEmptyTrash,
             onDismiss = { showTrashSheet = false }
         )
     }
@@ -184,12 +207,12 @@ fun SettingsScreen(
     if (showCrashLogDialog) {
         AlertDialog(
             onDismissRequest = { showCrashLogDialog = false },
-            title = { Text("Crash Logs") },
+            title = { Text("Diagnostic Logs") },
             text = {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 360.dp)
+                        .heightIn(max = 340.dp)
                         .verticalScroll(rememberScrollState())
                 ) {
                     Text(
@@ -249,495 +272,370 @@ fun SettingsScreen(
                 .padding(bottom = bottomBarPadding.calculateBottomPadding()),
             contentPadding = PaddingValues(
                 horizontal = AppCardDefaults.ScreenHorizontalPadding,
-                vertical = AppCardDefaults.ScreenVerticalPadding
+                vertical = 8.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(AppCardDefaults.CardSpacing)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // 1. APPEARANCE (Distinct Card #1 — Theme Mode + Full Custom Color Builder)
-            item(key = "sec_appearance", contentType = "settings_appearance_card") {
-                AppearanceThemeBuilderCard(
-                    settings = settings,
-                    onSelectThemeMode = onSelectThemeMode,
-                    onSelectAccentPalette = onSelectAccentPalette,
-                    onPreviewCustomPrimaryColor = onPreviewCustomPrimaryColor,
-                    onCommitCustomPrimaryColor = onCommitCustomPrimaryColor,
-                    onToggleUseCustomSurfaceTint = onToggleUseCustomSurfaceTint,
-                    onPreviewCustomSurfaceTintColor = onPreviewCustomSurfaceTintColor,
-                    onCommitCustomSurfaceTintColor = onCommitCustomSurfaceTintColor
-                )
+            // 1. APPEARANCE — Drastically compact: Theme Mode + ONE Custom Accent Picker
+            item(key = "sec_appearance", contentType = "settings_appearance") {
+                SectionMotionBox(style = SectionMotionStyle.SCALE_POP) {
+                    CompactAppearanceCard(
+                        settings = settings,
+                        onSelectThemeMode = onSelectThemeMode,
+                        onPreviewCustomPrimaryColor = onPreviewCustomPrimaryColor,
+                        onCommitCustomPrimaryColor = onCommitCustomPrimaryColor
+                    )
+                }
             }
 
-            // 2. PHOTOS (Distinct Card #2)
-            item(key = "sec_photos", contentType = "settings_photos_card") {
-                AppSectionCard(
-                    title = "Photos",
-                    subtitle = "Default quality, max resolution & metadata",
-                    icon = MyCompressIcons.Photo
-                ) {
-                    Text(
-                        text = "Quality · ${qualitySlider.roundToInt()}%",
-                        style = MaterialTheme.typography.labelLarge
+            // 2. PHOTOS — Compact + per-preset & live-slider real-photo savings preview
+            item(key = "sec_photos", contentType = "settings_photos") {
+                SectionMotionBox(style = SectionMotionStyle.SLIDE_FROM_LEFT) {
+                    CompactPhotosSettingsCard(
+                        settings = settings,
+                        samples = mediaSamples,
+                        onSelectDefaultPreset = onSelectDefaultPreset,
+                        onPreviewDefaultCustomQuality = onPreviewDefaultCustomQuality,
+                        onCommitDefaultCustomQuality = onDefaultCustomQualityChange,
+                        onSelectDefaultMaxResolution = onSelectDefaultMaxResolution,
+                        onSelectTargetPhotoSizeKb = onSelectTargetPhotoSizeKb,
+                        onToggleDefaultTurboMode = onToggleDefaultTurboMode,
+                        onToggleDefaultPngToWebp = onToggleDefaultPngToWebp,
+                        onToggleDefaultKeepExif = onToggleDefaultKeepExif
                     )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        listOf(
-                            QualityPreset.ORIGINAL,
-                            QualityPreset.HIGH,
-                            QualityPreset.BALANCED,
-                            QualityPreset.SMALL
-                        ).forEach { preset ->
-                            FilterChip(
-                                selected = settings.defaultPreset == preset,
-                                onClick = {
-                                    qualitySlider = preset.defaultQuality.toFloat()
-                                    onSelectDefaultPreset(preset)
-                                },
-                                label = { Text("${preset.label} ${preset.defaultQuality}%") }
-                            )
-                        }
-                    }
-                    Slider(
-                        value = qualitySlider,
-                        onValueChange = { qualitySlider = it },
-                        onValueChangeFinished = {
-                            onDefaultCustomQualityChange(qualitySlider.roundToInt())
+                }
+            }
+
+            // 3. VIDEOS — Presets + custom bitrate slider + resolution + H.265/H.264 + per-option savings preview
+            item(key = "sec_videos", contentType = "settings_videos") {
+                SectionMotionBox(style = SectionMotionStyle.SLIDE_FROM_RIGHT) {
+                    CompactVideosSettingsCard(
+                        settings = settings,
+                        samples = mediaSamples,
+                        onSelectVideoPreset = onSelectVideoPreset,
+                        onPreviewVideoCustomBitrateKbps = onPreviewVideoCustomBitrateKbps,
+                        onCommitVideoCustomBitrateKbps = onUpdateVideoCustomBitrateKbps,
+                        onSelectVideoMaxResolution = onSelectVideoMaxResolution,
+                        onSelectVideoCodec = onSelectVideoCodec,
+                        onToggleRemoveVideoAudio = onToggleRemoveVideoAudio
+                    )
+                }
+            }
+
+            // 4. ARCHIVES — Tidy compact Zstd level + container format
+            item(key = "sec_archives", contentType = "settings_archives") {
+                SectionMotionBox(style = SectionMotionStyle.SQUEEZE_UNFOLD) {
+                    CompactArchivesSettingsCard(
+                        settings = settings,
+                        onArchiveLevelChange = onArchiveLevelChange,
+                        onSelectArchiveFormat = onSelectArchiveFormat
+                    )
+                }
+            }
+
+            // 5. AUTO-COMPRESS — Tidy watched folders + single-row schedule & battery pills
+            item(key = "sec_autocompress", contentType = "settings_autocompress") {
+                SectionMotionBox(style = SectionMotionStyle.RISE_GLIDE) {
+                    CompactAutoCompressCard(
+                        state = state,
+                        onAddWatchedFolder = onAddWatchedFolder,
+                        onToggleWatchedFolder = onToggleWatchedFolder,
+                        onRemoveWatchedFolder = onRemoveWatchedFolder,
+                        onToggleAutoChargingOnly = onToggleAutoChargingOnly,
+                        onToggleAutoIdleOnly = onToggleAutoIdleOnly,
+                        onRequestBatteryOptimizationExemption = onRequestBatteryOptimizationExemption
+                    )
+                }
+            }
+
+            // 6. SAFETY, DESTINATION & TRASH — Compact 3-segment policy + destination + Trash
+            item(key = "sec_safety_trash", contentType = "settings_safety") {
+                SectionMotionBox(style = SectionMotionStyle.COMPRESS_SETTLE) {
+                    CompactSafetyAndTrashCard(
+                        state = state,
+                        onPickOutputBaseFolder = onPickOutputBaseFolder,
+                        onResetOutputBaseFolder = onResetOutputBaseFolder,
+                        onOpenCompressedFolder = onOpenCompressedFolder,
+                        onSelectOriginalsPolicy = onSelectOriginalsPolicy,
+                        onToggleDefaultSkipDuplicates = onToggleDefaultSkipDuplicates,
+                        onOpenTrashSheet = { showTrashSheet = true },
+                        onEmptyTrash = onEmptyTrash
+                    )
+                }
+            }
+
+            // 7. UPDATES, BACKUP & DIAGNOSTICS — Compact updater, JSON backup, history & logs
+            item(key = "sec_backup_diagnostics", contentType = "settings_diagnostics") {
+                SectionMotionBox(style = SectionMotionStyle.CASCADE_DROP) {
+                    CompactBackupDiagnosticsCard(
+                        state = state,
+                        crashLogCount = crashLogCount,
+                        onToggleCheckUpdates = onToggleCheckUpdates,
+                        onCheckUpdatesNow = onCheckUpdatesNow,
+                        onToggleNotifications = onToggleNotifications,
+                        onExportSettingsBackup = onExportSettingsBackup,
+                        onImportSettingsBackup = onImportSettingsBackup,
+                        onClearHistory = onClearHistory,
+                        onViewCrashLogs = {
+                            ioScope.launch {
+                                val (cnt, combined) = withContext(Dispatchers.IO) {
+                                    CrashReporter.getLogCount(context) to
+                                        CrashReporter.readCombinedLogs(context)
+                                }
+                                crashLogCount = cnt
+                                crashLogPreviewText = combined
+                                showCrashLogDialog = true
+                            }
                         },
-                        valueRange = 10f..100f
-                    )
-
-                    Text(
-                        text = "Max resolution",
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        MaxResolution.entries.forEach { res ->
-                            FilterChip(
-                                selected = settings.defaultMaxResolution == res,
-                                onClick = { onSelectDefaultMaxResolution(res) },
-                                label = { Text(res.label) }
-                            )
-                        }
-                    }
-
-                    CompactSwitchRow(
-                        title = "Turbo mode",
-                        hint = "4–5× faster vs MozJPEG max savings",
-                        checked = settings.turboModeEnabled,
-                        onCheckedChange = onToggleDefaultTurboMode
-                    )
-                    CompactSwitchRow(
-                        title = "PNG → WebP",
-                        hint = "Lossless smaller PNGs",
-                        checked = settings.convertPngToWebp,
-                        onCheckedChange = onToggleDefaultPngToWebp
-                    )
-                    CompactSwitchRow(
-                        title = "Keep EXIF",
-                        hint = "Date, camera & GPS",
-                        checked = settings.keepExif,
-                        onCheckedChange = onToggleDefaultKeepExif
-                    )
-                }
-            }
-
-            // 3. VIDEOS (Distinct Card #3)
-            item(key = "sec_videos", contentType = "settings_videos_card") {
-                AppSectionCard(
-                    title = "Videos",
-                    subtitle = "Hardware H.265/H.264 bitrate & scaling",
-                    icon = MyCompressIcons.Video
-                ) {
-                    Text(
-                        text = "H.265 bitrate (Auto caps at source)",
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        DEFAULT_VIDEO_BITRATES.forEach { (label, kbps) ->
-                            FilterChip(
-                                selected = settings.customVideoBitrateKbps == kbps,
-                                onClick = { onSelectDefaultVideoBitrateKbps(kbps) },
-                                label = { Text(label) }
-                            )
-                        }
-                    }
-                    Text(
-                        text = "Downscaling follows Max resolution (${settings.defaultMaxResolution.label}).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            // 4. ARCHIVES (Distinct Card #4)
-            item(key = "sec_archives", contentType = "settings_archives_card") {
-                AppSectionCard(
-                    title = "Archives",
-                    subtitle = "Lossless Zstandard level & output container",
-                    icon = MyCompressIcons.ArchiveFile
-                ) {
-                    Text(
-                        text = "Zstd level ${zstdSlider.roundToInt()}",
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                    Slider(
-                        value = zstdSlider,
-                        onValueChange = { zstdSlider = it },
-                        onValueChangeFinished = {
-                            onArchiveLevelChange(zstdSlider.roundToInt())
-                        },
-                        valueRange = 1f..19f,
-                        steps = 17
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        ArchiveFormat.entries.forEach { fmt ->
-                            FilterChip(
-                                selected = settings.archiveFormat == fmt,
-                                onClick = { onSelectArchiveFormat(fmt) },
-                                label = { Text(fmt.label) }
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 5. AUTO-COMPRESS (Distinct Card #5)
-            item(key = "sec_autocompress", contentType = "settings_autocompress_card") {
-                AppSectionCard(
-                    title = "Auto-Compress",
-                    subtitle = "Background folder watcher for new files",
-                    icon = MyCompressIcons.Folder
-                ) {
-                    FilledTonalButton(
-                        onClick = onAddWatchedFolder,
-                        shape = AppCardDefaults.InnerShape
-                    ) {
-                        Icon(MyCompressIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Add Watched Folder")
-                    }
-
-                    state.watchedFolders.forEach { folder ->
-                        Surface(
-                            shape = AppCardDefaults.InnerShape,
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = folder.displayName,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${folder.autoCompressedCount} files · ${FormatUtils.formatBytes(folder.totalSavedBytes)}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                        onShareCrashLogsNow = {
+                            ioScope.launch {
+                                val logs = withContext(Dispatchers.IO) {
+                                    CrashReporter.readCombinedLogs(context)
                                 }
-                                Switch(
-                                    checked = folder.enabled,
-                                    onCheckedChange = { onToggleWatchedFolder(folder.id, it) }
-                                )
-                                TextButton(onClick = { onRemoveWatchedFolder(folder.id) }) {
-                                    Text("Remove")
-                                }
+                                if (logs.isNotBlank()) onShareCrashLogs(logs)
                             }
                         }
-                    }
-
-                    CompactSwitchRow(
-                        title = "Charging only",
-                        hint = "Pause while on battery",
-                        checked = settings.autoChargingOnly,
-                        onCheckedChange = onToggleAutoChargingOnly
                     )
-                    CompactSwitchRow(
-                        title = "Idle only",
-                        hint = "Run when screen is off",
-                        checked = settings.autoIdleOnly,
-                        onCheckedChange = onToggleAutoIdleOnly
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (state.isBatteryOptimizationIgnored) {
-                                    "Background battery: Unrestricted"
-                                } else {
-                                    "Background battery: Restricted"
-                                },
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                            Text(
-                                text = "HiOS: Phone Master → Auto-start → enable",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (!state.isBatteryOptimizationIgnored) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            FilledTonalButton(onClick = onRequestBatteryOptimizationExemption) {
-                                Text("Allow")
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 6. SAFETY & TRASH (Distinct Card #6)
-            item(key = "sec_safety_trash", contentType = "settings_safety_card") {
-                AppSectionCard(
-                    title = "Safety & Trash",
-                    subtitle = "Compressed/ destination & 7-day original recovery",
-                    icon = MyCompressIcons.ShieldCheck
-                ) {
-                    Text(
-                        text = "Destination folder (auto-created)",
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                    Text(
-                        text = "${settings.outputBaseLabel}/{Photos, Videos, Archives}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton(onClick = onPickOutputBaseFolder) {
-                            Text("Change")
-                        }
-                        OutlinedButton(onClick = onOpenCompressedFolder) {
-                            Text("Open Folder")
-                        }
-                        if (settings.outputBaseTreeUri != null) {
-                            TextButton(onClick = onResetOutputBaseFolder) {
-                                Text("Reset")
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Originals policy",
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                    OriginalsPolicy.entries.forEach { policy ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onSelectOriginalsPolicy(policy) }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = settings.originalsPolicy == policy,
-                                onClick = { onSelectOriginalsPolicy(policy) }
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Column {
-                                Text(policy.title, style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    policy.shortHint,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-
-                    CompactSwitchRow(
-                        title = "Skip duplicates",
-                        hint = "Ignore identical files",
-                        checked = settings.skipDuplicatesByDefault,
-                        onCheckedChange = onToggleDefaultSkipDuplicates
-                    )
-
-                    OutlinedButton(
-                        onClick = { showTrashSheet = true },
-                        shape = AppCardDefaults.InnerShape
-                    ) {
-                        Icon(MyCompressIcons.Trash, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("7-Day Trash (${state.trashItems.size})")
-                    }
-                }
-            }
-
-            // 7. BACKUP & DIAGNOSTICS (Distinct Card #7)
-            item(key = "sec_backup_diagnostics", contentType = "settings_diagnostics_card") {
-                AppSectionCard(
-                    title = "Backup & Diagnostics",
-                    subtitle = "In-app updater, JSON backup & flight recorder",
-                    icon = MyCompressIcons.Settings
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "My Compressor v${state.update.installedVersionName} (${state.update.installedVersionCode})",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            val avail = state.update.availableUpdate
-                            val subtitle = when {
-                                !settings.checkUpdatesEnabled -> "Offline · zero network calls"
-                                avail != null && avail.versionCode > state.update.installedVersionCode ->
-                                    "v${avail.versionName} ready on Home"
-                                else -> "GitHub release channel"
-                            }
-                            Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        FilledTonalButton(
-                            onClick = onCheckUpdatesNow,
-                            enabled = settings.checkUpdatesEnabled && !state.update.isChecking
-                        ) {
-                            if (state.update.isChecking) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
-                                    strokeWidth = 2.dp
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Checking")
-                            } else {
-                                Text("Check now")
-                            }
-                        }
-                    }
-
-                    CompactSwitchRow(
-                        title = "Check for updates",
-                        hint = "Auto-check every 6h",
-                        checked = settings.checkUpdatesEnabled,
-                        onCheckedChange = onToggleCheckUpdates
-                    )
-
-                    CompactSwitchRow(
-                        title = "Notifications",
-                        hint = "Silent completion summary",
-                        checked = settings.notificationsEnabled,
-                        onCheckedChange = onToggleNotifications
-                    )
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton(
-                            onClick = onExportSettingsBackup,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Export Settings")
-                        }
-                        OutlinedButton(
-                            onClick = onImportSettingsBackup,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Import Settings")
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Crash Logs ($crashLogCount)",
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                            Text(
-                                text = if (crashLogCount == 0) "No crashes" else "Saved on device",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        TextButton(
-                            onClick = {
-                                ioScope.launch {
-                                    val (cnt, combined) = withContext(Dispatchers.IO) {
-                                        CrashReporter.getLogCount(context) to
-                                            CrashReporter.readCombinedLogs(context)
-                                    }
-                                    crashLogCount = cnt
-                                    crashLogPreviewText = combined
-                                    showCrashLogDialog = true
-                                }
-                            }
-                        ) {
-                            Text("View")
-                        }
-                        if (crashLogCount > 0) {
-                            FilledTonalButton(
-                                onClick = {
-                                    ioScope.launch {
-                                        val logs = withContext(Dispatchers.IO) {
-                                            CrashReporter.readCombinedLogs(context)
-                                        }
-                                        if (logs.isNotBlank()) onShareCrashLogs(logs)
-                                    }
-                                }
-                            ) {
-                                Text("Share")
-                            }
-                        }
-                    }
                 }
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * Distinct, GPU-only (`graphicsLayer`) staggered entrance animation per Settings section.
+ * Zero layout relayout frames — runs strictly in the Draw phase at locked 60fps.
+ */
 @Composable
-private fun AppearanceThemeBuilderCard(
-    settings: CompressSettings,
-    onSelectThemeMode: (AppThemeMode) -> Unit,
-    onSelectAccentPalette: (AccentPalette) -> Unit,
-    onPreviewCustomPrimaryColor: (Int) -> Unit,
-    onCommitCustomPrimaryColor: (Int) -> Unit,
-    onToggleUseCustomSurfaceTint: (Boolean) -> Unit,
-    onPreviewCustomSurfaceTintColor: (Int) -> Unit,
-    onCommitCustomSurfaceTintColor: (Int) -> Unit
+private fun SectionMotionBox(
+    style: SectionMotionStyle,
+    content: @Composable () -> Unit
 ) {
-    val activeAccentArgb = when (settings.accentPalette) {
-        AccentPalette.CUSTOM -> settings.customPrimaryArgb
-        else -> settings.accentPalette.swatchHex.toInt()
+    val progress = remember(style) { Animatable(0f) }
+    val density = LocalDensity.current
+    val slidePx = remember(density) { with(density) { 22.dp.toPx() } }
+
+    LaunchedEffect(style) {
+        if (progress.value < 1f) {
+            if (style.delayMs > 0L) delay(style.delayMs)
+            when (style) {
+                SectionMotionStyle.SCALE_POP,
+                SectionMotionStyle.SQUEEZE_UNFOLD -> {
+                    progress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow
+                        )
+                    )
+                }
+                SectionMotionStyle.COMPRESS_SETTLE -> {
+                    progress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 280, easing = LinearOutSlowInEasing)
+                    )
+                }
+                else -> {
+                    progress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 270, easing = FastOutSlowInEasing)
+                    )
+                }
+            }
+        }
     }
 
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                val p = progress.value.coerceIn(0f, 1f)
+                val inv = 1f - p
+                alpha = (0.18f + 0.82f * p).coerceIn(0f, 1f)
+                when (style) {
+                    SectionMotionStyle.SCALE_POP -> {
+                        val s = 0.94f + 0.06f * p
+                        scaleX = s
+                        scaleY = s
+                        transformOrigin = TransformOrigin(0.5f, 0f)
+                    }
+                    SectionMotionStyle.SLIDE_FROM_LEFT -> {
+                        translationX = -slidePx * inv
+                    }
+                    SectionMotionStyle.SLIDE_FROM_RIGHT -> {
+                        translationX = slidePx * inv
+                    }
+                    SectionMotionStyle.SQUEEZE_UNFOLD -> {
+                        scaleY = 0.88f + 0.12f * p
+                        translationY = -slidePx * 0.35f * inv
+                        transformOrigin = TransformOrigin(0.5f, 0f)
+                    }
+                    SectionMotionStyle.RISE_GLIDE -> {
+                        translationY = slidePx * inv
+                    }
+                    SectionMotionStyle.COMPRESS_SETTLE -> {
+                        scaleX = 0.93f + 0.07f * p
+                        translationY = slidePx * 0.45f * inv
+                    }
+                    SectionMotionStyle.CASCADE_DROP -> {
+                        val s = 0.96f + 0.04f * p
+                        scaleX = s
+                        scaleY = s
+                        translationY = -slidePx * 0.5f * inv
+                    }
+                }
+            }
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun CompactSettingsCard(
+    title: String,
+    subtitle: String? = null,
+    icon: ImageVector,
+    trailingHeader: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMedium
+                )
+            ),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.62f)),
+        shadowElevation = AppCardDefaults.ShadowElevation
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(9.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                    modifier = Modifier.size(30.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (trailingHeader != null) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    trailingHeader()
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            content()
+        }
+    }
+}
+
+@Composable
+private fun CompactSegmentedRow(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(11.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            options.forEachIndexed { idx, label ->
+                val selected = idx == selectedIndex
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        Color.Transparent
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onSelect(idx) }
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 1. APPEARANCE — Theme Mode (System / Light / Dark) + ONE Custom Accent Picker
+// ============================================================================
+
+@Composable
+private fun CompactAppearanceCard(
+    settings: CompressSettings,
+    onSelectThemeMode: (AppThemeMode) -> Unit,
+    onPreviewCustomPrimaryColor: (Int) -> Unit,
+    onCommitCustomPrimaryColor: (Int) -> Unit
+) {
+    val activeAccentArgb = settings.effectiveAccentArgb
     val initialHsv = remember(activeAccentArgb) { CustomThemeGenerator.argbToHsv(activeAccentArgb) }
     var hue by remember { mutableFloatStateOf(initialHsv.hue) }
-    var sat by remember { mutableFloatStateOf(initialHsv.saturation) }
-    var bri by remember { mutableFloatStateOf(initialHsv.value) }
+    var sat by remember { mutableFloatStateOf(initialHsv.saturation.coerceAtLeast(0.45f)) }
+    var bri by remember { mutableFloatStateOf(initialHsv.value.coerceIn(0.35f, 0.90f)) }
     var hexInput by remember { mutableStateOf(DataStoreSettingsGateway.formatHexRgb(activeAccentArgb)) }
+    var expandFineTune by rememberSaveable { mutableStateOf(false) }
 
-    // Sync sliders & hex text when user taps a starter preset or imports a backup,
-    // without clobbering hue when user drags saturation or brightness to 0.
     LaunchedEffect(activeAccentArgb) {
         val currentSliderArgb = CustomThemeGenerator.hsvToArgb(hue, sat, bri)
         if ((currentSliderArgb and 0x00FFFFFF) != (activeAccentArgb and 0x00FFFFFF)) {
@@ -749,96 +647,50 @@ private fun AppearanceThemeBuilderCard(
         }
     }
 
-    val initialSurfaceHsv = remember(settings.customSurfaceTintArgb) {
-        CustomThemeGenerator.argbToHsv(settings.customSurfaceTintArgb)
-    }
-    var surfHue by remember { mutableFloatStateOf(initialSurfaceHsv.hue) }
-    var surfSat by remember { mutableFloatStateOf(initialSurfaceHsv.saturation.coerceIn(0f, 0.50f)) }
-    var surfHexInput by remember {
-        mutableStateOf(DataStoreSettingsGateway.formatHexRgb(settings.customSurfaceTintArgb))
-    }
+    val liveColor = Color(CustomThemeGenerator.hsvToArgb(hue, sat, bri))
+    val modes = AppThemeMode.entries
 
-    LaunchedEffect(settings.customSurfaceTintArgb) {
-        val currentSurfArgb = CustomThemeGenerator.hsvToArgb(surfHue, surfSat, 0.96f)
-        if ((currentSurfArgb and 0x00FFFFFF) != (settings.customSurfaceTintArgb and 0x00FFFFFF)) {
-            val synced = CustomThemeGenerator.argbToHsv(settings.customSurfaceTintArgb)
-            surfHue = synced.hue
-            surfSat = synced.saturation.coerceIn(0f, 0.50f)
-            surfHexInput = DataStoreSettingsGateway.formatHexRgb(settings.customSurfaceTintArgb)
-        }
-    }
-
-    AppSectionCard(
+    CompactSettingsCard(
         title = "Appearance",
-        subtitle = "Theme mode & custom color builder",
-        icon = MyCompressIcons.Palette
-    ) {
-        Text(
-            text = "Theme mode",
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            AppThemeMode.entries.forEach { mode ->
-                FilterChip(
-                    selected = settings.themeMode == mode,
-                    onClick = { onSelectThemeMode(mode) },
-                    label = { Text(mode.label) }
-                )
-            }
-        }
-
-        Text(
-            text = "Starter presets (1-tap starting points)",
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            AccentPalette.entries.forEach { palette ->
-                val isSelected = settings.accentPalette == palette
-                val swatchColor = if (palette == AccentPalette.CUSTOM) {
-                    Color(DataStoreSettingsGateway.forceOpaqueArgb(settings.customPrimaryArgb))
-                } else {
-                    Color(palette.swatchHex)
+        subtitle = "${settings.themeMode.label} · Accent $hexInput",
+        icon = MyCompressIcons.Palette,
+        trailingHeader = {
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable { expandFineTune = !expandFineTune }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clip(CircleShape)
+                            .background(liveColor)
+                            .border(0.8.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = if (expandFineTune) "Done" else "Fine-tune",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
-                FilterChip(
-                    selected = isSelected,
-                    onClick = { onSelectAccentPalette(palette) },
-                    leadingIcon = {
-                        Box(
-                            modifier = Modifier
-                                .size(14.dp)
-                                .clip(CircleShape)
-                                .background(swatchColor)
-                                .border(
-                                    width = if (isSelected) 1.5.dp else 0.75.dp,
-                                    color = MaterialTheme.colorScheme.outline,
-                                    shape = CircleShape
-                                )
-                        )
-                    },
-                    label = { Text(palette.label) }
-                )
             }
         }
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-
-        // Custom Accent Color Builder (HSV Sliders + Hex Input + Live Contrast Preview)
-        Text(
-            text = "Create your own accent color",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold
+    ) {
+        CompactSegmentedRow(
+            options = modes.map { it.label },
+            selectedIndex = modes.indexOf(settings.themeMode).coerceAtLeast(0),
+            onSelect = { idx -> onSelectThemeMode(modes[idx]) }
         )
 
-        val livePickedColor = Color(CustomThemeGenerator.hsvToArgb(hue, sat, bri))
-
+        // Single unified Custom Accent Color Picker (1-drag rainbow Hue bar)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -846,290 +698,1020 @@ private fun AppearanceThemeBuilderCard(
         ) {
             Box(
                 modifier = Modifier
-                    .size(46.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(livePickedColor)
-                    .border(
-                        width = 1.dp,
-                        color = MaterialTheme.colorScheme.outline,
-                        shape = RoundedCornerShape(12.dp)
-                    )
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(liveColor)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
             )
+            Column(modifier = Modifier.weight(1f)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Brush.horizontalGradient(HUE_RAINBOW_STOPS))
+                )
+                Slider(
+                    value = hue,
+                    onValueChange = { nextHue ->
+                        hue = nextHue
+                        if (sat < 0.25f) sat = 0.72f
+                        if (bri < 0.25f) bri = 0.62f
+                        val argb = CustomThemeGenerator.hsvToArgb(hue, sat, bri)
+                        hexInput = DataStoreSettingsGateway.formatHexRgb(argb)
+                        onPreviewCustomPrimaryColor(argb)
+                    },
+                    onValueChangeFinished = {
+                        onCommitCustomPrimaryColor(CustomThemeGenerator.hsvToArgb(hue, sat, bri))
+                    },
+                    valueRange = 0f..360f,
+                    modifier = Modifier.height(28.dp)
+                )
+            }
+        }
 
-            OutlinedTextField(
-                value = hexInput,
-                onValueChange = { raw ->
-                    val filtered = buildString {
-                        val trimmed = raw.uppercase()
-                        if (trimmed.startsWith("#")) append('#')
-                        for (c in trimmed.removePrefix("#")) {
-                            if ((c in '0'..'9' || c in 'A'..'F') && length < 7) {
-                                if (isEmpty()) append('#')
-                                append(c)
+        AnimatedVisibility(
+            visible = expandFineTune,
+            enter = expandVertically(tween(200)) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = hexInput,
+                        onValueChange = { raw ->
+                            val filtered = buildString {
+                                val trimmed = raw.uppercase()
+                                if (trimmed.startsWith("#")) append('#')
+                                for (c in trimmed.removePrefix("#")) {
+                                    if ((c in '0'..'9' || c in 'A'..'F') && length < 7) {
+                                        if (isEmpty()) append('#')
+                                        append(c)
+                                    }
+                                }
                             }
-                        }
-                    }
-                    hexInput = filtered
-                    val cleanLen = filtered.removePrefix("#").length
-                    if (cleanLen == 6) {
-                        DataStoreSettingsGateway.parseHexRgbOrNull(filtered)?.let { parsedArgb ->
-                            val parsedHsv = CustomThemeGenerator.argbToHsv(parsedArgb)
-                            hue = parsedHsv.hue
-                            sat = parsedHsv.saturation
-                            bri = parsedHsv.value
-                            onCommitCustomPrimaryColor(parsedArgb)
-                        }
-                    }
-                },
-                label = { Text("Hex (#RRGGBB)") },
-                singleLine = true,
-                textStyle = TextStyle(
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp
-                ),
-                modifier = Modifier.weight(1f)
-            )
-
-            // Live readability preview pills demonstrating auto-derived onPrimary & onPrimaryContainer
-            Column(
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                horizontalAlignment = Alignment.End
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.primary
-                ) {
-                    Text(
-                        text = "Button",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                            hexInput = filtered
+                            if (filtered.removePrefix("#").length == 6) {
+                                DataStoreSettingsGateway.parseHexRgbOrNull(filtered)?.let { parsedArgb ->
+                                    val parsedHsv = CustomThemeGenerator.argbToHsv(parsedArgb)
+                                    hue = parsedHsv.hue
+                                    sat = parsedHsv.saturation
+                                    bri = parsedHsv.value
+                                    onCommitCustomPrimaryColor(parsedArgb)
+                                }
+                            }
+                        },
+                        label = { Text("Hex") },
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp
+                        ),
+                        modifier = Modifier.weight(1f)
                     )
+                    Column(modifier = Modifier.weight(1.25f)) {
+                        Text(
+                            text = "Sat ${(sat * 100f).roundToInt()}% · Bri ${(bri * 100f).roundToInt()}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Slider(
+                            value = sat,
+                            onValueChange = { nextSat ->
+                                sat = nextSat
+                                val argb = CustomThemeGenerator.hsvToArgb(hue, sat, bri)
+                                hexInput = DataStoreSettingsGateway.formatHexRgb(argb)
+                                onPreviewCustomPrimaryColor(argb)
+                            },
+                            onValueChangeFinished = {
+                                onCommitCustomPrimaryColor(CustomThemeGenerator.hsvToArgb(hue, sat, bri))
+                            },
+                            valueRange = 0.15f..1f,
+                            modifier = Modifier.height(26.dp)
+                        )
+                        Slider(
+                            value = bri,
+                            onValueChange = { nextBri ->
+                                bri = nextBri
+                                val argb = CustomThemeGenerator.hsvToArgb(hue, sat, bri)
+                                hexInput = DataStoreSettingsGateway.formatHexRgb(argb)
+                                onPreviewCustomPrimaryColor(argb)
+                            },
+                            onValueChangeFinished = {
+                                onCommitCustomPrimaryColor(CustomThemeGenerator.hsvToArgb(hue, sat, bri))
+                            },
+                            valueRange = 0.25f..0.95f,
+                            modifier = Modifier.height(26.dp)
+                        )
+                    }
                 }
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.primaryContainer
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 2. PHOTOS — Compact + Per-Quality & Live-Slider Real-Photo Savings Preview
+// ============================================================================
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CompactPhotosSettingsCard(
+    settings: CompressSettings,
+    samples: MediaSampleStats,
+    onSelectDefaultPreset: (QualityPreset) -> Unit,
+    onPreviewDefaultCustomQuality: (Int) -> Unit,
+    onCommitDefaultCustomQuality: (Int) -> Unit,
+    onSelectDefaultMaxResolution: (MaxResolution) -> Unit,
+    onSelectTargetPhotoSizeKb: (Int?) -> Unit,
+    onToggleDefaultTurboMode: (Boolean) -> Unit,
+    onToggleDefaultPngToWebp: (Boolean) -> Unit,
+    onToggleDefaultKeepExif: (Boolean) -> Unit
+) {
+    var qualitySlider by remember(settings.effectiveQuality) {
+        mutableFloatStateOf(settings.effectiveQuality.toFloat())
+    }
+    LaunchedEffect(settings.effectiveQuality) {
+        qualitySlider = settings.effectiveQuality.toFloat()
+    }
+    val liveQuality = qualitySlider.roundToInt().coerceIn(10, 100)
+
+    val liveEstimate = remember(
+        samples.samplePhotoBytes,
+        liveQuality,
+        settings.defaultMaxResolution,
+        settings.turboModeEnabled,
+        settings.targetPhotoSizeKb,
+        settings.calibratedMozJpegSavingRatioQ82,
+        settings.calibratedTurboSavingRatioQ82
+    ) {
+        SavingsEstimator.estimatePhotoSample(
+            samplePhotoBytes = samples.samplePhotoBytes,
+            quality = liveQuality,
+            maxResolution = settings.defaultMaxResolution,
+            turboModeEnabled = settings.turboModeEnabled,
+            targetPhotoSizeKb = settings.targetPhotoSizeKb,
+            settings = settings
+        )
+    }
+
+    val presets = remember {
+        listOf(
+            QualityPreset.ORIGINAL,
+            QualityPreset.HIGH,
+            QualityPreset.BALANCED,
+            QualityPreset.SMALL
+        )
+    }
+
+    CompactSettingsCard(
+        title = "Photos · Q$liveQuality%",
+        subtitle = "${settings.defaultPreset.label} · ${settings.defaultMaxResolution.label}",
+        icon = MyCompressIcons.Photo
+    ) {
+        LiveEstimateBanner(
+            estimate = liveEstimate,
+            unitName = "per photo",
+            sourceCaption = "Sampled from ${samples.photoSourceLabel}"
+        )
+
+        // Compact 2x2 grid showing exact per-preset savings preview for Original 95 / High 88 / Balanced 82 / Small 68
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            presets.chunked(2).forEach { rowPresets ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
-                        text = "Tonal",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
-                    )
+                    rowPresets.forEach { preset ->
+                        val est = remember(
+                            samples.samplePhotoBytes,
+                            preset,
+                            settings.defaultMaxResolution,
+                            settings.turboModeEnabled,
+                            settings.targetPhotoSizeKb,
+                            settings.calibratedMozJpegSavingRatioQ82,
+                            settings.calibratedTurboSavingRatioQ82
+                        ) {
+                            SavingsEstimator.estimatePhotoSample(
+                                samplePhotoBytes = samples.samplePhotoBytes,
+                                quality = preset.defaultQuality,
+                                maxResolution = settings.defaultMaxResolution,
+                                turboModeEnabled = settings.turboModeEnabled,
+                                targetPhotoSizeKb = settings.targetPhotoSizeKb,
+                                settings = settings
+                            )
+                        }
+                        val selected = settings.defaultPreset == preset && liveQuality == preset.defaultQuality
+                        PresetEstimateTile(
+                            title = "${preset.label} ${preset.defaultQuality}%",
+                            preview = "~${FormatUtils.formatBytes(est.beforeBytes)} → ~${FormatUtils.formatBytes(est.afterBytes)} · −${est.savedPercent}%",
+                            selected = selected,
+                            onClick = {
+                                qualitySlider = preset.defaultQuality.toFloat()
+                                onSelectDefaultPreset(preset)
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
 
-        // Hue Slider (0..360°)
-        GradientLabeledSlider(
-            label = "Hue",
-            valueLabel = "${hue.roundToInt()}°",
-            value = hue,
-            valueRange = 0f..360f,
-            gradientColors = HUE_RAINBOW_STOPS,
-            onValueChange = { nextHue ->
-                hue = nextHue
-                val argb = CustomThemeGenerator.hsvToArgb(hue, sat, bri)
-                hexInput = DataStoreSettingsGateway.formatHexRgb(argb)
-                onPreviewCustomPrimaryColor(argb)
-            },
-            onValueChangeFinished = {
-                onCommitCustomPrimaryColor(CustomThemeGenerator.hsvToArgb(hue, sat, bri))
+        // Custom quality slider with live 60fps preview updates
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Custom $liveQuality%",
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.width(76.dp)
+            )
+            Slider(
+                value = qualitySlider,
+                onValueChange = { next ->
+                    qualitySlider = next
+                    onPreviewDefaultCustomQuality(next.roundToInt())
+                },
+                onValueChangeFinished = {
+                    onCommitDefaultCustomQuality(qualitySlider.roundToInt())
+                },
+                valueRange = 10f..100f,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(28.dp)
+            )
+        }
+
+        // Compact single-row resolution selector
+        CompactSegmentedRow(
+            options = MaxResolution.entries.map { it.shortLabel },
+            selectedIndex = MaxResolution.entries.indexOf(settings.defaultMaxResolution).coerceAtLeast(0),
+            onSelect = { idx -> onSelectDefaultMaxResolution(MaxResolution.entries[idx]) }
+        )
+
+        // Compact single-row Max Photo Size + Engine toggles
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            CompressSettings.PHOTO_TARGET_SIZE_CHOICES_KB.forEach { (label, kb) ->
+                val chipText = if (kb == null) "Cap: Off" else "≤ $label"
+                FilterChip(
+                    selected = settings.targetPhotoSizeKb == kb,
+                    onClick = { onSelectTargetPhotoSizeKb(kb) },
+                    label = { Text(chipText, style = MaterialTheme.typography.labelSmall) }
+                )
             }
+            FilterChip(
+                selected = settings.turboModeEnabled,
+                onClick = { onToggleDefaultTurboMode(!settings.turboModeEnabled) },
+                label = { Text("Turbo 4×", style = MaterialTheme.typography.labelSmall) }
+            )
+            FilterChip(
+                selected = settings.convertPngToWebp,
+                onClick = { onToggleDefaultPngToWebp(!settings.convertPngToWebp) },
+                label = { Text("PNG→WebP", style = MaterialTheme.typography.labelSmall) }
+            )
+            FilterChip(
+                selected = settings.keepExif,
+                onClick = { onToggleDefaultKeepExif(!settings.keepExif) },
+                label = { Text("Keep EXIF", style = MaterialTheme.typography.labelSmall) }
+            )
+        }
+    }
+}
+
+// ============================================================================
+// 3. VIDEOS — Presets + Custom Bitrate Slider + Resolution + H.265/H.264 + Savings Preview
+// ============================================================================
+
+@Composable
+private fun CompactVideosSettingsCard(
+    settings: CompressSettings,
+    samples: MediaSampleStats,
+    onSelectVideoPreset: (VideoQualityPreset) -> Unit,
+    onPreviewVideoCustomBitrateKbps: (Int) -> Unit,
+    onCommitVideoCustomBitrateKbps: (Int) -> Unit,
+    onSelectVideoMaxResolution: (MaxResolution) -> Unit,
+    onSelectVideoCodec: (VideoCodec) -> Unit,
+    onToggleRemoveVideoAudio: (Boolean) -> Unit
+) {
+    val seedKbps = if (settings.videoPreset == VideoQualityPreset.CUSTOM) {
+        settings.videoCustomBitrateKbps
+    } else {
+        settings.videoPreset.base1080pHevcKbps
+    }
+    var bitrateSlider by remember(seedKbps, settings.videoPreset) {
+        mutableFloatStateOf(seedKbps.coerceIn(500, 16_000).toFloat())
+    }
+    val liveKbps = ((bitrateSlider.roundToInt() / 100) * 100).coerceIn(500, 16_000)
+
+    val liveVideoEstimate = remember(
+        samples.sampleVideoBytes,
+        samples.sampleVideoDurationMillis,
+        samples.sampleVideoWidth,
+        samples.sampleVideoHeight,
+        settings.videoPreset,
+        liveKbps,
+        settings.videoMaxResolution,
+        settings.preferHevcHardware,
+        settings.removeVideoAudio
+    ) {
+        SavingsEstimator.estimateVideoSample(
+            sampleVideoBytes = samples.sampleVideoBytes,
+            durationMillis = samples.sampleVideoDurationMillis,
+            srcWidth = samples.sampleVideoWidth,
+            srcHeight = samples.sampleVideoHeight,
+            videoPreset = settings.videoPreset,
+            customVideoBitrateKbps = if (settings.videoPreset == VideoQualityPreset.CUSTOM) liveKbps else null,
+            videoMaxResolution = settings.videoMaxResolution,
+            preferHevcHardware = settings.preferHevcHardware,
+            removeVideoAudio = settings.removeVideoAudio
+        )
+    }
+
+    val presetGrid = remember {
+        listOf(
+            VideoQualityPreset.ORIGINAL,
+            VideoQualityPreset.HIGH,
+            VideoQualityPreset.BALANCED,
+            VideoQualityPreset.SMALL
+        )
+    }
+
+    val headerDetail = if (settings.videoPreset == VideoQualityPreset.CUSTOM) {
+        String.format(Locale.US, "Custom %.1f Mbps", liveKbps / 1000f)
+    } else {
+        settings.videoPreset.label
+    }
+
+    CompactSettingsCard(
+        title = "Videos · $headerDetail",
+        subtitle = "${settings.videoCodec.label} · ${settings.videoMaxResolution.label}",
+        icon = MyCompressIcons.Video
+    ) {
+        LiveEstimateBanner(
+            estimate = liveVideoEstimate,
+            unitName = "per video",
+            sourceCaption = "Sampled from ${samples.videoSourceLabel} · ${settings.videoCodec.label}"
         )
 
-        // Saturation Slider (0..100%)
-        val satStart = remember(hue, bri) { Color(CustomThemeGenerator.hsvToArgb(hue, 0f, bri)) }
-        val satEnd = remember(hue, bri) { Color(CustomThemeGenerator.hsvToArgb(hue, 1f, bri)) }
-        GradientLabeledSlider(
-            label = "Saturation",
-            valueLabel = "${(sat * 100f).roundToInt()}%",
-            value = sat,
-            valueRange = 0f..1f,
-            gradientColors = listOf(satStart, satEnd),
-            onValueChange = { nextSat ->
-                sat = nextSat
-                val argb = CustomThemeGenerator.hsvToArgb(hue, sat, bri)
-                hexInput = DataStoreSettingsGateway.formatHexRgb(argb)
-                onPreviewCustomPrimaryColor(argb)
-            },
-            onValueChangeFinished = {
-                onCommitCustomPrimaryColor(CustomThemeGenerator.hsvToArgb(hue, sat, bri))
-            }
-        )
-
-        // Brightness / Value Slider (0..100%)
-        val briEnd = remember(hue, sat) { Color(CustomThemeGenerator.hsvToArgb(hue, sat, 1f)) }
-        GradientLabeledSlider(
-            label = "Brightness",
-            valueLabel = "${(bri * 100f).roundToInt()}%",
-            value = bri,
-            valueRange = 0f..1f,
-            gradientColors = listOf(Color(0xFF0A0A0A), briEnd),
-            onValueChange = { nextBri ->
-                bri = nextBri
-                val argb = CustomThemeGenerator.hsvToArgb(hue, sat, bri)
-                hexInput = DataStoreSettingsGateway.formatHexRgb(argb)
-                onPreviewCustomPrimaryColor(argb)
-            },
-            onValueChangeFinished = {
-                onCommitCustomPrimaryColor(CustomThemeGenerator.hsvToArgb(hue, sat, bri))
-            }
-        )
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-
-        // Optional Custom Background & Card Surface Tint
-        CompactSwitchRow(
-            title = "Custom background & surface tint",
-            hint = "Tint page & cards independently in Light & Dark modes",
-            checked = settings.useCustomSurfaceTint,
-            onCheckedChange = onToggleUseCustomSurfaceTint
-        )
-
-        if (settings.useCustomSurfaceTint) {
-            val liveSurfColor = Color(CustomThemeGenerator.hsvToArgb(surfHue, surfSat, 0.94f))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.background,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier.size(42.dp)
+        // 2x2 Video Quality Presets with per-option estimated savings
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            presetGrid.chunked(2).forEach { rowPresets ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .background(liveSurfColor)
+                    rowPresets.forEach { preset ->
+                        val est = remember(
+                            samples.sampleVideoBytes,
+                            samples.sampleVideoDurationMillis,
+                            samples.sampleVideoWidth,
+                            samples.sampleVideoHeight,
+                            preset,
+                            settings.videoMaxResolution,
+                            settings.preferHevcHardware,
+                            settings.removeVideoAudio
+                        ) {
+                            SavingsEstimator.estimateVideoSample(
+                                sampleVideoBytes = samples.sampleVideoBytes,
+                                durationMillis = samples.sampleVideoDurationMillis,
+                                srcWidth = samples.sampleVideoWidth,
+                                srcHeight = samples.sampleVideoHeight,
+                                videoPreset = preset,
+                                customVideoBitrateKbps = null,
+                                videoMaxResolution = settings.videoMaxResolution,
+                                preferHevcHardware = settings.preferHevcHardware,
+                                removeVideoAudio = settings.removeVideoAudio
+                            )
+                        }
+                        val mbpsTag = String.format(Locale.US, "%.1fM", preset.base1080pHevcKbps / 1000f)
+                        PresetEstimateTile(
+                            title = "${preset.label} ($mbpsTag)",
+                            preview = "~${FormatUtils.formatBytes(est.beforeBytes)} → ~${FormatUtils.formatBytes(est.afterBytes)} · −${est.savedPercent}%",
+                            selected = settings.videoPreset == preset,
+                            onClick = {
+                                bitrateSlider = preset.base1080pHevcKbps.toFloat()
+                                onSelectVideoPreset(preset)
+                            },
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
-                OutlinedTextField(
-                    value = surfHexInput,
-                    onValueChange = { raw ->
-                        val filtered = buildString {
-                            val trimmed = raw.uppercase()
-                            if (trimmed.startsWith("#")) append('#')
-                            for (c in trimmed.removePrefix("#")) {
-                                if ((c in '0'..'9' || c in 'A'..'F') && length < 7) {
-                                    if (isEmpty()) append('#')
-                                    append(c)
-                                }
-                            }
-                        }
-                        surfHexInput = filtered
-                        if (filtered.removePrefix("#").length == 6) {
-                            DataStoreSettingsGateway.parseHexRgbOrNull(filtered)?.let { parsed ->
-                                val parsedHsv = CustomThemeGenerator.argbToHsv(parsed)
-                                surfHue = parsedHsv.hue
-                                surfSat = parsedHsv.saturation.coerceIn(0f, 0.50f)
-                                onCommitCustomSurfaceTintColor(parsed)
-                            }
-                        }
-                    },
-                    label = { Text("Surface Tint Hex") },
-                    singleLine = true,
-                    textStyle = TextStyle(
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp
-                    ),
-                    modifier = Modifier.weight(1f)
-                )
             }
+        }
 
-            GradientLabeledSlider(
-                label = "Surface Hue",
-                valueLabel = "${surfHue.roundToInt()}°",
-                value = surfHue,
-                valueRange = 0f..360f,
-                gradientColors = HUE_RAINBOW_STOPS,
-                onValueChange = { nextH ->
-                    surfHue = nextH
-                    val argb = CustomThemeGenerator.hsvToArgb(surfHue, surfSat, 0.94f)
-                    surfHexInput = DataStoreSettingsGateway.formatHexRgb(argb)
-                    onPreviewCustomSurfaceTintColor(argb)
-                },
-                onValueChangeFinished = {
-                    onCommitCustomSurfaceTintColor(CustomThemeGenerator.hsvToArgb(surfHue, surfSat, 0.94f))
-                }
+        // Custom Bitrate Slider updating savings live
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = String.format(Locale.US, "%.1f Mbps", liveKbps / 1000f),
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.width(76.dp)
             )
-
-            val tintStart = remember { Color(0xFFF4F4F4) }
-            val tintEnd = remember(surfHue) { Color(CustomThemeGenerator.hsvToArgb(surfHue, 0.50f, 0.92f)) }
-            GradientLabeledSlider(
-                label = "Tint Strength",
-                valueLabel = "${(surfSat * 200f).roundToInt()}%",
-                value = surfSat,
-                valueRange = 0f..0.50f,
-                gradientColors = listOf(tintStart, tintEnd),
-                onValueChange = { nextS ->
-                    surfSat = nextS
-                    val argb = CustomThemeGenerator.hsvToArgb(surfHue, surfSat, 0.94f)
-                    surfHexInput = DataStoreSettingsGateway.formatHexRgb(argb)
-                    onPreviewCustomSurfaceTintColor(argb)
+            Slider(
+                value = bitrateSlider,
+                onValueChange = { next ->
+                    bitrateSlider = next
+                    val snapped = ((next.roundToInt() / 100) * 100).coerceIn(500, 16_000)
+                    onPreviewVideoCustomBitrateKbps(snapped)
                 },
                 onValueChangeFinished = {
-                    onCommitCustomSurfaceTintColor(CustomThemeGenerator.hsvToArgb(surfHue, surfSat, 0.94f))
-                }
+                    val snapped = ((bitrateSlider.roundToInt() / 100) * 100).coerceIn(500, 16_000)
+                    onCommitVideoCustomBitrateKbps(snapped)
+                },
+                valueRange = 500f..16_000f,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(28.dp)
+            )
+        }
+
+        // Video Resolution options (1 compact segmented row)
+        CompactSegmentedRow(
+            options = MaxResolution.entries.map { it.shortLabel },
+            selectedIndex = MaxResolution.entries.indexOf(settings.videoMaxResolution).coerceAtLeast(0),
+            onSelect = { idx -> onSelectVideoMaxResolution(MaxResolution.entries[idx]) }
+        )
+
+        // Codec choice (H.265 vs H.264) with per-codec savings delta + Mute Audio chip
+        val h265Est = remember(
+            samples.sampleVideoBytes,
+            samples.sampleVideoDurationMillis,
+            settings.videoPreset,
+            liveKbps,
+            settings.videoMaxResolution,
+            settings.removeVideoAudio
+        ) {
+            SavingsEstimator.estimateVideoSample(
+                sampleVideoBytes = samples.sampleVideoBytes,
+                durationMillis = samples.sampleVideoDurationMillis,
+                srcWidth = samples.sampleVideoWidth,
+                srcHeight = samples.sampleVideoHeight,
+                videoPreset = settings.videoPreset,
+                customVideoBitrateKbps = if (settings.videoPreset == VideoQualityPreset.CUSTOM) liveKbps else null,
+                videoMaxResolution = settings.videoMaxResolution,
+                preferHevcHardware = true,
+                removeVideoAudio = settings.removeVideoAudio
+            )
+        }
+        val h264Est = remember(
+            samples.sampleVideoBytes,
+            samples.sampleVideoDurationMillis,
+            settings.videoPreset,
+            liveKbps,
+            settings.videoMaxResolution,
+            settings.removeVideoAudio
+        ) {
+            SavingsEstimator.estimateVideoSample(
+                sampleVideoBytes = samples.sampleVideoBytes,
+                durationMillis = samples.sampleVideoDurationMillis,
+                srcWidth = samples.sampleVideoWidth,
+                srcHeight = samples.sampleVideoHeight,
+                videoPreset = settings.videoPreset,
+                customVideoBitrateKbps = if (settings.videoPreset == VideoQualityPreset.CUSTOM) liveKbps else null,
+                videoMaxResolution = settings.videoMaxResolution,
+                preferHevcHardware = false,
+                removeVideoAudio = settings.removeVideoAudio
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            CompactSegmentedRow(
+                options = listOf(
+                    "H.265 (−${h265Est.savedPercent}%)",
+                    "H.264 (−${h264Est.savedPercent}%)"
+                ),
+                selectedIndex = if (settings.preferHevcHardware) 0 else 1,
+                onSelect = { idx ->
+                    onSelectVideoCodec(if (idx == 0) VideoCodec.HEVC_H265 else VideoCodec.AVC_H264)
+                },
+                modifier = Modifier.weight(1f)
+            )
+            FilterChip(
+                selected = settings.removeVideoAudio,
+                onClick = { onToggleRemoveVideoAudio(!settings.removeVideoAudio) },
+                label = { Text("Mute", style = MaterialTheme.typography.labelSmall) }
             )
         }
     }
 }
 
 @Composable
-private fun GradientLabeledSlider(
-    label: String,
-    valueLabel: String,
-    value: Float,
-    valueRange: ClosedFloatingPointRange<Float>,
-    gradientColors: List<Color>,
-    onValueChange: (Float) -> Unit,
-    onValueChangeFinished: () -> Unit
+private fun LiveEstimateBanner(
+    estimate: SingleMediaEstimate,
+    unitName: String,
+    sourceCaption: String
 ) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.62f),
+        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)) {
             Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                text = "~${FormatUtils.formatBytes(estimate.beforeBytes)} → ~${FormatUtils.formatBytes(estimate.afterBytes)} $unitName · saves ~${estimate.savedPercent}%",
+                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = valueLabel,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary
+                text = sourceCaption,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
-        Spacer(modifier = Modifier.height(3.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(10.dp)
-                .clip(RoundedCornerShape(50))
-                .background(Brush.horizontalGradient(gradientColors))
-                .border(
-                    width = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant,
-                    shape = RoundedCornerShape(50)
-                )
+    }
+}
+
+@Composable
+private fun PresetEstimateTile(
+    title: String,
+    preview: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(11.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(11.dp),
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+        },
+        border = BorderStroke(
+            width = if (selected) 1.4.dp else 0.8.dp,
+            color = if (selected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+            }
         )
-        Slider(
-            value = value,
-            onValueChange = onValueChange,
-            onValueChangeFinished = onValueChangeFinished,
-            valueRange = valueRange
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = preview,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFeatureSettings = "tnum",
+                    fontSize = 10.5.sp
+                ),
+                color = if (selected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+// ============================================================================
+// 4. ARCHIVES — Compact Zstd Level + Output Container
+// ============================================================================
+
+@Composable
+private fun CompactArchivesSettingsCard(
+    settings: CompressSettings,
+    onArchiveLevelChange: (Int) -> Unit,
+    onSelectArchiveFormat: (ArchiveFormat) -> Unit
+) {
+    var zstdSlider by remember(settings.archiveLevel) {
+        mutableFloatStateOf(settings.archiveLevel.toFloat())
+    }
+    LaunchedEffect(settings.archiveLevel) {
+        zstdSlider = settings.archiveLevel.toFloat()
+    }
+    val liveLevel = zstdSlider.roundToInt().coerceIn(1, 19)
+    val estPct = remember(liveLevel, settings.archiveFormat) {
+        when (settings.archiveFormat) {
+            ArchiveFormat.ZIP_FALLBACK -> 48
+            else -> ((0.55f + (liveLevel - 3) * 0.008f).coerceIn(0.48f, 0.72f) * 100f).roundToInt()
+        }
+    }
+
+    CompactSettingsCard(
+        title = "Archives · Zstd L$liveLevel",
+        subtitle = "Lossless ${settings.archiveFormat.label} · saves ~$estPct% on docs & logs",
+        icon = MyCompressIcons.ArchiveFile
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Level $liveLevel",
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.width(64.dp)
+            )
+            Slider(
+                value = zstdSlider,
+                onValueChange = { zstdSlider = it },
+                onValueChangeFinished = { onArchiveLevelChange(zstdSlider.roundToInt()) },
+                valueRange = 1f..19f,
+                steps = 17,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(28.dp)
+            )
+        }
+        CompactSegmentedRow(
+            options = ArchiveFormat.entries.map { it.label },
+            selectedIndex = ArchiveFormat.entries.indexOf(settings.archiveFormat).coerceAtLeast(0),
+            onSelect = { idx -> onSelectArchiveFormat(ArchiveFormat.entries[idx]) }
         )
+    }
+}
+
+// ============================================================================
+// 5. AUTO-COMPRESS — Compact Folder Watcher + 1-Row Schedule & Battery Pills
+// ============================================================================
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CompactAutoCompressCard(
+    state: MyCompressUiState,
+    onAddWatchedFolder: () -> Unit,
+    onToggleWatchedFolder: (String, Boolean) -> Unit,
+    onRemoveWatchedFolder: (String) -> Unit,
+    onToggleAutoChargingOnly: (Boolean) -> Unit,
+    onToggleAutoIdleOnly: (Boolean) -> Unit,
+    onRequestBatteryOptimizationExemption: () -> Unit
+) {
+    val settings = state.settings
+    CompactSettingsCard(
+        title = "Auto-Compress",
+        subtitle = if (state.watchedFolders.isEmpty()) {
+            "Watch folders for new media in background"
+        } else {
+            "${state.watchedFolders.count { it.enabled }} active watched folder(s)"
+        },
+        icon = MyCompressIcons.Folder,
+        trailingHeader = {
+            FilledTonalButton(
+                onClick = onAddWatchedFolder,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.height(32.dp)
+            ) {
+                Text("+ Folder", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    ) {
+        AnimatedVisibility(visible = state.watchedFolders.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                state.watchedFolders.forEach { folder ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = folder.displayName,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${folder.autoCompressedCount} files · ${FormatUtils.formatBytes(folder.totalSavedBytes)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = folder.enabled,
+                                onCheckedChange = { onToggleWatchedFolder(folder.id, it) }
+                            )
+                            TextButton(onClick = { onRemoveWatchedFolder(folder.id) }) {
+                                Text("Remove", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            FilterChip(
+                selected = settings.autoChargingOnly,
+                onClick = { onToggleAutoChargingOnly(!settings.autoChargingOnly) },
+                label = { Text("Charging only", style = MaterialTheme.typography.labelSmall) }
+            )
+            FilterChip(
+                selected = settings.autoIdleOnly,
+                onClick = { onToggleAutoIdleOnly(!settings.autoIdleOnly) },
+                label = { Text("Idle only", style = MaterialTheme.typography.labelSmall) }
+            )
+            FilterChip(
+                selected = state.isBatteryOptimizationIgnored,
+                onClick = {
+                    if (!state.isBatteryOptimizationIgnored) {
+                        onRequestBatteryOptimizationExemption()
+                    }
+                },
+                label = {
+                    Text(
+                        text = if (state.isBatteryOptimizationIgnored) "Battery: Unrestricted" else "Allow Background",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            )
+        }
+    }
+}
+
+// ============================================================================
+// 6. SAFETY, DESTINATION & TRASH — Compact 3-Segment Policy + Folder + Trash
+// ============================================================================
+
+@Composable
+private fun CompactSafetyAndTrashCard(
+    state: MyCompressUiState,
+    onPickOutputBaseFolder: () -> Unit,
+    onResetOutputBaseFolder: () -> Unit,
+    onOpenCompressedFolder: () -> Unit,
+    onSelectOriginalsPolicy: (OriginalsPolicy) -> Unit,
+    onToggleDefaultSkipDuplicates: (Boolean) -> Unit,
+    onOpenTrashSheet: () -> Unit,
+    onEmptyTrash: () -> Unit
+) {
+    val settings = state.settings
+    val policies = OriginalsPolicy.entries
+
+    CompactSettingsCard(
+        title = "Safety & Destination",
+        subtitle = settings.outputBaseLabel,
+        icon = MyCompressIcons.ShieldCheck
+    ) {
+        // Destination folder row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = "${settings.outputBaseLabel}/",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            FilledTonalButton(
+                onClick = onPickOutputBaseFolder,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.height(30.dp)
+            ) {
+                Text("Change", style = MaterialTheme.typography.labelSmall)
+            }
+            OutlinedButton(
+                onClick = onOpenCompressedFolder,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.height(30.dp)
+            ) {
+                Text("Open", style = MaterialTheme.typography.labelSmall)
+            }
+            if (settings.outputBaseTreeUri != null) {
+                TextButton(
+                    onClick = onResetOutputBaseFolder,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                    modifier = Modifier.height(30.dp)
+                ) {
+                    Text("Reset", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+
+        // Originals policy 3-segment compact bar + animated 1-line hint
+        CompactSegmentedRow(
+            options = policies.map { it.shortLabel },
+            selectedIndex = policies.indexOf(settings.originalsPolicy).coerceAtLeast(0),
+            onSelect = { idx -> onSelectOriginalsPolicy(policies[idx]) }
+        )
+        AnimatedContent(
+            targetState = settings.originalsPolicy.shortHint,
+            transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(110)) },
+            label = "policyHint"
+        ) { hint ->
+            Text(
+                text = hint,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        // Skip duplicates + Trash actions on 1 compact row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            FilterChip(
+                selected = settings.skipDuplicatesByDefault,
+                onClick = { onToggleDefaultSkipDuplicates(!settings.skipDuplicatesByDefault) },
+                label = { Text("Skip Duplicates", style = MaterialTheme.typography.labelSmall) }
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            OutlinedButton(
+                onClick = onOpenTrashSheet,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.height(32.dp)
+            ) {
+                Icon(MyCompressIcons.Trash, contentDescription = null, modifier = Modifier.size(14.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Trash (${state.trashItems.size})", style = MaterialTheme.typography.labelSmall)
+            }
+            if (state.trashItems.isNotEmpty()) {
+                TextButton(
+                    onClick = onEmptyTrash,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                    modifier = Modifier.height(32.dp)
+                ) {
+                    Text(
+                        text = "Empty",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 7. UPDATES, BACKUP & DIAGNOSTICS — Compact Updater, JSON Backup & Logs
+// ============================================================================
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CompactBackupDiagnosticsCard(
+    state: MyCompressUiState,
+    crashLogCount: Int,
+    onToggleCheckUpdates: (Boolean) -> Unit,
+    onCheckUpdatesNow: () -> Unit,
+    onToggleNotifications: (Boolean) -> Unit,
+    onExportSettingsBackup: () -> Unit,
+    onImportSettingsBackup: () -> Unit,
+    onClearHistory: () -> Unit,
+    onViewCrashLogs: () -> Unit,
+    onShareCrashLogsNow: () -> Unit
+) {
+    val settings = state.settings
+    val avail = state.update.availableUpdate
+    val updateHint = when {
+        !settings.checkUpdatesEnabled -> "Offline · zero network calls"
+        avail != null && avail.versionCode > state.update.installedVersionCode ->
+            "v${avail.versionName} ready on Home"
+        else -> "GitHub release channel"
+    }
+
+    CompactSettingsCard(
+        title = "My Compressor v${state.update.installedVersionName}",
+        subtitle = "Build ${state.update.installedVersionCode} · $updateHint",
+        icon = MyCompressIcons.Settings,
+        trailingHeader = {
+            FilledTonalButton(
+                onClick = onCheckUpdatesNow,
+                enabled = settings.checkUpdatesEnabled && !state.update.isChecking,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.height(30.dp)
+            ) {
+                if (state.update.isChecking) {
+                    CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.8.dp)
+                } else {
+                    Text("Check", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    ) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            FilterChip(
+                selected = settings.checkUpdatesEnabled,
+                onClick = { onToggleCheckUpdates(!settings.checkUpdatesEnabled) },
+                label = { Text("Auto-Update Check", style = MaterialTheme.typography.labelSmall) }
+            )
+            FilterChip(
+                selected = settings.notificationsEnabled,
+                onClick = { onToggleNotifications(!settings.notificationsEnabled) },
+                label = { Text("Notifications", style = MaterialTheme.typography.labelSmall) }
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            FilledTonalButton(
+                onClick = onExportSettingsBackup,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(32.dp)
+            ) {
+                Text("Export JSON", style = MaterialTheme.typography.labelSmall)
+            }
+            OutlinedButton(
+                onClick = onImportSettingsBackup,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(32.dp)
+            ) {
+                Text("Import JSON", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = "Logs ($crashLogCount) · History (${state.recentHistory.size})",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f)
+            )
+            if (state.recentHistory.isNotEmpty()) {
+                TextButton(
+                    onClick = onClearHistory,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                    modifier = Modifier.height(28.dp)
+                ) {
+                    Text("Clear History", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            TextButton(
+                onClick = onViewCrashLogs,
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                modifier = Modifier.height(28.dp)
+            ) {
+                Text("View Logs", style = MaterialTheme.typography.labelSmall)
+            }
+            if (crashLogCount > 0) {
+                TextButton(
+                    onClick = onShareCrashLogsNow,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                    modifier = Modifier.height(28.dp)
+                ) {
+                    Text("Share", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
     }
 }

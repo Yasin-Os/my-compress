@@ -18,6 +18,8 @@ import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
 import com.yasin.mycompress.ui.contract.CompressJobOptions
 import com.yasin.mycompress.ui.contract.MaxResolution
+import com.yasin.mycompress.ui.contract.QualityPreset
+import com.yasin.mycompress.ui.contract.VideoQualityPreset
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -114,11 +116,12 @@ class VideoCompressionEngine(
         tempOutputFile: File,
         onProgressPercent: ((Int) -> Unit)? = null
     ): VideoEncodeResult {
+        onProgressPercent?.invoke(4)
         val probed = probeVideo(sourceUri, sourceSizeBytes)
         val (targetW, targetH) = computeTargetDimensions(
             srcW = probed.displayWidth,
             srcH = probed.displayHeight,
-            maxResolution = options.maxResolution
+            maxResolution = options.videoMaxResolution
         )
         val hevcBitrateBps = computeTargetVideoBitrateBps(
             probed = probed,
@@ -136,12 +139,14 @@ class VideoCompressionEngine(
                     videoMimeType = MimeTypes.VIDEO_H265,
                     targetHeightPx = if (targetH < probed.displayHeight) targetH else null,
                     targetBitrateBps = hevcBitrateBps,
+                    removeAudio = options.removeVideoAudio,
                     onProgressPercent = onProgressPercent
                 )
             }
             if (hevcAttempt.isSuccess && tempOutputFile.exists() && tempOutputFile.length() > 256L) {
+                val suffix = if (options.removeVideoAudio) " (Muted)" else ""
                 return VideoEncodeResult(
-                    engineLabel = "Media3 HW H.265",
+                    engineLabel = "Media3 HW H.265$suffix",
                     width = targetW,
                     height = targetH,
                     bytesWritten = tempOutputFile.length()
@@ -153,7 +158,7 @@ class VideoCompressionEngine(
             }
         }
 
-        // Automatic hardware H.264/AVC fallback
+        // Direct H.264/AVC selection or automatic fallback when HEVC hardware encode is unavailable
         tempOutputFile.delete()
         val avcBitrateBps = computeTargetVideoBitrateBps(
             probed = probed,
@@ -168,11 +173,13 @@ class VideoCompressionEngine(
             videoMimeType = MimeTypes.VIDEO_H264,
             targetHeightPx = if (targetH < probed.displayHeight) targetH else null,
             targetBitrateBps = avcBitrateBps,
+            removeAudio = options.removeVideoAudio,
             onProgressPercent = onProgressPercent
         )
 
+        val suffix = if (options.removeVideoAudio) " (Muted)" else ""
         return VideoEncodeResult(
-            engineLabel = "Media3 HW H.264",
+            engineLabel = "Media3 HW H.264$suffix",
             width = targetW,
             height = targetH,
             bytesWritten = tempOutputFile.length()
@@ -220,6 +227,7 @@ class VideoCompressionEngine(
         videoMimeType: String,
         targetHeightPx: Int?,
         targetBitrateBps: Int,
+        removeAudio: Boolean,
         onProgressPercent: ((Int) -> Unit)?
     ) = withContext(Dispatchers.Main) {
         val videoSettings = VideoEncoderSettings.Builder()
@@ -238,6 +246,7 @@ class VideoCompressionEngine(
         }
 
         val editedItem = EditedMediaItem.Builder(MediaItem.fromUri(sourceUri))
+            .setRemoveAudio(removeAudio)
             .setEffects(Effects(emptyList(), videoEffects))
             .build()
 
@@ -246,6 +255,7 @@ class VideoCompressionEngine(
             val listener = object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                     progressJob?.cancel()
+                    onProgressPercent?.invoke(94)
                     if (cont.isActive) cont.resume(exportResult)
                 }
 
@@ -259,24 +269,32 @@ class VideoCompressionEngine(
                 }
             }
 
-            val transformer = Transformer.Builder(context)
+            val transformerBuilder = Transformer.Builder(context)
                 .setVideoMimeType(videoMimeType)
-                .setAudioMimeType(MimeTypes.AUDIO_AAC)
                 .setEncoderFactory(encoderFactory)
                 .addListener(listener)
-                .build()
+            if (!removeAudio) {
+                transformerBuilder.setAudioMimeType(MimeTypes.AUDIO_AAC)
+            }
+            val transformer = transformerBuilder.build()
 
             transformer.start(editedItem, tempOutputFile.absolutePath)
 
             if (onProgressPercent != null) {
                 progressJob = launch {
                     val holder = ProgressHolder()
+                    var lastReported = 4
                     while (isActive && cont.isActive) {
                         val state = transformer.getProgress(holder)
                         if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
-                            onProgressPercent(holder.progress.coerceIn(0, 99))
+                            val mapped = (4 + (holder.progress.coerceIn(0, 99) * 89) / 99)
+                                .coerceIn(lastReported, 93)
+                            if (mapped > lastReported) {
+                                lastReported = mapped
+                                onProgressPercent(mapped)
+                            }
                         }
-                        delay(250L)
+                        delay(100L)
                     }
                 }
             }
@@ -310,35 +328,48 @@ class VideoCompressionEngine(
         options: CompressJobOptions,
         isHevc: Boolean
     ): Int {
-        // Reserve audio stream budget (~64–96 kbps) so total MP4 (video + AAC audio) stays under source bitrate
-        val audioReserveBps = minOf(96_000, probed.sourceBitrateBps / 4)
+        // Reserve audio stream budget (~64–96 kbps) unless audio is stripped so total MP4 stays under source bitrate
+        val audioReserveBps = if (options.removeVideoAudio) {
+            0
+        } else {
+            minOf(96_000, probed.sourceBitrateBps / 4)
+        }
         val sourceVideoBudgetBps = (probed.sourceBitrateBps - audioReserveBps).coerceAtLeast(64_000)
 
-        options.customVideoBitrateKbps?.let { kbps ->
-            val requested = kbps.coerceIn(150, 50_000) * 1000
-            // Even with a custom preset chip, never exceed source video budget
+        val effectiveCustomKbps = options.customVideoBitrateKbps
+            ?: if (options.videoPreset == VideoQualityPreset.CUSTOM) {
+                VideoQualityPreset.CUSTOM.base1080pHevcKbps
+            } else {
+                null
+            }
+        if (effectiveCustomKbps != null && effectiveCustomKbps > 0) {
+            val requested = effectiveCustomKbps.coerceIn(150, 50_000) * 1000
+            // Even with a custom bitrate slider, never exceed source video budget
             return minOf(requested, (sourceVideoBudgetBps * 0.92).toInt().coerceAtLeast(64_000))
         }
 
-        val q = options.quality.coerceIn(10, 100)
-        val pixelsRatio = (targetW.toDouble() * targetH.toDouble()) / (1920.0 * 1080.0)
-        val base1080pHevcBps = when {
-            q >= 93 -> 8_500_000
-            q >= 86 -> 5_600_000
-            q >= 78 -> 4_000_000
-            q >= 65 -> 2_200_000
-            else -> (1_000_000 + (q * 18_000))
+        val activePreset = if (options.videoPreset == VideoQualityPreset.BALANCED &&
+            options.preset != QualityPreset.BALANCED &&
+            options.preset != QualityPreset.CUSTOM
+        ) {
+            // Respect photo-preset-only callers when videoPreset was left at its default
+            when (options.preset) {
+                QualityPreset.ORIGINAL -> VideoQualityPreset.ORIGINAL
+                QualityPreset.HIGH -> VideoQualityPreset.HIGH
+                QualityPreset.SMALL -> VideoQualityPreset.SMALL
+                else -> VideoQualityPreset.BALANCED
+            }
+        } else {
+            options.videoPreset
         }
+
+        val pixelsRatio = (targetW.toDouble() * targetH.toDouble()) / (1920.0 * 1080.0)
+        val base1080pHevcBps = activePreset.base1080pHevcKbps * 1000
         val codecMultiplier = if (isHevc) 1.0 else 1.25
         val resolutionScaled = (base1080pHevcBps * pixelsRatio.coerceIn(0.10, 4.2) * codecMultiplier).toInt()
 
         // Strictly cap Auto bitrate below source video budget so small already-compressed videos never bloat
-        val maxFractionOfSource = when {
-            q >= 93 -> 0.80
-            q >= 86 -> 0.64
-            q >= 78 -> 0.50
-            else -> 0.36
-        }
+        val maxFractionOfSource = activePreset.maxSourceFraction.toDouble()
         val sourceCapped = (sourceVideoBudgetBps * maxFractionOfSource).toInt().coerceAtLeast(64_000)
         return minOf(resolutionScaled, sourceCapped).coerceIn(64_000, 45_000_000)
     }

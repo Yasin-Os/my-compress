@@ -19,6 +19,7 @@ import com.yasin.mycompress.ui.contract.MaxResolution
 import com.yasin.mycompress.ui.contract.OriginalsPolicy
 import com.yasin.mycompress.ui.contract.QualityPreset
 import com.yasin.mycompress.ui.contract.SettingsGateway
+import com.yasin.mycompress.ui.contract.VideoQualityPreset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -102,6 +103,15 @@ class DataStoreSettingsGateway(
                 CompressSettings.DEFAULT_CUSTOM_PRIMARY_ARGB
             }
 
+            val storedVideoPreset = prefs[KEY_VIDEO_PRESET]
+                ?.let { runCatching { VideoQualityPreset.valueOf(it) }.getOrNull() }
+            // Seamless v0.5 -> v0.6 migration: a legacy custom bitrate becomes the CUSTOM video preset.
+            val migratedVideoPreset = storedVideoPreset
+                ?: if (rawVideoBitrate > 0) VideoQualityPreset.CUSTOM else VideoQualityPreset.BALANCED
+            val storedVideoCustomKbps = prefs[KEY_VIDEO_CUSTOM_BITRATE]
+                ?: if (rawVideoBitrate > 0) rawVideoBitrate else 4_000
+            val rawTargetKb = prefs[KEY_TARGET_PHOTO_SIZE_KB] ?: -1
+
             CompressSettings(
                 themeMode = prefs[KEY_THEME_MODE]
                     ?.let { runCatching { AppThemeMode.valueOf(it) }.getOrNull() }
@@ -124,7 +134,19 @@ class DataStoreSettingsGateway(
                 turboModeEnabled = prefs[KEY_TURBO_MODE] ?: false,
                 convertPngToWebp = prefs[KEY_PNG_TO_WEBP] ?: false,
                 keepExif = prefs[KEY_KEEP_EXIF] ?: true,
-                customVideoBitrateKbps = if (rawVideoBitrate > 0) rawVideoBitrate else null,
+                customVideoBitrateKbps = if (storedVideoPreset == null && rawVideoBitrate > 0) null else {
+                    if (rawVideoBitrate > 0 && storedVideoPreset != null) rawVideoBitrate else null
+                },
+                targetPhotoSizeKb = rawTargetKb.takeIf { it > 0 },
+                videoPreset = migratedVideoPreset,
+                videoCustomBitrateKbps = storedVideoCustomKbps.coerceIn(400, 25_000),
+                videoMaxResolution = prefs[KEY_VIDEO_MAX_RES]
+                    ?.let { runCatching { MaxResolution.valueOf(it) }.getOrNull() }
+                    ?: (prefs[KEY_MAX_RES]
+                        ?.let { runCatching { MaxResolution.valueOf(it) }.getOrNull() }
+                        ?: MaxResolution.ORIGINAL),
+                preferHevcHardware = prefs[KEY_PREFER_HEVC] ?: true,
+                removeVideoAudio = prefs[KEY_REMOVE_VIDEO_AUDIO] ?: false,
                 archiveLevel = (prefs[KEY_ARCHIVE_LEVEL] ?: 3).coerceIn(1, 19),
                 archiveFormat = prefs[KEY_ARCHIVE_FORMAT]
                     ?.let { runCatching { ArchiveFormat.valueOf(it) }.getOrNull() }
@@ -182,6 +204,12 @@ class DataStoreSettingsGateway(
             prefs[KEY_PNG_TO_WEBP] = normalized.convertPngToWebp
             prefs[KEY_KEEP_EXIF] = normalized.keepExif
             prefs[KEY_CUSTOM_VIDEO_BITRATE] = normalized.customVideoBitrateKbps ?: -1
+            prefs[KEY_TARGET_PHOTO_SIZE_KB] = normalized.targetPhotoSizeKb?.takeIf { it > 0 } ?: -1
+            prefs[KEY_VIDEO_PRESET] = normalized.videoPreset.name
+            prefs[KEY_VIDEO_CUSTOM_BITRATE] = normalized.videoCustomBitrateKbps.coerceIn(400, 25_000)
+            prefs[KEY_VIDEO_MAX_RES] = normalized.videoMaxResolution.name
+            prefs[KEY_PREFER_HEVC] = normalized.preferHevcHardware
+            prefs[KEY_REMOVE_VIDEO_AUDIO] = normalized.removeVideoAudio
             prefs[KEY_ARCHIVE_LEVEL] = normalized.archiveLevel.coerceIn(1, 19)
             prefs[KEY_ARCHIVE_FORMAT] = normalized.archiveFormat.name
             prefs[KEY_ORIGINALS_POLICY] = normalized.originalsPolicy.name
@@ -202,7 +230,7 @@ class DataStoreSettingsGateway(
     override suspend fun exportBackupJson(): String {
         val s = settings.first()
         return JSONObject().apply {
-            put("schemaVersion", 5)
+            put("schemaVersion", 6)
             put("themeMode", s.themeMode.name)
             put("accentPalette", s.accentPalette.name)
             put("customPrimaryArgb", s.customPrimaryArgb)
@@ -217,6 +245,12 @@ class DataStoreSettingsGateway(
             put("convertPngToWebp", s.convertPngToWebp)
             put("keepExif", s.keepExif)
             put("customVideoBitrateKbps", s.customVideoBitrateKbps ?: JSONObject.NULL)
+            put("targetPhotoSizeKb", s.targetPhotoSizeKb ?: JSONObject.NULL)
+            put("videoPreset", s.videoPreset.name)
+            put("videoCustomBitrateKbps", s.videoCustomBitrateKbps)
+            put("videoMaxResolution", s.videoMaxResolution.name)
+            put("preferHevcHardware", s.preferHevcHardware)
+            put("removeVideoAudio", s.removeVideoAudio)
             put("archiveLevel", s.archiveLevel)
             put("archiveFormat", s.archiveFormat.name)
             put("originalsPolicy", s.originalsPolicy.name)
@@ -239,6 +273,11 @@ class DataStoreSettingsGateway(
                 null
             } else {
                 obj.optInt("customVideoBitrateKbps", -1).takeIf { it > 0 }
+            }
+            val targetKbVal = if (!obj.has("targetPhotoSizeKb") || obj.isNull("targetPhotoSizeKb")) {
+                if (obj.has("targetPhotoSizeKb")) null else current.targetPhotoSizeKb
+            } else {
+                obj.optInt("targetPhotoSizeKb", -1).takeIf { it > 0 }
             }
             val parsedPrimary = parseHexRgbOrNull(obj.optString("customPrimaryHex", ""))
                 ?: if (obj.has("customPrimaryArgb")) forceOpaqueArgb(obj.optInt("customPrimaryArgb")) else current.customPrimaryArgb
@@ -265,7 +304,20 @@ class DataStoreSettingsGateway(
                 turboModeEnabled = obj.optBoolean("turboModeEnabled", current.turboModeEnabled),
                 convertPngToWebp = obj.optBoolean("convertPngToWebp", current.convertPngToWebp),
                 keepExif = obj.optBoolean("keepExif", current.keepExif),
-                customVideoBitrateKbps = bitrateVal,
+                customVideoBitrateKbps = if (obj.has("videoPreset")) bitrateVal else null,
+                targetPhotoSizeKb = targetKbVal,
+                videoPreset = runCatching {
+                    VideoQualityPreset.valueOf(obj.optString("videoPreset", ""))
+                }.getOrElse { if (bitrateVal != null) VideoQualityPreset.CUSTOM else current.videoPreset },
+                videoCustomBitrateKbps = obj.optInt(
+                    "videoCustomBitrateKbps",
+                    bitrateVal ?: current.videoCustomBitrateKbps
+                ).coerceIn(400, 25_000),
+                videoMaxResolution = runCatching {
+                    MaxResolution.valueOf(obj.optString("videoMaxResolution", current.videoMaxResolution.name))
+                }.getOrDefault(current.videoMaxResolution),
+                preferHevcHardware = obj.optBoolean("preferHevcHardware", current.preferHevcHardware),
+                removeVideoAudio = obj.optBoolean("removeVideoAudio", current.removeVideoAudio),
                 archiveLevel = obj.optInt("archiveLevel", current.archiveLevel).coerceIn(1, 19),
                 archiveFormat = runCatching {
                     ArchiveFormat.valueOf(obj.optString("archiveFormat", current.archiveFormat.name))
@@ -322,6 +374,12 @@ class DataStoreSettingsGateway(
         private val KEY_PNG_TO_WEBP = booleanPreferencesKey("convert_png_to_webp")
         private val KEY_KEEP_EXIF = booleanPreferencesKey("keep_exif")
         private val KEY_CUSTOM_VIDEO_BITRATE = intPreferencesKey("custom_video_bitrate_kbps")
+        private val KEY_TARGET_PHOTO_SIZE_KB = intPreferencesKey("target_photo_size_kb")
+        private val KEY_VIDEO_PRESET = stringPreferencesKey("video_preset")
+        private val KEY_VIDEO_CUSTOM_BITRATE = intPreferencesKey("video_custom_bitrate_kbps_v6")
+        private val KEY_VIDEO_MAX_RES = stringPreferencesKey("video_max_resolution")
+        private val KEY_PREFER_HEVC = booleanPreferencesKey("prefer_hevc_hardware")
+        private val KEY_REMOVE_VIDEO_AUDIO = booleanPreferencesKey("remove_video_audio")
         private val KEY_ARCHIVE_LEVEL = intPreferencesKey("archive_level")
         private val KEY_ARCHIVE_FORMAT = stringPreferencesKey("archive_format")
         private val KEY_ORIGINALS_POLICY = stringPreferencesKey("originals_policy")

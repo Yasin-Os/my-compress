@@ -47,6 +47,8 @@ fun ActivityScreen(
     onOpenCompressedFile: (String, String) -> Unit,
     onShareCompressedFile: (String, String) -> Unit,
     onRestoreTrashItem: (String) -> Unit,
+    onEmptyTrash: () -> Unit = {},
+    onClearHistory: () -> Unit = {},
     onClearBatch: () -> Unit
 ) {
     // 0 = All sections in separate cards, 1 = History, 2 = Active Batch, 3 = 7-Day Trash
@@ -157,8 +159,10 @@ fun ActivityScreen(
                             )
                         } else {
                             Text(
-                                text = "${state.savedDoneCount} saved · ${state.completedCount}/${state.totalActionableCount} processed",
-                                style = MaterialTheme.typography.bodySmall,
+                                text = "${state.overallProgressPercent}% overall · ${state.savedDoneCount} saved · ${state.completedCount}/${state.totalActionableCount} processed",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFeatureSettings = "tnum"
+                                ),
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }
@@ -186,7 +190,16 @@ fun ActivityScreen(
                     AppSectionCard(
                         title = "Compression History (${state.recentHistory.size})",
                         subtitle = "Verified smaller outputs saved to Compressed/",
-                        icon = MyCompressIcons.SqueezedFileLogo
+                        icon = MyCompressIcons.SqueezedFileLogo,
+                        trailingHeader = if (state.recentHistory.isNotEmpty()) {
+                            {
+                                TextButton(onClick = onClearHistory) {
+                                    Text("Clear")
+                                }
+                            }
+                        } else {
+                            null
+                        }
                     ) {
                         if (state.recentHistory.isEmpty()) {
                             Text(
@@ -225,7 +238,16 @@ fun ActivityScreen(
                     AppSectionCard(
                         title = "7-Day Safety Trash (${state.trashItems.size})",
                         subtitle = "Originals auto-clean after 7 days · restore anytime",
-                        icon = MyCompressIcons.Trash
+                        icon = MyCompressIcons.Trash,
+                        trailingHeader = if (state.trashItems.isNotEmpty()) {
+                            {
+                                TextButton(onClick = onEmptyTrash) {
+                                    Text("Empty", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        } else {
+                            null
+                        }
                     ) {
                         if (state.trashItems.isEmpty()) {
                             Text(

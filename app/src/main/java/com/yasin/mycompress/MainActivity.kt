@@ -49,10 +49,7 @@ import java.io.File
 @Immutable
 private data class ThemeUiSlice(
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
-    val accentPalette: AccentPalette = AccentPalette.EMERALD,
-    val customPrimaryArgb: Int = CompressSettings.DEFAULT_CUSTOM_PRIMARY_ARGB,
-    val useCustomSurfaceTint: Boolean = false,
-    val customSurfaceTintArgb: Int = CompressSettings.DEFAULT_CUSTOM_SURFACE_TINT_ARGB
+    val accentArgb: Int = CompressSettings.DEFAULT_CUSTOM_PRIMARY_ARGB
 )
 
 class MainActivity : ComponentActivity() {
@@ -176,10 +173,7 @@ class MainActivity : ComponentActivity() {
                     .map { s ->
                         ThemeUiSlice(
                             themeMode = s.settings.themeMode,
-                            accentPalette = s.settings.accentPalette,
-                            customPrimaryArgb = s.settings.customPrimaryArgb,
-                            useCustomSurfaceTint = s.settings.useCustomSurfaceTint,
-                            customSurfaceTintArgb = s.settings.customSurfaceTintArgb
+                            accentArgb = s.settings.effectiveAccentArgb
                         )
                     }
                     .distinctUntilChanged()
@@ -188,10 +182,7 @@ class MainActivity : ComponentActivity() {
             val themeSlice by themeFlow.collectAsStateWithLifecycle(
                 initialValue = ThemeUiSlice(
                     themeMode = initialSettings.themeMode,
-                    accentPalette = initialSettings.accentPalette,
-                    customPrimaryArgb = initialSettings.customPrimaryArgb,
-                    useCustomSurfaceTint = initialSettings.useCustomSurfaceTint,
-                    customSurfaceTintArgb = initialSettings.customSurfaceTintArgb
+                    accentArgb = initialSettings.effectiveAccentArgb
                 )
             )
 
@@ -262,10 +253,9 @@ class MainActivity : ComponentActivity() {
 
             MyCompressTheme(
                 themeMode = themeSlice.themeMode,
-                accentPalette = themeSlice.accentPalette,
-                customPrimaryArgb = themeSlice.customPrimaryArgb,
-                useCustomSurfaceTint = themeSlice.useCustomSurfaceTint,
-                customSurfaceTintArgb = themeSlice.customSurfaceTintArgb
+                accentPalette = AccentPalette.CUSTOM,
+                customPrimaryArgb = themeSlice.accentArgb,
+                useCustomSurfaceTint = false
             ) {
                 var showSplash by rememberSaveable { mutableStateOf(savedInstanceState == null) }
 
@@ -283,6 +273,7 @@ class MainActivity : ComponentActivity() {
                         onImportSettingsBackup = onImportSettingsBackup,
                         onOpenCompressedFile = ::openCompressedFileSafely,
                         onShareCompressedFile = ::shareCompressedFileSafely,
+                        onShareMultipleCompressedFiles = ::shareMultipleCompressedFilesSafely,
                         onShareCrashLogs = ::shareCrashLogsSafely,
                         onRequestBatteryOptimizationExemption = ::requestBatteryExemptionSafely,
                         onRequestNotificationPermissionIfNeeded = ::requestNotificationPermissionIfNeeded,
@@ -427,11 +418,53 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun shareMultipleCompressedFilesSafely(outputs: List<Pair<String, String>>) {
+        if (outputs.isEmpty()) return
+        if (outputs.size == 1) {
+            val (u, m) = outputs.first()
+            shareCompressedFileSafely(u, m)
+            return
+        }
+        runCatching {
+            val uris = ArrayList<Uri>(outputs.size)
+            var commonPrefix: String? = null
+            for ((uStr, mime) in outputs) {
+                val u = Uri.parse(uStr)
+                if (u.scheme == "file") continue
+                uris.add(u)
+                val prefix = mime.substringBefore('/', "*").ifBlank { "*" }
+                commonPrefix = when (commonPrefix) {
+                    null -> prefix
+                    prefix -> prefix
+                    else -> "*"
+                }
+            }
+            if (uris.isEmpty()) {
+                viewModel.showUserMessage("Saved in destination folder.")
+                return
+            }
+            val resolvedMime = when (commonPrefix) {
+                "image" -> "image/*"
+                "video" -> "video/*"
+                else -> "*/*"
+            }
+            val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = resolvedMime
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(intent, "Share ${uris.size} compressed files"))
+        }.onFailure { err ->
+            CrashReporter.recordNonFatal("shareMultipleFiles", err)
+            viewModel.showUserMessage("Could not share files.")
+        }
+    }
+
     private fun shareCrashLogsSafely(logText: String) {
         runCatching {
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "My Compressor v0.5.0 Diagnostic Crash Log")
+                putExtra(Intent.EXTRA_SUBJECT, "My Compressor v0.6.0 Diagnostic Crash Log")
                 putExtra(Intent.EXTRA_TEXT, logText)
             }
             startActivity(Intent.createChooser(intent, "Share crash log"))

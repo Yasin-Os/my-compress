@@ -99,8 +99,10 @@ class ImageCompressionEngine(
         sourceUri: Uri,
         plan: ImageEncodePlan,
         options: CompressJobOptions,
-        tempOutputFile: File
+        tempOutputFile: File,
+        onProgressPercent: ((Int) -> Unit)? = null
     ): ImageEncodeResult {
+        onProgressPercent?.invoke(10)
         val scratchBuf = obtainDecodeScratchBuffer()
         // Pass 1: Read image bounds without allocating pixel memory
         val bounds = BitmapFactory.Options().apply {
@@ -114,6 +116,7 @@ class ImageCompressionEngine(
 
         // Pass 2: Read EXIF orientation & metadata snapshot (skip 23-tag map allocation when keepExif is false)
         val exifSnapshot = readExifSnapshot(sourceUri, copyAllAttributes = options.keepExif)
+        onProgressPercent?.invoke(24)
 
         // Pass 3: Subsampled decode into ARGB_8888 to bound peak RAM on 50MP–200MP camera photos
         val sampleSize = computePowerOfTwoSampleSize(
@@ -123,6 +126,7 @@ class ImageCompressionEngine(
         )
         val decoded = decodeBitmapSafely(sourceUri, sampleSize, scratchBuf)
             ?: throw IllegalStateException("Failed to decode source bitmap")
+        onProgressPercent?.invoke(50)
 
         var working: Bitmap = decoded
         try {
@@ -153,10 +157,42 @@ class ImageCompressionEngine(
                     }
                 }
             }
+            onProgressPercent?.invoke(64)
 
             val finalWidth = working.width
             val finalHeight = working.height
-            val engineUsed = encodeBitmapToTemp(working, plan.format, options, tempOutputFile)
+            var activeQuality = options.quality.coerceIn(1, 100)
+            var engineUsed = encodeBitmapToTemp(
+                working,
+                plan.format,
+                options.copy(quality = activeQuality),
+                tempOutputFile
+            )
+
+            // Optional target max photo size (KB) adaptive quality step-down for JPEG / WebP lossy
+            val targetKb = options.targetPhotoSizeKb?.takeIf { it > 0 }
+            if (targetKb != null &&
+                (plan.format == TargetImageFormat.JPEG || plan.format == TargetImageFormat.WEBP_LOSSY)
+            ) {
+                val exifReserve = if (options.keepExif && exifSnapshot.attributes.isNotEmpty()) 2_048L else 0L
+                val maxAllowedBytes = (targetKb.toLong() * 1024L - exifReserve).coerceAtLeast(12_288L)
+                var attempt = 0
+                while (tempOutputFile.length() > maxAllowedBytes && activeQuality > 32 && attempt < 4) {
+                    attempt++
+                    val ratio = maxAllowedBytes.toDouble() / tempOutputFile.length().coerceAtLeast(1L).toDouble()
+                    val stepped = (activeQuality * ratio.coerceIn(0.45, 0.85)).roundToInt()
+                        .coerceIn(32, activeQuality - 6)
+                    activeQuality = stepped
+                    onProgressPercent?.invoke((68 + attempt * 5).coerceAtMost(86))
+                    engineUsed = encodeBitmapToTemp(
+                        working,
+                        plan.format,
+                        options.copy(quality = activeQuality),
+                        tempOutputFile
+                    )
+                }
+            }
+            onProgressPercent?.invoke(88)
 
             // Copy EXIF metadata if requested and supported by target container (JPEG / WebP)
             if (options.keepExif && exifSnapshot.attributes.isNotEmpty() &&
@@ -166,6 +202,7 @@ class ImageCompressionEngine(
             ) {
                 writeExifSnapshot(tempOutputFile, exifSnapshot, finalWidth, finalHeight)
             }
+            onProgressPercent?.invoke(92)
 
             return ImageEncodeResult(
                 engineLabel = engineUsed,

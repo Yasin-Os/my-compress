@@ -1,5 +1,8 @@
 package com.yasin.mycompress.ui.components
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,15 +24,19 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -44,6 +51,7 @@ import com.yasin.mycompress.ui.contract.MediaKind
 import com.yasin.mycompress.ui.contract.TrashItem
 import com.yasin.mycompress.ui.icons.MyCompressIcons
 import java.util.Locale
+import kotlin.math.roundToInt
 
 object AppCardDefaults {
     val CornerRadius: Dp = 20.dp
@@ -238,6 +246,22 @@ fun FileJobRow(
         MediaKind.ARCHIVE_CANDIDATE, MediaKind.ALREADY_COMPRESSED -> MyCompressIcons.ArchiveFile
     }
 
+    val isRunning = item.status == FileJobStatus.RUNNING
+    val targetFraction = when (item.status) {
+        FileJobStatus.RUNNING -> (item.effectiveProgressPercent / 100f).coerceIn(0.01f, 0.99f)
+        FileJobStatus.DONE -> 1f
+        else -> 0f
+    }
+    val animatedFraction by animateFloatAsState(
+        targetValue = targetFraction,
+        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+        label = "fileItemPct"
+    )
+    val animatedPercent = (animatedFraction * 100f).roundToInt().coerceIn(
+        if (isRunning) 1 else 0,
+        if (isRunning) 99 else 100
+    )
+
     val originalFormatted = remember(item.originalSizeBytes) {
         FormatUtils.formatBytes(item.originalSizeBytes)
     }
@@ -253,115 +277,166 @@ fun FileJobRow(
         }
     }
 
+    val borderColor = if (isRunning) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.62f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+    }
+
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = AppCardDefaults.Shape,
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        border = BorderStroke(if (isRunning) 1.5.dp else 1.dp, borderColor),
         shadowElevation = AppCardDefaults.ShadowElevation
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 14.dp, vertical = 11.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = when (item.kind) {
-                    MediaKind.IMAGE -> MaterialTheme.colorScheme.primaryContainer
-                    MediaKind.VIDEO -> MaterialTheme.colorScheme.tertiaryContainer
-                    else -> MaterialTheme.colorScheme.secondaryContainer
-                },
-                modifier = Modifier.size(40.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = when (item.kind) {
-                        MediaKind.IMAGE -> MaterialTheme.colorScheme.onPrimaryContainer
-                        MediaKind.VIDEO -> MaterialTheme.colorScheme.onTertiaryContainer
-                        else -> MaterialTheme.colorScheme.onSecondaryContainer
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = when (item.kind) {
+                        MediaKind.IMAGE -> MaterialTheme.colorScheme.primaryContainer
+                        MediaKind.VIDEO -> MaterialTheme.colorScheme.tertiaryContainer
+                        else -> MaterialTheme.colorScheme.secondaryContainer
                     },
-                    modifier = Modifier.padding(9.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.width(12.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = item.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                val sizeLine = if (compressedFormatted != null) {
-                    "$originalFormatted → $compressedFormatted"
-                } else {
-                    originalFormatted
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = when (item.kind) {
+                            MediaKind.IMAGE -> MaterialTheme.colorScheme.onPrimaryContainer
+                            MediaKind.VIDEO -> MaterialTheme.colorScheme.onTertiaryContainer
+                            else -> MaterialTheme.colorScheme.onSecondaryContainer
+                        },
+                        modifier = Modifier.padding(9.dp)
+                    )
                 }
-                Text(
-                    text = sizeLine,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (!item.statusNote.isNullOrBlank()) {
+
+                Spacer(modifier = Modifier.width(12.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = item.statusNote,
-                        style = MaterialTheme.typography.labelSmall,
+                        text = item.name,
+                        style = MaterialTheme.typography.titleSmall,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        color = if (item.status == FileJobStatus.FAILED) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
+                        overflow = TextOverflow.Ellipsis
                     )
-                }
-            }
-
-            if (item.status == FileJobStatus.DONE && !item.outputUriString.isNullOrBlank()) {
-                val outUri = item.outputUriString
-                if (onOpenOutput != null) {
-                    IconButton(
-                        onClick = { onOpenOutput(outUri, item.mimeType) },
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Icon(
-                            imageVector = MyCompressIcons.OpenFile,
-                            contentDescription = "Open compressed file",
-                            modifier = Modifier.size(18.dp)
-                        )
+                    val sizeLine = if (compressedFormatted != null) {
+                        "$originalFormatted → $compressedFormatted"
+                    } else {
+                        originalFormatted
                     }
-                }
-                if (onShareOutput != null) {
-                    IconButton(
-                        onClick = { onShareOutput(outUri, item.mimeType) },
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Icon(
-                            imageVector = MyCompressIcons.Share,
-                            contentDescription = "Share compressed file",
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.width(6.dp))
-
-            Column(horizontalAlignment = Alignment.End) {
-                StatusPill(status = item.status)
-                if (savedFormatted != null) {
-                    Spacer(modifier = Modifier.height(3.dp))
                     Text(
-                        text = savedFormatted,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary
+                        text = sizeLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (!item.statusNote.isNullOrBlank()) {
+                        Text(
+                            text = item.statusNote,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = when (item.status) {
+                                FileJobStatus.FAILED -> MaterialTheme.colorScheme.error
+                                FileJobStatus.RUNNING -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
                 }
+
+                if (item.status == FileJobStatus.DONE && !item.outputUriString.isNullOrBlank()) {
+                    val outUri = item.outputUriString
+                    if (onOpenOutput != null) {
+                        IconButton(
+                            onClick = { onOpenOutput(outUri, item.mimeType) },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = MyCompressIcons.OpenFile,
+                                contentDescription = "Open compressed file",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    if (onShareOutput != null) {
+                        IconButton(
+                            onClick = { onShareOutput(outUri, item.mimeType) },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = MyCompressIcons.Share,
+                                contentDescription = "Share compressed file",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                if (isRunning) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = "$animatedPercent%",
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Compressing",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                } else {
+                    Column(horizontalAlignment = Alignment.End) {
+                        StatusPill(status = item.status)
+                        if (savedFormatted != null) {
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = savedFormatted,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (isRunning) {
+                Spacer(modifier = Modifier.height(8.dp))
+                LinearProgressIndicator(
+                    progress = { animatedFraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(50)),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                )
             }
         }
     }
@@ -543,6 +618,7 @@ private fun StatusPill(status: FileJobStatus) {
 fun TrashBottomSheet(
     items: List<TrashItem>,
     onRestore: (String) -> Unit,
+    onEmptyAll: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -552,16 +628,28 @@ fun TrashBottomSheet(
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp)
         ) {
-            Text(
-                text = "7-Day Safety Trash",
-                style = MaterialTheme.typography.titleLarge
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = "Originals auto-clean after 7 days. Restore anytime.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "7-Day Safety Trash",
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Originals auto-clean after 7 days. Restore anytime.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (items.isNotEmpty() && onEmptyAll != null) {
+                    TextButton(onClick = onEmptyAll) {
+                        Text("Empty All", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
             Spacer(modifier = Modifier.height(14.dp))
 
             if (items.isEmpty()) {

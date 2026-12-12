@@ -11,6 +11,7 @@
      - `v0.3.0` → `versionCode = 3`
      - `v0.4.0` → `versionCode = 4`
      - `v0.5.0` → `versionCode = 5`
+     - `v0.6.0` → `versionCode = 6`
    - Never reuse or decrement `versionCode`. Both Android's `PackageInstaller` and the in-app update comparator (`remote.versionCode > installedVersionCode`) rely on strictly monotonically increasing `versionCode` integers.
 2. **Keep `versionName` synchronized** across:
    - `app/build.gradle.kts` (`versionName = "X.Y.Z"`)
@@ -31,9 +32,9 @@ Schema:
 
 ```json
 {
-  "versionCode": 5,
-  "versionName": "0.5.0",
-  "apkUrl": "https://raw.githubusercontent.com/Yasin-Os/my-compress-releases/main/dist/my-compress-v0.5.0-arm64-v8a.apk",
+  "versionCode": 6,
+  "versionName": "0.6.0",
+  "apkUrl": "https://raw.githubusercontent.com/Yasin-Os/my-compress-releases/main/dist/my-compress-v0.6.0-arm64-v8a.apk",
   "sha256": "<64-char lowercase hex SHA-256 of the APK>",
   "notes": "Short plain-language what's-new summary"
 }

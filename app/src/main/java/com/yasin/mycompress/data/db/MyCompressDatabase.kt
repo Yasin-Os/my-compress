@@ -32,12 +32,18 @@ interface MyCompressDao {
     @Query("SELECT * FROM compression_history ORDER BY completedAtMillis DESC LIMIT 100")
     fun observeRecentHistory(): Flow<List<CompressionHistoryEntity>>
 
+    @Query("DELETE FROM compression_history")
+    suspend fun clearAllHistory()
+
     // 7-Day Trash
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTrashEntry(entry: TrashEntryEntity)
 
     @Query("SELECT * FROM trash_entries ORDER BY trashedAtMillis DESC")
     fun observeTrashEntries(): Flow<List<TrashEntryEntity>>
+
+    @Query("SELECT * FROM trash_entries")
+    suspend fun getAllTrashEntries(): List<TrashEntryEntity>
 
     @Query("SELECT * FROM trash_entries WHERE id = :id LIMIT 1")
     suspend fun getTrashEntryById(id: String): TrashEntryEntity?
@@ -47,6 +53,9 @@ interface MyCompressDao {
 
     @Query("DELETE FROM trash_entries WHERE id = :id")
     suspend fun deleteTrashEntryById(id: String)
+
+    @Query("DELETE FROM trash_entries")
+    suspend fun deleteAllTrashEntries()
 
     // Target-Folder Auto-Compress
     @Insert(onConflict = OnConflictStrategy.REPLACE)

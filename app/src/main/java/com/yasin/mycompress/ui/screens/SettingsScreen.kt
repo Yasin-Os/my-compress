@@ -140,6 +140,7 @@ fun SettingsScreen(
     state: MyCompressUiState,
     bottomBarPadding: PaddingValues = PaddingValues(),
     onSelectThemeMode: (AppThemeMode) -> Unit,
+    onSelectBackgroundTheme: (String) -> Unit = {},
     onPreviewCustomPrimaryColor: (Int) -> Unit = {},
     onCommitCustomPrimaryColor: (Int) -> Unit = {},
     onPickOutputBaseFolder: () -> Unit,
@@ -294,6 +295,7 @@ fun SettingsScreen(
                     CompactAppearanceCard(
                         settings = settings,
                         onSelectThemeMode = onSelectThemeMode,
+                        onSelectBackgroundTheme = onSelectBackgroundTheme,
                         onPreviewCustomPrimaryColor = onPreviewCustomPrimaryColor,
                         onCommitCustomPrimaryColor = onCommitCustomPrimaryColor
                     )
@@ -859,6 +861,7 @@ private fun MyCloudStyleUpdateCard(
 private fun CompactAppearanceCard(
     settings: CompressSettings,
     onSelectThemeMode: (AppThemeMode) -> Unit,
+    onSelectBackgroundTheme: (String) -> Unit = {},
     onPreviewCustomPrimaryColor: (Int) -> Unit,
     onCommitCustomPrimaryColor: (Int) -> Unit
 ) {
@@ -922,6 +925,19 @@ private fun CompactAppearanceCard(
             options = modes.map { it.label },
             selectedIndex = modes.indexOf(settings.themeMode).coerceAtLeast(0),
             onSelect = { idx -> onSelectThemeMode(modes[idx]) }
+        )
+
+        Text(
+            text = "Live Background",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold
+        )
+        val bgThemes = com.yasin.mycompress.ui.components.BackgroundTheme.entries
+        CompactSegmentedRow(
+            options = bgThemes.map { it.label },
+            selectedIndex = bgThemes.indexOfFirst { it.name == settings.backgroundTheme }
+                .coerceAtLeast(0),
+            onSelect = { idx -> onSelectBackgroundTheme(bgThemes[idx].name) }
         )
 
         Row(

@@ -6,11 +6,19 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -27,6 +35,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
@@ -163,7 +176,32 @@ fun MyCompressNavHost(
         }
     }
 
+    val popupUpdate = effectiveState.visibleHomeUpdate
+    if (popupUpdate != null) {
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissAvailableUpdate() },
+            title = { Text("Update available") },
+            text = {
+                Text(
+                    "My Compressor v${popupUpdate.versionName} is ready. " +
+                        "Tap Update to download and install it inside the app."
+                )
+            },
+            confirmButton = {
+                Button(onClick = { viewModel.startUpdateDownloadAndInstall() }) {
+                    Text("Update")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissAvailableUpdate() }) {
+                    Text("Later")
+                }
+            }
+        )
+    }
+
     Scaffold(
+        containerColor = Color.Transparent,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
             if (showBottomBar) {
@@ -201,7 +239,37 @@ fun MyCompressNavHost(
         }
     ) { outerPadding ->
         val tabBottomPadding = PaddingValues(bottom = outerPadding.calculateBottomPadding())
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xFF042B29),
+                            Color(0xFF07332F),
+                            Color(0xFF0B5E56),
+                            Color(0xFF042B29)
+                        )
+                    )
+                )
+        ) {
+            // Landing-page glow orbs
+            Box(
+                modifier = Modifier
+                    .offset(x = (-60).dp, y = 40.dp)
+                    .size(220.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF0D8A7E).copy(alpha = 0.35f))
+                    .blur(70.dp)
+            )
+            Box(
+                modifier = Modifier
+                    .offset(x = 240.dp, y = 520.dp)
+                    .size(260.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF2DD4BF).copy(alpha = 0.22f))
+                    .blur(80.dp)
+            )
             NavHost(
                 navController = navController,
                 startDestination = Routes.HOME,

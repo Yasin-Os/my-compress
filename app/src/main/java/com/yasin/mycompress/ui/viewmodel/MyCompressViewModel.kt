@@ -116,6 +116,8 @@ class MyCompressViewModel(
             kotlinx.coroutines.delay(1_300L)
             runCatching { trashGateway.purgeExpiredTrash() }
             refreshMediaSamples()
+            // Catch files moved into watched folders while the app was closed
+            runCatching { autoCompressGateway.runImmediateScan() }
         }
     }
 
@@ -768,10 +770,10 @@ class MyCompressViewModel(
     fun onAutoCompressFolderPicked(treeUri: Uri?) {
         if (treeUri == null) return
         viewModelScope.launch(vmErrorHandler) {
-            val added = autoCompressGateway.addTargetFolder(treeUri, compressExistingNow = false)
+            val added = autoCompressGateway.addTargetFolder(treeUri, compressExistingNow = true)
             if (added != null) {
                 _uiEvents.tryEmit(
-                    MyCompressUiEvent.ShowMessage("Auto-compress watching ${added.displayName} (new files only).")
+                    MyCompressUiEvent.ShowMessage("Auto-compress watching ${added.displayName} — existing + new files.")
                 )
             } else {
                 _uiEvents.tryEmit(

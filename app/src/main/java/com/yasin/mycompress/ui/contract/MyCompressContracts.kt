@@ -1181,6 +1181,7 @@ interface TrashGateway {
     suspend fun restoreFromTrash(trashItemId: String): Boolean
     suspend fun purgeExpiredTrash(): Int
     suspend fun emptyAllTrash(): Int = 0
+    suspend fun deleteTrashItem(trashItemId: String): Boolean = false
 }
 
 interface AutoCompressGateway {

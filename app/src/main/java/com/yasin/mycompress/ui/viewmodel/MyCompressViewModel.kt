@@ -817,6 +817,10 @@ class MyCompressViewModel(
     // Theme, Destination Folder & Persisted Settings Actions
     // ========================================================================
 
+    fun updateBackgroundTheme(theme: String) {
+        persistSettings { it.copy(backgroundTheme = theme) }
+    }
+
     fun updateThemeMode(mode: AppThemeMode) {
         persistSettings { it.copy(themeMode = mode) }
     }

@@ -20,6 +20,7 @@ import com.yasin.mycompress.data.safety.SafeFileReplacer
 import com.yasin.mycompress.data.safety.UriSafetyGuard
 import com.yasin.mycompress.diagnostics.CrashReporter
 import com.yasin.mycompress.engine.archive.ArchiveCompressionEngine
+import com.yasin.mycompress.engine.archive.PdfCompressor
 import com.yasin.mycompress.engine.image.ImageCompressionEngine
 import com.yasin.mycompress.engine.video.VideoCompressionEngine
 import com.yasin.mycompress.ui.contract.BatchCompressionGateway
@@ -699,10 +700,28 @@ class DefaultBatchCompressionGateway(
         } else {
             options.archiveZstdLevel
         }
-        val tempFile = safeFileReplacer.createStagingTempFile(plan.tempSuffix)
+        val isPdf = docExt == "pdf"
+        val tempFile = safeFileReplacer.createStagingTempFile(
+            if (isPdf) ".pdf" else plan.tempSuffix
+        )
         return try {
             val engineLabel = try {
-                archiveEngine.compressSingleToTempFile(
+                if (isPdf) {
+                    val ok = PdfCompressor.compressPdfToTempFile(
+                        context = context,
+                        sourceUri = sourceUri,
+                        tempOutputFile = tempFile,
+                        jpegQuality = settings.effectiveQuality.coerceIn(55, 85),
+                        onProgressPercent = onItemProgress,
+                        onChunkCheck = {
+                            if (isBatchCancelledFlag || activeBatchJob?.isCancelled == true) {
+                                throw CancellationException("Batch cancelled")
+                            }
+                        }
+                    )
+                    if (!ok) error("PDF render failed")
+                    "PDF Recompress"
+                } else archiveEngine.compressSingleToTempFile(
                     sourceUri = sourceUri,
                     originalName = item.name,
                     expectedSourceSize = item.originalSizeBytes,
@@ -742,15 +761,16 @@ class DefaultBatchCompressionGateway(
                 originalName = item.name,
                 sourceMimeType = item.mimeType,
                 originalSizeBytes = item.originalSizeBytes,
-                targetDisplayName = plan.targetDisplayName,
-                targetMimeType = plan.targetMimeType,
+                targetDisplayName = if (isPdf) item.name else plan.targetDisplayName,
+                targetMimeType = if (isPdf) "application/pdf" else plan.targetMimeType,
                 outputCategory = OutputCategory.ARCHIVES,
                 outputBaseTreeUri = outputBaseTreeUri,
                 tempFile = tempFile,
                 requireSmallerThanOriginal = true,
                 originalsPolicy = settings.originalsPolicy,
                 verifyTempOutput = { candidate ->
-                    archiveEngine.verifyArchiveTempFile(
+                    if (isPdf) PdfCompressor.verifyPdf(candidate)
+                    else archiveEngine.verifyArchiveTempFile(
                         archiveFile = candidate,
                         format = options.archiveFormat,
                         expectedOriginalBytes = item.originalSizeBytes
@@ -761,7 +781,7 @@ class DefaultBatchCompressionGateway(
             mapOutcomeToItem(
                 item = item,
                 outcome = outcome,
-                targetMimeType = plan.targetMimeType,
+                targetMimeType = if (isPdf) "application/pdf" else plan.targetMimeType,
                 engineLabel = engineLabel,
                 resolutionNote = null,
                 pendingMediaDeleteUris = pendingMediaDeleteUris

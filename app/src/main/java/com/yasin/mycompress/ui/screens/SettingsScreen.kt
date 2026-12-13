@@ -261,6 +261,7 @@ fun SettingsScreen(
     }
 
     Scaffold(
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
             TopAppBar(
                 title = {
@@ -271,7 +272,7 @@ fun SettingsScreen(
                     )
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent
                 )
             )
         }
@@ -1453,8 +1454,8 @@ private fun CompactArchivesSettingsCard(
     }
 
     CompactSettingsCard(
-        title = "Archives · Zstd L$liveLevel",
-        subtitle = "Lossless ${settings.archiveFormat.label} · saves ~$estPct% on docs & logs",
+        title = "Documents · Zstd L$liveLevel",
+        subtitle = "Lossless ${settings.archiveFormat.label} · PDF/DOCX max strength auto",
         icon = MyCompressIcons.ArchiveFile
     ) {
         Row(
@@ -1480,6 +1481,28 @@ private fun CompactArchivesSettingsCard(
                     .height(28.dp)
             )
         }
+        CompactSegmentedRow(
+            options = listOf("Fast", "Balanced", "Max"),
+            selectedIndex = when {
+                liveLevel <= 3 -> 0
+                liveLevel <= 10 -> 1
+                else -> 2
+            },
+            onSelect = { idx ->
+                val level = when (idx) {
+                    0 -> 3
+                    1 -> 10
+                    else -> 19
+                }
+                zstdSlider = level.toFloat()
+                onArchiveLevelChange(level)
+            }
+        )
+        Text(
+            text = "Documents (PDF, DOCX…) always use Max strength so they shrink as much as possible. Text & logs save ~$estPct%.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
         CompactSegmentedRow(
             options = ArchiveFormat.entries.map { it.label },
             selectedIndex = ArchiveFormat.entries.indexOf(settings.archiveFormat).coerceAtLeast(0),

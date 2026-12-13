@@ -53,6 +53,7 @@ fun ActivityScreen(
     onShareCompressedFile: (String, String) -> Unit,
     onRestoreTrashItem: (String) -> Unit,
     onEmptyTrash: () -> Unit = {},
+    onDeleteTrashItem: (String) -> Unit = {},
     onClearHistory: () -> Unit = {},
     onClearBatch: () -> Unit
 ) {
@@ -97,101 +98,11 @@ fun ActivityScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(AppCardDefaults.CardSpacing)
         ) {
-            // Card 1: Activity Overview & Section Filter Card
-            item(key = "activity_filter_card", contentType = "filter_card") {
-                AppSectionCard(
-                    title = "Activity Overview",
-                    subtitle = "$totalSavedFormatted saved · ${state.settings.outputBaseLabel}",
-                    icon = MyCompressIcons.History,
-                    trailingHeader = {
-                        OutlinedButton(onClick = onOpenCompressedFolder) {
-                            Text("Folder")
-                        }
-                    }
-                ) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterChip(
-                            selected = selectedFilter == 0,
-                            onClick = { selectedFilter = 0 },
-                            label = { Text("All") }
-                        )
-                        FilterChip(
-                            selected = selectedFilter == 2,
-                            onClick = { selectedFilter = 2 },
-                            label = { Text("Batch (${state.files.size})") }
-                        )
-                        FilterChip(
-                            selected = selectedFilter == 3,
-                            onClick = { selectedFilter = 3 },
-                            label = { Text("Trash (${state.trashItems.size})") }
-                        )
-                    }
-                }
-            }
-
-            // Section Group A: Active Batch (distinct summary card + virtualized item cards)
-            if (selectedFilter == 0 || selectedFilter == 2) {
-                item(key = "sec_batch_card", contentType = "section_header_card") {
-                    AppSectionCard(
-                        title = "Active Batch (${state.files.size})",
-                        subtitle = if (state.files.isEmpty()) {
-                            "Files currently queued or compressed in this session"
-                        } else {
-                            "Destination: ${state.settings.outputBaseLabel}"
-                        },
-                        icon = MyCompressIcons.ArchiveFile,
-                        trailingHeader = if (state.files.isNotEmpty()) {
-                            {
-                                TextButton(onClick = onClearBatch) {
-                                    Text("Clear")
-                                }
-                            }
-                        } else {
-                            null
-                        }
-                    ) {
-                        if (state.files.isEmpty()) {
-                            Text(
-                                text = "No active batch right now.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            Text(
-                                text = "${state.overallProgressPercent}% overall · ${state.savedDoneCount} saved · ${state.completedCount}/${state.totalActionableCount} processed",
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFeatureSettings = "tnum"
-                                ),
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
-
-                if (state.files.isNotEmpty()) {
-                    items(
-                        items = state.files,
-                        key = { "b_${it.id}" },
-                        contentType = { "batch_item" }
-                    ) { file ->
-                        FileJobRow(
-                            item = file,
-                            onOpenOutput = onOpenCompressedFile,
-                            onShareOutput = onShareCompressedFile
-                        )
-                    }
-                }
-            }
-
             // Section Group C: 7-Day Safety Trash (distinct summary card + virtualized item cards)
-            if (selectedFilter == 0 || selectedFilter == 3) {
                 item(key = "sec_trash_card", contentType = "section_header_card") {
                     AppSectionCard(
                         title = "7-Day Safety Trash (${state.trashItems.size})",
-                        subtitle = "Originals auto-clean after 7 days · restore anytime",
+                        subtitle = "Restore or delete · auto-clean after 7 days",
                         icon = MyCompressIcons.Trash,
                         trailingHeader = if (state.trashItems.isNotEmpty()) {
                             {
@@ -256,17 +167,17 @@ fun ActivityScreen(
                     }
                 }
 
-                if (state.trashItems.isNotEmpty()) {
-                    items(
-                        items = state.trashItems,
-                        key = { "t_${it.id}" },
-                        contentType = { "trash_item" }
-                    ) { trash ->
-                        TrashItemCardRow(
-                            item = trash,
-                            onRestore = onRestoreTrashItem
-                        )
-                    }
+            if (state.trashItems.isNotEmpty()) {
+                items(
+                    items = state.trashItems,
+                    key = { "t_${it.id}" },
+                    contentType = { "trash_item" }
+                ) { trash ->
+                    TrashItemCardRow(
+                        item = trash,
+                        onRestore = onRestoreTrashItem,
+                        onDelete = onDeleteTrashItem
+                    )
                 }
             }
         }

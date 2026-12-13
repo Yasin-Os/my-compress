@@ -75,5 +75,8 @@ data class SavedTotalsProjection(
     val imageSavedBytes: Long?,
     val videoSavedBytes: Long?,
     val archiveSavedBytes: Long?,
-    val totalCompressedFiles: Int
+    val totalCompressedFiles: Int,
+    val imageCount: Int = 0,
+    val videoCount: Int = 0,
+    val documentCount: Int = 0
 )

@@ -209,8 +209,17 @@ fun ConfettiCelebration(modifier: Modifier = Modifier) {
         pieces.forEach { piece ->
             val local = ((t - piece.delay) * piece.speed).coerceIn(0f, 1.2f)
             if (local <= 0f || local >= 1.15f) return@forEach
-            val y = -0.05f + local * 1.15f
-            val x = piece.x + sin(local * 9f + piece.swayPhase) * 0.02f
+            // Burst from screen center first, then rain down
+            val burst = (local / 0.22f).coerceIn(0f, 1f)
+            val easeOut = 1f - (1f - burst) * (1f - burst)
+            val fallY = -0.05f + local * 1.15f
+            val y = if (burst < 1f) {
+                0.42f + (fallY - 0.42f) * easeOut * 0.35f
+            } else {
+                fallY
+            }
+            val x = 0.5f + (piece.x - 0.5f) * (0.25f + 0.75f * easeOut) +
+                sin(local * 9f + piece.swayPhase) * 0.02f
             val alpha = if (local > 0.9f) (1.15f - local) / 0.25f else 1f
             val center = Offset(x * size.width, y * size.height)
             if (piece.round) {

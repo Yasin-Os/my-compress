@@ -1135,6 +1135,14 @@ private fun CompactPhotosSettingsCard(
             )
         }
 
+        if (liveQuality >= 100) {
+            Text(
+                text = "Q100% — files may not shrink and will be skipped. Try ~82%.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+
         CompactSegmentedRow(
             options = MaxResolution.entries.map { it.shortLabel },
             selectedIndex = MaxResolution.entries.indexOf(settings.defaultMaxResolution).coerceAtLeast(0),

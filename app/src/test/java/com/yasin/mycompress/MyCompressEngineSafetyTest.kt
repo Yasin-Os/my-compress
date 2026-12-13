@@ -647,7 +647,7 @@ class MyCompressEngineSafetyTest {
         assertTrue(a.exists())
         assertTrue(CrashReporter.getLogCount(context) >= 1)
         val combinedLog = CrashReporter.readCombinedLogs(context)
-        assertTrue(combinedLog.contains("My Compressor v0.7.0 Diagnostic Log"))
+        assertTrue(combinedLog.contains("My Compressor v0.8.0 Diagnostic Log"))
         CrashReporter.clearLogs(context)
         assertEquals(0, CrashReporter.getLogCount(context))
     }

@@ -332,7 +332,6 @@ fun MyCompressNavHost(
                         onShareCrashLogs = onShareCrashLogs,
                         onRestoreTrashItem = viewModel::restoreFromTrash,
                         onEmptyTrash = viewModel::emptyAllTrash,
-                        onDeleteTrashItem = viewModel::deleteTrashItem,
                         onClearHistory = viewModel::clearCompressionHistory,
                         onRefreshMediaSamples = viewModel::refreshMediaSamples,
                         onToggleCheckUpdates = viewModel::updateCheckUpdatesEnabled,

@@ -18,58 +18,122 @@ import androidx.compose.ui.graphics.Color
 import kotlin.math.sin
 import kotlin.random.Random
 
-/** Landing-page background: deep emerald gradient + floating glow orbs + drifting particles. */
+enum class BackgroundTheme(val label: String) {
+    LANDING("Landing"),
+    AURORA("Aurora"),
+    OCEAN("Ocean"),
+    SUNSET("Sunset"),
+    MINIMAL("Minimal")
+}
+
+private data class BgPalette(
+    val base: List<Color>,
+    val blobs: List<Color>,
+    val orb: Color,
+    val particle: Color
+)
+
+private fun paletteFor(theme: BackgroundTheme): BgPalette = when (theme) {
+    // Exact landing-page background: linear-gradient(160deg,#042B29,#021817 55%,#011110)
+    // blobs rgba(13,138,126,.55) / rgba(11,94,86,.6) / rgba(45,212,191,.24)
+    BackgroundTheme.LANDING -> BgPalette(
+        base = listOf(Color(0xFF042B29), Color(0xFF021817), Color(0xFF011110)),
+        blobs = listOf(Color(0xFF0D8A7E), Color(0xFF0B5E56), Color(0xFF2DD4BF)),
+        orb = Color(0xFFA7F3D0),
+        particle = Color(0xFFA7F3D0)
+    )
+    BackgroundTheme.AURORA -> BgPalette(
+        base = listOf(Color(0xFF12082E), Color(0xFF0A0620), Color(0xFF05030F)),
+        blobs = listOf(Color(0xFF7C3AED), Color(0xFF2563EB), Color(0xFF06B6D4)),
+        orb = Color(0xFFC4B5FD),
+        particle = Color(0xFFDDD6FE)
+    )
+    BackgroundTheme.OCEAN -> BgPalette(
+        base = listOf(Color(0xFF04263B), Color(0xFF021826), Color(0xFF010E16)),
+        blobs = listOf(Color(0xFF0284C7), Color(0xFF0891B2), Color(0xFF22D3EE)),
+        orb = Color(0xFFBAE6FD),
+        particle = Color(0xFFBAE6FD)
+    )
+    BackgroundTheme.SUNSET -> BgPalette(
+        base = listOf(Color(0xFF2B1207), Color(0xFF1C0B12), Color(0xFF12060A)),
+        blobs = listOf(Color(0xFFEA580C), Color(0xFFDB2777), Color(0xFFF59E0B)),
+        orb = Color(0xFFFDE68A),
+        particle = Color(0xFFFED7AA)
+    )
+    BackgroundTheme.MINIMAL -> BgPalette(
+        base = listOf(Color(0xFF0B1210), Color(0xFF0B1210), Color(0xFF0B1210)),
+        blobs = emptyList(),
+        orb = Color.Transparent,
+        particle = Color.Transparent
+    )
+}
+
+/** Live animated background in the landing-page style, with selectable themes. */
 @Composable
-fun LiveLandingBackground(modifier: Modifier = Modifier) {
+fun LiveLandingBackground(
+    modifier: Modifier = Modifier,
+    theme: BackgroundTheme = BackgroundTheme.LANDING
+) {
+    val palette = paletteFor(theme)
     val transition = rememberInfiniteTransition(label = "liveBg")
     val t by transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 24000, easing = LinearEasing),
+            animation = tween(durationMillis = 26000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "liveBgT"
     )
     val particles = remember {
         val rnd = Random(42)
-        List(42) {
-            Triple(rnd.nextFloat(), rnd.nextFloat(), 0.4f + rnd.nextFloat() * 0.6f)
-        }
+        List(36) { Triple(rnd.nextFloat(), rnd.nextFloat(), 0.4f + rnd.nextFloat() * 0.6f) }
+    }
+    // Landing orbs: 70px@8%/22%, 34px@84%/16%, 110px@76%/68%, 22px@22%/78%, 14px@55%/40%
+    val orbs = remember {
+        listOf(
+            Triple(0.08f, 0.22f, 70f),
+            Triple(0.84f, 0.16f, 34f),
+            Triple(0.76f, 0.68f, 110f),
+            Triple(0.22f, 0.78f, 22f),
+            Triple(0.55f, 0.40f, 14f)
+        )
     }
     Canvas(modifier = modifier.fillMaxSize()) {
+        // 160deg base gradient (diagonal)
         drawRect(
-            brush = Brush.verticalGradient(
-                colors = listOf(
-                    Color(0xFF042B29),
-                    Color(0xFF07332F),
-                    Color(0xFF0B5E56),
-                    Color(0xFF042B29)
-                )
+            brush = Brush.linearGradient(
+                colors = palette.base,
+                start = Offset(0f, 0f),
+                end = Offset(size.width * 0.35f, size.height)
             )
         )
-        // Floating glow orbs (slow sine drift)
+        if (palette.blobs.isEmpty()) return@Canvas
         val phase = t * (2f * Math.PI.toFloat())
-        val orb1 = Offset(
-            x = size.width * 0.12f + sin(phase) * size.width * 0.08f,
-            y = size.height * 0.16f + sin(phase * 0.7f + 1.3f) * size.height * 0.05f
+        // Three huge drifting blobs, like the landing page (19s/23s/27s alternate)
+        val blobCenters = listOf(
+            Offset(
+                size.width * 0.05f + sin(phase * 1.37f) * size.width * 0.10f,
+                size.height * 0.02f + sin(phase * 1.37f + 1.2f) * size.height * 0.06f
+            ),
+            Offset(
+                size.width * 0.98f + sin(phase * 1.13f + 2.0f) * size.width * 0.09f,
+                size.height * 0.30f + sin(phase * 1.13f) * size.height * 0.07f
+            ),
+            Offset(
+                size.width * 0.30f + sin(phase * 0.96f + 4.0f) * size.width * 0.11f,
+                size.height * 1.02f + sin(phase * 0.96f + 0.8f) * size.height * 0.05f
+            )
         )
-        val orb2 = Offset(
-            x = size.width * 0.88f + sin(phase * 0.8f + 2.1f) * size.width * 0.07f,
-            y = size.height * 0.72f + sin(phase * 0.6f) * size.height * 0.06f
-        )
-        val orb3 = Offset(
-            x = size.width * 0.55f + sin(phase * 0.5f + 4.0f) * size.width * 0.10f,
-            y = size.height * 0.45f + sin(phase * 0.9f + 0.6f) * size.height * 0.04f
-        )
-        listOf(
-            Triple(orb1, size.minDimension * 0.55f, Color(0xFF0D8A7E)),
-            Triple(orb2, size.minDimension * 0.62f, Color(0xFF2DD4BF)),
-            Triple(orb3, size.minDimension * 0.45f, Color(0xFF5EEAD4))
-        ).forEach { (center, radius, color) ->
+        val blobAlphas = listOf(0.55f, 0.60f, 0.24f)
+        blobCenters.forEachIndexed { i, center ->
+            val radius = size.maxDimension * 0.75f
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(color.copy(alpha = 0.30f), Color.Transparent),
+                    colors = listOf(
+                        palette.blobs[i].copy(alpha = blobAlphas[i]),
+                        Color.Transparent
+                    ),
                     center = center,
                     radius = radius
                 ),
@@ -77,13 +141,32 @@ fun LiveLandingBackground(modifier: Modifier = Modifier) {
                 center = center
             )
         }
-        // Drifting particles rising slowly, wrapping around
+        // Floating glass orbs
+        orbs.forEachIndexed { i, (ox, oy, diameter) ->
+            val floatY = sin(phase * (1.6f + i * 0.35f) + i * 1.7f) * 14f
+            val center = Offset(ox * size.width, oy * size.height + floatY)
+            val radius = diameter * 1.6f
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        palette.orb.copy(alpha = 0.38f),
+                        palette.blobs[0].copy(alpha = 0.13f),
+                        Color.Transparent
+                    ),
+                    center = center,
+                    radius = radius
+                ),
+                radius = radius,
+                center = center
+            )
+        }
+        // Gentle drifting particles
         particles.forEach { (px, py, speed) ->
-            val y = ((py - t * 0.12f * speed) % 1f + 1f) % 1f
+            val y = ((py - t * 0.10f * speed) % 1f + 1f) % 1f
             val x = px + sin(phase * speed + px * 10f) * 0.012f
             drawCircle(
-                color = Color(0xFFA7F3D0).copy(alpha = 0.20f + 0.25f * speed),
-                radius = 1.6f + 2.4f * speed,
+                color = palette.particle.copy(alpha = 0.16f + 0.22f * speed),
+                radius = 1.6f + 2.2f * speed,
                 center = Offset(x * size.width, y * size.height)
             )
         }

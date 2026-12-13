@@ -288,18 +288,6 @@ fun SettingsScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 1. APP UPDATE — Very Top in MyCloud-app style (dynamic badge + 6h auto-check switch)
-            item(key = "sec_app_update", contentType = "settings_update") {
-                SectionMotionBox(style = SectionMotionStyle.UPDATE_GLOW) {
-                    MyCloudStyleUpdateCard(
-                        state = state,
-                        onToggleCheckUpdates = onToggleCheckUpdates,
-                        onCheckUpdatesNow = onCheckUpdatesNow,
-                        onUpdateNow = onUpdateNow
-                    )
-                }
-            }
-
             // 2. APPEARANCE — Theme Mode + ONE unified Rainbow Accent Picker
             item(key = "sec_appearance", contentType = "settings_appearance") {
                 SectionMotionBox(style = SectionMotionStyle.SCALE_POP) {
@@ -418,6 +406,19 @@ fun SettingsScreen(
                     )
                 }
             }
+
+            // 1. APP UPDATE — Very Top in MyCloud-app style (dynamic badge + 6h auto-check switch)
+            item(key = "sec_app_update", contentType = "settings_update") {
+                SectionMotionBox(style = SectionMotionStyle.UPDATE_GLOW) {
+                    MyCloudStyleUpdateCard(
+                        state = state,
+                        onToggleCheckUpdates = onToggleCheckUpdates,
+                        onCheckUpdatesNow = onCheckUpdatesNow,
+                        onUpdateNow = onUpdateNow
+                    )
+                }
+            }
+
 
             // 9. COPYRIGHT FOOTER — Clean centered credit at the bottom of Settings
             item(key = "sec_copyright_footer", contentType = "settings_footer") {

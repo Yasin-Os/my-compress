@@ -286,7 +286,8 @@ data class CompressSettings(
     val autoIdleOnly: Boolean = false,
     val checkUpdatesEnabled: Boolean = true,
     val lastUpdateCheckEpochMillis: Long = 0L,
-    val dismissedUpdateVersionCode: Int = 0
+    val dismissedUpdateVersionCode: Int = 0,
+    val backgroundTheme: String = "LANDING"
 ) {
     val effectiveQuality: Int
         get() = if (defaultPreset == QualityPreset.CUSTOM) customQuality else defaultPreset.defaultQuality

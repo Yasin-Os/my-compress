@@ -689,6 +689,16 @@ class DefaultBatchCompressionGateway(
         onItemProgress: ((Int) -> Unit)?
     ): CompressFileItem {
         val plan = archiveEngine.buildSingleFilePlan(item.name, options.archiveFormat)
+        // Documents (PDF/DOCX/...) are internally compressed already; use max zstd
+        // strength so they actually shrink instead of hitting the no-gain gate.
+        val docExt = item.name.substringAfterLast('.', "").lowercase(java.util.Locale.US)
+        val effectiveZstdLevel = if (
+            docExt in DOCUMENT_EXTS && item.originalSizeBytes in 1..(100L * 1024 * 1024)
+        ) {
+            maxOf(options.archiveZstdLevel, 19)
+        } else {
+            options.archiveZstdLevel
+        }
         val tempFile = safeFileReplacer.createStagingTempFile(plan.tempSuffix)
         return try {
             val engineLabel = try {
@@ -696,7 +706,7 @@ class DefaultBatchCompressionGateway(
                     sourceUri = sourceUri,
                     originalName = item.name,
                     expectedSourceSize = item.originalSizeBytes,
-                    zstdLevel = options.archiveZstdLevel,
+                    zstdLevel = effectiveZstdLevel,
                     format = options.archiveFormat,
                     tempOutputFile = tempFile,
                     onChunkCheck = {
@@ -1119,5 +1129,6 @@ class DefaultBatchCompressionGateway(
         val SUPPORTED_IMAGE_MIMES = setOf("image/jpeg", "image/jpg", "image/png", "image/webp")
         val SUPPORTED_IMAGE_EXTS = setOf("jpg", "jpeg", "png", "webp")
         val VIDEO_EXTS = setOf("mp4", "mkv", "mov", "webm", "avi", "3gp", "m4v", "ts")
+        val DOCUMENT_EXTS = setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "epub", "rtf")
     }
 }

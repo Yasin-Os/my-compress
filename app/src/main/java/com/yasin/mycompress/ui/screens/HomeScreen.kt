@@ -610,7 +610,7 @@ private fun PrimaryActionCard(
                 Text("Folder")
             }
             FilledTonalButton(
-                onClick = onPickAnyFiles,
+                onClick = onAddAutoCompressFolder,
                 enabled = !isInspecting,
                 shape = AppCardDefaults.InnerShape,
                 modifier = Modifier
@@ -619,16 +619,8 @@ private fun PrimaryActionCard(
             ) {
                 Icon(MyCompressIcons.ArchiveFile, contentDescription = null, modifier = Modifier.size(17.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Files")
+                Text("Auto-Compress")
             }
-        }
-        TextButton(
-            onClick = onAddAutoCompressFolder,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Icon(MyCompressIcons.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Auto-Compress a folder (watch + compress automatically)")
         }
     }
 }

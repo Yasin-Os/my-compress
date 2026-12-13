@@ -23,13 +23,13 @@ enum class AppThemeMode(val label: String) {
  * v0.6+ UI exposes a single unified custom accent picker).
  */
 enum class AccentPalette(val label: String, val swatchHex: Long) {
-    EMERALD("Emerald", 0xFF006B5A),
+    EMERALD("Emerald", 0xFF0D8A7E),
     OCEAN("Ocean", 0xFF0061A4),
     VIOLET("Violet", 0xFF6750A4),
     AMBER("Amber", 0xFF8B5000),
     ROSE("Rose", 0xFF9C4146),
     DYNAMIC("Wallpaper", 0xFF3B6939),
-    CUSTOM("Custom", 0xFF006B5A)
+    CUSTOM("Custom", 0xFF0D8A7E)
 }
 
 /**
@@ -328,7 +328,7 @@ data class CompressSettings(
 
     companion object {
         const val DEFAULT_COMPRESSED_FOLDER_LABEL = "Download/Compressed"
-        const val DEFAULT_CUSTOM_PRIMARY_ARGB: Int = 0xFF006B5A.toInt()
+        const val DEFAULT_CUSTOM_PRIMARY_ARGB: Int = 0xFF0D8A7E.toInt()
         const val DEFAULT_CUSTOM_SURFACE_TINT_ARGB: Int = 0xFFF3FAF7.toInt()
         val PHOTO_TARGET_SIZE_CHOICES_KB: List<Pair<String, Int?>> = listOf(
             "Off" to null,

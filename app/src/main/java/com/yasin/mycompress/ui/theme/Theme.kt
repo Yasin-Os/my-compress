@@ -348,7 +348,7 @@ object CustomThemeGenerator {
                     lightness = surfaceHsl.l.coerceIn(0.045f, 0.105f)
                 )
             } else {
-                hslToColor(hue, (sat * 0.22f).coerceIn(0f, 0.20f), 0.065f)
+                hslToColor(hue, (sat * 0.62f).coerceIn(0.18f, 0.62f), 0.075f) // landing-page deep emerald
             }
             val cardDark = hslToColor(
                 hue = surfaceHsl.h,

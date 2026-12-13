@@ -152,6 +152,7 @@ fun CompressScreen(
     }
 
     Scaffold(
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
             TopAppBar(
                 title = { Text("Compress") },
@@ -164,7 +165,7 @@ fun CompressScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent
                 )
             )
         }
@@ -490,7 +491,8 @@ fun CompressScreen(
                 FileJobRow(
                     item = item,
                     onOpenOutput = onOpenCompressedFile,
-                    onShareOutput = onShareCompressedFile
+                    onShareOutput = onShareCompressedFile,
+                    showProgress = false
                 )
             }
         }
@@ -540,122 +542,39 @@ private fun LiveSavingsPreviewCard(
         Column(modifier = Modifier.padding(16.dp)) {
             when {
                 isRunningOrPaused -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (state.batchState == BatchRunState.PAUSED) "Batch Paused" else "Compressing Batch",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            Text(
-                                text = "${state.completedCount} of ${state.totalActionableCount} files · Saved ${FormatUtils.formatBytes(state.batchSavedBytes)}",
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFeatureSettings = "tnum"
-                                ),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.86f)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = "$animatedOverallPercent%",
-                            style = MaterialTheme.typography.headlineLarge.copy(
-                                fontFeatureSettings = "tnum"
-                            ),
-                            fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-                    LinearProgressIndicator(
-                        progress = { animatedOverallFraction },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(9.dp)
-                            .clip(RoundedCornerShape(50)),
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.16f)
+                    Text(
+                        text = if (state.batchState == BatchRunState.PAUSED) "Paused" else "Compressing…",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
-
+                    Text(
+                        text = "${state.completedCount} of ${state.totalActionableCount} files · Saved ${FormatUtils.formatBytes(state.batchSavedBytes)}",
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.86f)
+                    )
                     val activeName = state.activeRunningFileName
                     val activeRawPct = state.activeRunningFilePercent
                     if (activeName != null && activeRawPct != null) {
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
                         key(activeName) {
                             val animatedActiveFileFraction by animateFloatAsState(
                                 targetValue = (activeRawPct / 100f).coerceIn(0.01f, 0.99f),
                                 animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
                                 label = "activeFilePct"
                             )
-                            val activeDisplayPct = (animatedActiveFileFraction * 100f)
-                                .roundToInt()
-                                .coerceIn(1, 99)
-                            val extraWorkers = (state.runningFileCount - 1).coerceAtLeast(0)
-                            val labelWithParallel = if (extraWorkers > 0) {
-                                "$activeName (+$extraWorkers)"
-                            } else {
-                                activeName
-                            }
-
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.08f),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "Current: $labelWithParallel",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = "$activeDisplayPct%",
-                                            style = MaterialTheme.typography.titleSmall.copy(
-                                                fontFeatureSettings = "tnum"
-                                            ),
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(5.dp))
-                                    LinearProgressIndicator(
-                                        progress = { animatedActiveFileFraction },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(4.dp)
-                                            .clip(RoundedCornerShape(50)),
-                                        color = MaterialTheme.colorScheme.primary,
-                                        trackColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f)
-                                    )
-                                    val activeItem = state.files.firstOrNull { it.name == activeName }
-                                    if (activeItem != null && activeItem.originalSizeBytes > 0L) {
-                                        Spacer(modifier = Modifier.height(8.dp))
-                                        SqueezeCompressAnimation(
-                                            fileName = activeItem.name,
-                                            originalBytes = activeItem.originalSizeBytes,
-                                            currentBytes = (activeItem.originalSizeBytes *
-                                                (1f - 0.6f * animatedActiveFileFraction)).toLong()
-                                                .coerceAtLeast(1L),
-                                            progress = animatedActiveFileFraction
-                                        )
-                                    }
-                                }
+                            val activeItem = state.files.firstOrNull { it.name == activeName }
+                            if (activeItem != null && activeItem.originalSizeBytes > 0L) {
+                                SqueezeCompressAnimation(
+                                    fileName = activeItem.name,
+                                    originalBytes = activeItem.originalSizeBytes,
+                                    currentBytes = (activeItem.originalSizeBytes *
+                                        (1f - 0.6f * animatedActiveFileFraction)).toLong()
+                                        .coerceAtLeast(1L),
+                                    progress = animatedActiveFileFraction
+                                )
                             }
                         }
                     }

@@ -287,7 +287,8 @@ fun MyCompressNavHost(
                         onClearHistory = viewModel::clearCompressionHistory,
                         onRefreshMediaSamples = viewModel::refreshMediaSamples,
                         onToggleCheckUpdates = viewModel::updateCheckUpdatesEnabled,
-                        onCheckUpdatesNow = viewModel::checkForUpdatesManually
+                        onCheckUpdatesNow = viewModel::checkForUpdatesManually,
+                        onUpdateNow = viewModel::startUpdateDownloadAndInstall
                     )
                 }
 

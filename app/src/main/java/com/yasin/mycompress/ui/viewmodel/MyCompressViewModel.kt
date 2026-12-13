@@ -30,6 +30,7 @@ import com.yasin.mycompress.ui.contract.MyCompressUiEvent
 import com.yasin.mycompress.ui.contract.MyCompressUiState
 import com.yasin.mycompress.ui.contract.OriginalsPolicy
 import com.yasin.mycompress.ui.contract.QualityPreset
+import com.yasin.mycompress.ui.contract.QualityResolutionLink
 import com.yasin.mycompress.ui.contract.SavedTotals
 import com.yasin.mycompress.ui.contract.SettingsGateway
 import com.yasin.mycompress.ui.contract.StorageOverview
@@ -539,19 +540,28 @@ class MyCompressViewModel(
 
     fun setJobCustomQuality(quality: Int) {
         val clamped = quality.coerceIn(10, 100)
+        val linkedRes = QualityResolutionLink.resolutionForPhotoQuality(clamped)
         _uiState.update { current ->
             current.copy(
                 jobOptions = current.jobOptions.copy(
                     preset = QualityPreset.CUSTOM,
-                    quality = clamped
+                    quality = clamped,
+                    maxResolution = linkedRes
                 )
             )
         }
     }
 
     fun setJobMaxResolution(maxResolution: MaxResolution) {
+        val linkedQuality = QualityResolutionLink.qualityForResolution(maxResolution)
         _uiState.update { current ->
-            current.copy(jobOptions = current.jobOptions.copy(maxResolution = maxResolution))
+            current.copy(
+                jobOptions = current.jobOptions.copy(
+                    preset = QualityPreset.CUSTOM,
+                    quality = linkedQuality,
+                    maxResolution = maxResolution
+                )
+            )
         }
     }
 
@@ -579,25 +589,42 @@ class MyCompressViewModel(
 
     fun setJobVideoBitrateKbps(bitrateKbps: Int?) {
         _uiState.update { current ->
-            val preset = if (bitrateKbps != null && bitrateKbps > 0) {
-                VideoQualityPreset.CUSTOM
-            } else if (current.jobOptions.videoPreset == VideoQualityPreset.CUSTOM) {
-                VideoQualityPreset.BALANCED
-            } else {
-                current.jobOptions.videoPreset
-            }
-            current.copy(
-                jobOptions = current.jobOptions.copy(
-                    videoPreset = preset,
-                    customVideoBitrateKbps = bitrateKbps?.coerceIn(400, 25_000)
+            if (bitrateKbps != null && bitrateKbps > 0) {
+                val clamped = bitrateKbps.coerceIn(500, 16_000)
+                val linkedRes = QualityResolutionLink.resolutionForVideoBitrateKbps(clamped)
+                current.copy(
+                    jobOptions = current.jobOptions.copy(
+                        videoPreset = VideoQualityPreset.CUSTOM,
+                        customVideoBitrateKbps = clamped,
+                        videoMaxResolution = linkedRes
+                    )
                 )
-            )
+            } else {
+                val preset = if (current.jobOptions.videoPreset == VideoQualityPreset.CUSTOM) {
+                    VideoQualityPreset.BALANCED
+                } else {
+                    current.jobOptions.videoPreset
+                }
+                current.copy(
+                    jobOptions = current.jobOptions.copy(
+                        videoPreset = preset,
+                        customVideoBitrateKbps = null
+                    )
+                )
+            }
         }
     }
 
     fun setJobVideoMaxResolution(maxResolution: MaxResolution) {
+        val linkedKbps = QualityResolutionLink.videoBitrateKbpsForResolution(maxResolution)
         _uiState.update { current ->
-            current.copy(jobOptions = current.jobOptions.copy(videoMaxResolution = maxResolution))
+            current.copy(
+                jobOptions = current.jobOptions.copy(
+                    videoPreset = VideoQualityPreset.CUSTOM,
+                    customVideoBitrateKbps = linkedKbps,
+                    videoMaxResolution = maxResolution
+                )
+            )
         }
     }
 
@@ -882,19 +909,23 @@ class MyCompressViewModel(
     }
 
     /**
-     * In-memory 60fps live update while dragging the Photos custom quality slider (zero DataStore disk I/O).
+     * In-memory 60fps live update while dragging the Photos quality slider (zero DataStore disk I/O),
+     * auto-attaching the linked resolution tier.
      */
     fun previewDefaultCustomQuality(quality: Int) {
         val clamped = quality.coerceIn(10, 100)
+        val linkedRes = QualityResolutionLink.resolutionForPhotoQuality(clamped)
         _uiState.update { state ->
             if (state.settings.defaultPreset == QualityPreset.CUSTOM &&
-                state.settings.customQuality == clamped
+                state.settings.customQuality == clamped &&
+                state.settings.defaultMaxResolution == linkedRes
             ) {
                 state
             } else {
                 val updated = state.settings.copy(
                     defaultPreset = QualityPreset.CUSTOM,
-                    customQuality = clamped
+                    customQuality = clamped,
+                    defaultMaxResolution = linkedRes
                 )
                 val syncJob = if (state.batchState == BatchRunState.IDLE) updated.toJobOptions() else state.jobOptions
                 state.copy(settings = updated, jobOptions = syncJob)
@@ -904,13 +935,25 @@ class MyCompressViewModel(
 
     fun updateDefaultCustomQuality(quality: Int) {
         val clamped = quality.coerceIn(10, 100)
+        val linkedRes = QualityResolutionLink.resolutionForPhotoQuality(clamped)
         persistSettings { current ->
-            current.copy(defaultPreset = QualityPreset.CUSTOM, customQuality = clamped)
+            current.copy(
+                defaultPreset = QualityPreset.CUSTOM,
+                customQuality = clamped,
+                defaultMaxResolution = linkedRes
+            )
         }
     }
 
     fun updateDefaultMaxResolution(resolution: MaxResolution) {
-        persistSettings { it.copy(defaultMaxResolution = resolution) }
+        val linkedQuality = QualityResolutionLink.qualityForResolution(resolution)
+        persistSettings {
+            it.copy(
+                defaultPreset = QualityPreset.CUSTOM,
+                customQuality = linkedQuality,
+                defaultMaxResolution = resolution
+            )
+        }
     }
 
     fun updateTargetPhotoSizeKb(targetKb: Int?) {
@@ -931,20 +974,24 @@ class MyCompressViewModel(
     }
 
     /**
-     * In-memory 60fps live update while dragging the Videos custom bitrate slider (zero DataStore disk I/O).
+     * In-memory 60fps live update while dragging the Videos bitrate slider (zero DataStore disk I/O),
+     * auto-attaching the linked video resolution tier.
      */
     fun previewVideoCustomBitrateKbps(bitrateKbps: Int) {
-        val clamped = bitrateKbps.coerceIn(400, 25_000)
+        val clamped = bitrateKbps.coerceIn(500, 16_000)
+        val linkedRes = QualityResolutionLink.resolutionForVideoBitrateKbps(clamped)
         _uiState.update { state ->
             if (state.settings.videoPreset == VideoQualityPreset.CUSTOM &&
-                state.settings.videoCustomBitrateKbps == clamped
+                state.settings.videoCustomBitrateKbps == clamped &&
+                state.settings.videoMaxResolution == linkedRes
             ) {
                 state
             } else {
                 val updated = state.settings.copy(
                     videoPreset = VideoQualityPreset.CUSTOM,
                     videoCustomBitrateKbps = clamped,
-                    customVideoBitrateKbps = clamped
+                    customVideoBitrateKbps = clamped,
+                    videoMaxResolution = linkedRes
                 )
                 val syncJob = if (state.batchState == BatchRunState.IDLE) updated.toJobOptions() else state.jobOptions
                 state.copy(settings = updated, jobOptions = syncJob)
@@ -953,18 +1000,28 @@ class MyCompressViewModel(
     }
 
     fun updateVideoCustomBitrateKbps(bitrateKbps: Int) {
-        val clamped = bitrateKbps.coerceIn(400, 25_000)
+        val clamped = bitrateKbps.coerceIn(500, 16_000)
+        val linkedRes = QualityResolutionLink.resolutionForVideoBitrateKbps(clamped)
         persistSettings { current ->
             current.copy(
                 videoPreset = VideoQualityPreset.CUSTOM,
                 videoCustomBitrateKbps = clamped,
-                customVideoBitrateKbps = clamped
+                customVideoBitrateKbps = clamped,
+                videoMaxResolution = linkedRes
             )
         }
     }
 
     fun updateVideoMaxResolution(resolution: MaxResolution) {
-        persistSettings { it.copy(videoMaxResolution = resolution) }
+        val linkedKbps = QualityResolutionLink.videoBitrateKbpsForResolution(resolution)
+        persistSettings {
+            it.copy(
+                videoPreset = VideoQualityPreset.CUSTOM,
+                videoCustomBitrateKbps = linkedKbps,
+                customVideoBitrateKbps = linkedKbps,
+                videoMaxResolution = resolution
+            )
+        }
     }
 
     fun updateVideoCodec(codec: VideoCodec) {
@@ -1244,8 +1301,8 @@ private object UnwiredBenchmarkGateway : BenchmarkGateway {
 }
 
 private object UnwiredAppUpdateGateway : AppUpdateGateway {
-    override val installedVersionCode: Int = 6
-    override val installedVersionName: String = "0.6.0"
+    override val installedVersionCode: Int = 7
+    override val installedVersionName: String = "0.7.0"
     override suspend fun checkForUpdate(checkUpdatesEnabled: Boolean): UpdateCheckOutcome =
         UpdateCheckOutcome.Disabled
     override suspend fun downloadAndVerifyUpdate(

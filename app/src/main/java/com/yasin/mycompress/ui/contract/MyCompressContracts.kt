@@ -96,6 +96,68 @@ enum class MaxResolution(
 }
 
 /**
+ * Bidirectional auto-link between Photo Quality % / Video Bitrate (kbps) sliders
+ * and the compact 5-choice Resolution row (Orig / 4K / 1080p / 720p / 480p).
+ * Every resolution's linked slider target sits strictly inside its own slider band.
+ */
+object QualityResolutionLink {
+
+    fun qualityForResolution(resolution: MaxResolution): Int = when (resolution) {
+        MaxResolution.ORIGINAL -> 92
+        MaxResolution.UHD_4K -> 84
+        MaxResolution.FHD_1080P -> 76
+        MaxResolution.HD_720P -> 66
+        MaxResolution.SD_480P -> 52
+    }
+
+    fun resolutionForPhotoQuality(quality: Int): MaxResolution {
+        val q = quality.coerceIn(10, 100)
+        return when {
+            q >= 88 -> MaxResolution.ORIGINAL
+            q >= 80 -> MaxResolution.UHD_4K
+            q >= 71 -> MaxResolution.FHD_1080P
+            q >= 60 -> MaxResolution.HD_720P
+            else -> MaxResolution.SD_480P
+        }
+    }
+
+    fun photoTierLabel(quality: Int): String = when {
+        quality >= 88 -> "Near-original"
+        quality >= 80 -> "High detail"
+        quality >= 71 -> "Balanced"
+        quality >= 60 -> "Compact"
+        else -> "Max savings"
+    }
+
+    fun videoBitrateKbpsForResolution(resolution: MaxResolution): Int = when (resolution) {
+        MaxResolution.ORIGINAL -> 8_500
+        MaxResolution.UHD_4K -> 6_000
+        MaxResolution.FHD_1080P -> 4_000
+        MaxResolution.HD_720P -> 2_200
+        MaxResolution.SD_480P -> 1_200
+    }
+
+    fun resolutionForVideoBitrateKbps(bitrateKbps: Int): MaxResolution {
+        val kbps = bitrateKbps.coerceIn(500, 16_000)
+        return when {
+            kbps >= 7_200 -> MaxResolution.ORIGINAL
+            kbps >= 5_000 -> MaxResolution.UHD_4K
+            kbps >= 3_000 -> MaxResolution.FHD_1080P
+            kbps >= 1_700 -> MaxResolution.HD_720P
+            else -> MaxResolution.SD_480P
+        }
+    }
+
+    fun videoTierLabel(bitrateKbps: Int): String = when {
+        bitrateKbps >= 7_200 -> "Near-original"
+        bitrateKbps >= 5_000 -> "High detail"
+        bitrateKbps >= 3_000 -> "Balanced"
+        bitrateKbps >= 1_700 -> "Compact"
+        else -> "Max savings"
+    }
+}
+
+/**
  * Output container format for lossless general-file compression.
  */
 enum class ArchiveFormat(
@@ -618,7 +680,8 @@ object SavingsEstimator {
         }
 
         val targetVideoBps = if (effectiveCustomKbps != null && effectiveCustomKbps > 0) {
-            val requested = effectiveCustomKbps.coerceIn(150, 50_000) * 1000.0
+            val customCodecScale = if (preferHevcHardware) 1.0 else 1.18
+            val requested = effectiveCustomKbps.coerceIn(150, 50_000) * 1000.0 * customCodecScale
             minOf(requested, (sourceVideoBudgetBps * 0.92).coerceAtLeast(64_000.0))
         } else {
             val resolutionScaled = videoPreset.base1080pHevcKbps * 1000.0 * pixelsRatio * codecMultiplier
@@ -719,8 +782,14 @@ object SavingsEstimator {
         val durationSec = durationMs / 1000.0
         val audioKbps = if (options.removeVideoAudio) 0 else 96
 
-        if (customKbps != null && durationSec > 0.5 && item.originalSizeBytes > 0L) {
-            val estOutputBytes = ((customKbps + audioKbps) * 1000.0 / 8.0) * durationSec
+        if (customKbps != null && item.originalSizeBytes > 0L) {
+            val effectiveDurationSec = if (durationSec > 0.5) {
+                durationSec
+            } else {
+                ((item.originalSizeBytes * 8.0) / 16_000_000.0).coerceIn(1.0, 600.0)
+            }
+            val codecScale = if (options.preferHevcHardware) 1.0 else 1.18
+            val estOutputBytes = ((customKbps * codecScale + audioKbps) * 1000.0 / 8.0) * effectiveDurationSec
             if (estOutputBytes >= item.originalSizeBytes.toDouble()) return 0f
             val savedFrac = 1.0 - (estOutputBytes / item.originalSizeBytes.toDouble())
             return savedFrac.toFloat().coerceIn(0f, 0.92f)
@@ -797,8 +866,8 @@ sealed interface UpdateDownloadState {
 
 @Immutable
 data class UpdateUiState(
-    val installedVersionName: String = "0.6.0",
-    val installedVersionCode: Int = 6,
+    val installedVersionName: String = "0.7.0",
+    val installedVersionCode: Int = 7,
     val isChecking: Boolean = false,
     val availableUpdate: UpdateReleaseInfo? = null,
     val downloadState: UpdateDownloadState = UpdateDownloadState.Idle
@@ -1028,6 +1097,37 @@ data class MyCompressUiState(
             settings = settings,
             overrideQuality = preset.defaultQuality
         )
+
+    fun estimateImagesSavedBytes(
+        liveQuality: Int = jobOptions.quality,
+        liveResolution: MaxResolution = jobOptions.maxResolution
+    ): Long {
+        if (imageCount <= 0) return 0L
+        val imageOnly = files.filter { it.kind == MediaKind.IMAGE }
+        return SavingsEstimator.estimateSavedBytes(
+            files = imageOnly,
+            options = jobOptions.copy(quality = liveQuality, maxResolution = liveResolution),
+            settings = settings,
+            overrideQuality = liveQuality
+        )
+    }
+
+    fun estimateVideosSavedBytes(
+        liveVideoKbps: Int = jobOptions.customVideoBitrateKbps ?: jobOptions.videoPreset.base1080pHevcKbps,
+        liveResolution: MaxResolution = jobOptions.videoMaxResolution
+    ): Long {
+        if (videoCount <= 0) return 0L
+        val videoOnly = files.filter { it.kind == MediaKind.VIDEO }
+        return SavingsEstimator.estimateSavedBytes(
+            files = videoOnly,
+            options = jobOptions.copy(
+                videoPreset = VideoQualityPreset.CUSTOM,
+                customVideoBitrateKbps = liveVideoKbps,
+                videoMaxResolution = liveResolution
+            ),
+            settings = settings
+        )
+    }
 }
 
 sealed interface MyCompressUiEvent {

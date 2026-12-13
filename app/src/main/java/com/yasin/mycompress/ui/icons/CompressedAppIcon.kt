@@ -348,6 +348,34 @@ object MyCompressIcons {
         }
     }
 
+    val SystemUpdate: ImageVector by lazy {
+        strokeIcon("SystemUpdate") {
+            moveTo(7f, 3.5f)
+            lineTo(17f, 3.5f)
+            quadTo(18.5f, 3.5f, 18.5f, 5f)
+            lineTo(18.5f, 19f)
+            quadTo(18.5f, 20.5f, 17f, 20.5f)
+            lineTo(7f, 20.5f)
+            quadTo(5.5f, 20.5f, 5.5f, 19f)
+            lineTo(5.5f, 5f)
+            quadTo(5.5f, 3.5f, 7f, 3.5f)
+            close()
+            moveTo(12f, 8.2f)
+            lineTo(12f, 15.2f)
+            moveTo(9.2f, 12.6f)
+            lineTo(12f, 15.4f)
+            lineTo(14.8f, 12.6f)
+        }
+    }
+
+    val ChevronRight: ImageVector by lazy {
+        strokeIcon("ChevronRight") {
+            moveTo(9.5f, 6.5f)
+            lineTo(15f, 12f)
+            lineTo(9.5f, 17.5f)
+        }
+    }
+
     private inline fun strokeIcon(
         name: String,
         crossinline builder: androidx.compose.ui.graphics.vector.PathBuilder.() -> Unit

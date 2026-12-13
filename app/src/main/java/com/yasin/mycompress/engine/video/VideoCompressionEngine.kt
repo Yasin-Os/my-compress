@@ -343,7 +343,8 @@ class VideoCompressionEngine(
                 null
             }
         if (effectiveCustomKbps != null && effectiveCustomKbps > 0) {
-            val requested = effectiveCustomKbps.coerceIn(150, 50_000) * 1000
+            val codecScale = if (isHevc) 1.0 else 1.18
+            val requested = (effectiveCustomKbps.coerceIn(150, 50_000) * 1000.0 * codecScale).toInt()
             // Even with a custom bitrate slider, never exceed source video budget
             return minOf(requested, (sourceVideoBudgetBps * 0.92).toInt().coerceAtLeast(64_000))
         }

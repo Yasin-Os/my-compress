@@ -647,7 +647,7 @@ class MyCompressEngineSafetyTest {
         assertTrue(a.exists())
         assertTrue(CrashReporter.getLogCount(context) >= 1)
         val combinedLog = CrashReporter.readCombinedLogs(context)
-        assertTrue(combinedLog.contains("My Compressor v0.6.0 Diagnostic Log"))
+        assertTrue(combinedLog.contains("My Compressor v0.7.0 Diagnostic Log"))
         CrashReporter.clearLogs(context)
         assertEquals(0, CrashReporter.getLogCount(context))
     }
@@ -863,13 +863,90 @@ class MyCompressEngineSafetyTest {
     }
 
     @Test
-    fun appRenameAndBuildIdentity_reportsMyCompressorVersion060AndPreservesPackageName() {
+    fun appRenameAndBuildIdentity_reportsMyCompressorVersion070AndPreservesPackageName() {
         assertEquals("My Compressor", context.getString(R.string.app_name))
         val launcherLabel = context.applicationInfo.loadLabel(context.packageManager).toString()
         assertEquals("My Compressor", launcherLabel)
         assertEquals("com.yasin.mycompress", context.packageName)
-        assertEquals(6, BuildConfig.VERSION_CODE)
-        assertEquals("0.6.0", BuildConfig.VERSION_NAME)
+        assertEquals(7, BuildConfig.VERSION_CODE)
+        assertEquals("0.7.0", BuildConfig.VERSION_NAME)
+    }
+
+    @Test
+    fun v07QualityResolutionAutoLink_roundTripsAllResolutionsAndScalesLiveSavingsMonotonically() {
+        // 1. Every MaxResolution round-trips cleanly through Photo quality & Video bitrate bands
+        for (res in MaxResolution.entries) {
+            val q = com.yasin.mycompress.ui.contract.QualityResolutionLink.qualityForResolution(res)
+            assertEquals(
+                "Photo quality $q for $res must map back to $res",
+                res,
+                com.yasin.mycompress.ui.contract.QualityResolutionLink.resolutionForPhotoQuality(q)
+            )
+            val kbps = com.yasin.mycompress.ui.contract.QualityResolutionLink.videoBitrateKbpsForResolution(res)
+            assertEquals(
+                "Video bitrate $kbps kbps for $res must map back to $res",
+                res,
+                com.yasin.mycompress.ui.contract.QualityResolutionLink.resolutionForVideoBitrateKbps(kbps)
+            )
+        }
+
+        // 2. Monotonic space savings as user slides across Orig -> 4K -> 1080p -> 720p -> 480p
+        val settings = CompressSettings()
+        val photo4Mb = 4L * 1024L * 1024L
+        var prevPhotoSaved = -1L
+        for (res in MaxResolution.entries) {
+            val q = com.yasin.mycompress.ui.contract.QualityResolutionLink.qualityForResolution(res)
+            val est = SavingsEstimator.estimatePhotoSample(photo4Mb, q, res, false, null, settings)
+            assertTrue("Expected photo savings to grow monotonically at $res ($q%)", est.savedBytes > prevPhotoSaved)
+            prevPhotoSaved = est.savedBytes
+        }
+
+        val video60Mb = 60L * 1024L * 1024L
+        var prevVideoSaved = -1L
+        for (res in MaxResolution.entries) {
+            val kbps = com.yasin.mycompress.ui.contract.QualityResolutionLink.videoBitrateKbpsForResolution(res)
+            val est = SavingsEstimator.estimateVideoSample(
+                sampleVideoBytes = video60Mb,
+                durationMillis = 20_000L,
+                srcWidth = 3840,
+                srcHeight = 2160,
+                videoPreset = VideoQualityPreset.CUSTOM,
+                customVideoBitrateKbps = kbps,
+                videoMaxResolution = res,
+                preferHevcHardware = true
+            )
+            assertTrue("Expected video savings to grow monotonically at $res ($kbps kbps)", est.savedBytes > prevVideoSaved)
+            prevVideoSaved = est.savedBytes
+        }
+
+        // H.265 saves strictly more than H.264 on the single bitrate slider
+        val hevc4M = SavingsEstimator.estimateVideoSample(
+            sampleVideoBytes = video60Mb,
+            durationMillis = 20_000L,
+            videoPreset = VideoQualityPreset.CUSTOM,
+            customVideoBitrateKbps = 4_000,
+            preferHevcHardware = true
+        )
+        val avc4M = SavingsEstimator.estimateVideoSample(
+            sampleVideoBytes = video60Mb,
+            durationMillis = 20_000L,
+            videoPreset = VideoQualityPreset.CUSTOM,
+            customVideoBitrateKbps = 4_000,
+            preferHevcHardware = false
+        )
+        assertTrue("H.265 must save strictly more than H.264 on custom bitrate slider", hevc4M.savedBytes > avc4M.savedBytes)
+
+        // 3. ViewModel bidirectional auto-linking for both Job and Default Settings
+        val vm = com.yasin.mycompress.ui.viewmodel.MyCompressViewModel()
+        vm.setJobCustomQuality(66)
+        assertEquals(MaxResolution.HD_720P, vm.uiState.value.jobOptions.maxResolution)
+        vm.setJobMaxResolution(MaxResolution.UHD_4K)
+        assertEquals(84, vm.uiState.value.jobOptions.quality)
+
+        vm.setJobVideoBitrateKbps(2_200)
+        assertEquals(MaxResolution.HD_720P, vm.uiState.value.jobOptions.videoMaxResolution)
+        vm.setJobVideoMaxResolution(MaxResolution.FHD_1080P)
+        assertEquals(4_000, vm.uiState.value.jobOptions.customVideoBitrateKbps)
     }
 
     @Test

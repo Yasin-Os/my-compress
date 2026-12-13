@@ -12,6 +12,7 @@
      - `v0.4.0` → `versionCode = 4`
      - `v0.5.0` → `versionCode = 5`
      - `v0.6.0` → `versionCode = 6`
+     - `v0.7.0` → `versionCode = 7`
    - Never reuse or decrement `versionCode`. Both Android's `PackageInstaller` and the in-app update comparator (`remote.versionCode > installedVersionCode`) rely on strictly monotonically increasing `versionCode` integers.
 2. **Keep `versionName` synchronized** across:
    - `app/build.gradle.kts` (`versionName = "X.Y.Z"`)
@@ -32,9 +33,9 @@ Schema:
 
 ```json
 {
-  "versionCode": 6,
-  "versionName": "0.6.0",
-  "apkUrl": "https://raw.githubusercontent.com/Yasin-Os/my-compress-releases/main/dist/my-compress-v0.6.0-arm64-v8a.apk",
+  "versionCode": 7,
+  "versionName": "0.7.0",
+  "apkUrl": "https://raw.githubusercontent.com/Yasin-Os/my-compress-releases/main/dist/my-compress-v0.7.0-arm64-v8a.apk",
   "sha256": "<64-char lowercase hex SHA-256 of the APK>",
   "notes": "Short plain-language what's-new summary"
 }
@@ -43,5 +44,5 @@ Schema:
 ### Security & Privacy Invariants
 
 - **Strict Host & Path Allowlist:** `AppUpdateParser.validateAllowedUpdateUrl` rejects any scheme other than `https`, any host other than `raw.githubusercontent.com`, and any path outside `/Yasin-Os/my-compress-releases/`.
-- **Zero Network Calls When Off:** Turning **Check for updates** OFF in *Settings → Backup & Diagnostics* disables both launch checks and manual downloads (`0` network packets sent).
+- **Zero Network Calls When Off:** Turning **Auto-check for updates** OFF in *Settings → App Update* disables both launch checks and manual downloads (`0` network packets sent).
 - **Mandatory SHA-256 Verification:** Downloaded APKs stream into `cacheDir/apk_updates/*.apk.part` while computing SHA-256. Any digest mismatch deletes the file immediately and never invokes Android's package installer.

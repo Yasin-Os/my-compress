@@ -46,6 +46,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -80,13 +81,13 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yasin.mycompress.data.settings.DataStoreSettingsGateway
 import com.yasin.mycompress.diagnostics.CrashReporter
 import com.yasin.mycompress.ui.components.AppCardDefaults
+import com.yasin.mycompress.ui.components.CompactSegmentedRow
 import com.yasin.mycompress.ui.components.FormatUtils
 import com.yasin.mycompress.ui.components.TrashBottomSheet
 import com.yasin.mycompress.ui.contract.AppThemeMode
@@ -97,8 +98,10 @@ import com.yasin.mycompress.ui.contract.MediaSampleStats
 import com.yasin.mycompress.ui.contract.MyCompressUiState
 import com.yasin.mycompress.ui.contract.OriginalsPolicy
 import com.yasin.mycompress.ui.contract.QualityPreset
+import com.yasin.mycompress.ui.contract.QualityResolutionLink
 import com.yasin.mycompress.ui.contract.SavingsEstimator
 import com.yasin.mycompress.ui.contract.SingleMediaEstimate
+import com.yasin.mycompress.ui.contract.UpdateDownloadState
 import com.yasin.mycompress.ui.contract.VideoCodec
 import com.yasin.mycompress.ui.contract.VideoQualityPreset
 import com.yasin.mycompress.ui.icons.MyCompressIcons
@@ -121,13 +124,14 @@ private val HUE_RAINBOW_STOPS: List<Color> = listOf(
 )
 
 private enum class SectionMotionStyle(val delayMs: Long) {
-    SCALE_POP(0L),
-    SLIDE_FROM_LEFT(40L),
-    SLIDE_FROM_RIGHT(80L),
-    SQUEEZE_UNFOLD(120L),
-    RISE_GLIDE(160L),
-    COMPRESS_SETTLE(200L),
-    CASCADE_DROP(240L)
+    UPDATE_GLOW(0L),
+    SCALE_POP(35L),
+    SLIDE_FROM_LEFT(70L),
+    SLIDE_FROM_RIGHT(105L),
+    SQUEEZE_UNFOLD(140L),
+    RISE_GLIDE(175L),
+    COMPRESS_SETTLE(210L),
+    CASCADE_DROP(245L)
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -147,12 +151,12 @@ fun SettingsScreen(
     onToggleAutoChargingOnly: (Boolean) -> Unit,
     onToggleAutoIdleOnly: (Boolean) -> Unit,
     onRequestBatteryOptimizationExemption: () -> Unit,
-    onSelectDefaultPreset: (QualityPreset) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onSelectDefaultPreset: (QualityPreset) -> Unit = {},
     onPreviewDefaultCustomQuality: (Int) -> Unit = {},
     onDefaultCustomQualityChange: (Int) -> Unit,
     onSelectDefaultMaxResolution: (MaxResolution) -> Unit,
     onSelectTargetPhotoSizeKb: (Int?) -> Unit = {},
-    onSelectVideoPreset: (VideoQualityPreset) -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onSelectVideoPreset: (VideoQualityPreset) -> Unit = {},
     onPreviewVideoCustomBitrateKbps: (Int) -> Unit = {},
     onUpdateVideoCustomBitrateKbps: (Int) -> Unit = {},
     onSelectVideoMaxResolution: (MaxResolution) -> Unit = {},
@@ -174,7 +178,8 @@ fun SettingsScreen(
     onClearHistory: () -> Unit = {},
     onRefreshMediaSamples: () -> Unit = {},
     onToggleCheckUpdates: (Boolean) -> Unit = {},
-    onCheckUpdatesNow: () -> Unit = {}
+    onCheckUpdatesNow: () -> Unit = {},
+    onUpdateNow: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val ioScope = rememberCoroutineScope()
@@ -258,7 +263,13 @@ fun SettingsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Settings") },
+                title = {
+                    Text(
+                        text = "Settings",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background
                 )
@@ -272,11 +283,23 @@ fun SettingsScreen(
                 .padding(bottom = bottomBarPadding.calculateBottomPadding()),
             contentPadding = PaddingValues(
                 horizontal = AppCardDefaults.ScreenHorizontalPadding,
-                vertical = 8.dp
+                vertical = AppCardDefaults.ScreenVerticalPadding
             ),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 1. APPEARANCE — Drastically compact: Theme Mode + ONE Custom Accent Picker
+            // 1. APP UPDATE — Very Top in MyCloud-app style (dynamic badge + 6h auto-check switch)
+            item(key = "sec_app_update", contentType = "settings_update") {
+                SectionMotionBox(style = SectionMotionStyle.UPDATE_GLOW) {
+                    MyCloudStyleUpdateCard(
+                        state = state,
+                        onToggleCheckUpdates = onToggleCheckUpdates,
+                        onCheckUpdatesNow = onCheckUpdatesNow,
+                        onUpdateNow = onUpdateNow
+                    )
+                }
+            }
+
+            // 2. APPEARANCE — Theme Mode + ONE unified Rainbow Accent Picker
             item(key = "sec_appearance", contentType = "settings_appearance") {
                 SectionMotionBox(style = SectionMotionStyle.SCALE_POP) {
                     CompactAppearanceCard(
@@ -288,13 +311,12 @@ fun SettingsScreen(
                 }
             }
 
-            // 2. PHOTOS — Compact + per-preset & live-slider real-photo savings preview
+            // 3. PHOTOS — Single clean quality slider + auto-linked resolution row + live MB-saved preview
             item(key = "sec_photos", contentType = "settings_photos") {
                 SectionMotionBox(style = SectionMotionStyle.SLIDE_FROM_LEFT) {
                     CompactPhotosSettingsCard(
                         settings = settings,
                         samples = mediaSamples,
-                        onSelectDefaultPreset = onSelectDefaultPreset,
                         onPreviewDefaultCustomQuality = onPreviewDefaultCustomQuality,
                         onCommitDefaultCustomQuality = onDefaultCustomQualityChange,
                         onSelectDefaultMaxResolution = onSelectDefaultMaxResolution,
@@ -306,13 +328,12 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. VIDEOS — Presets + custom bitrate slider + resolution + H.265/H.264 + per-option savings preview
+            // 4. VIDEOS — Single clean bitrate slider + auto-linked resolution row + live savings preview
             item(key = "sec_videos", contentType = "settings_videos") {
                 SectionMotionBox(style = SectionMotionStyle.SLIDE_FROM_RIGHT) {
                     CompactVideosSettingsCard(
                         settings = settings,
                         samples = mediaSamples,
-                        onSelectVideoPreset = onSelectVideoPreset,
                         onPreviewVideoCustomBitrateKbps = onPreviewVideoCustomBitrateKbps,
                         onCommitVideoCustomBitrateKbps = onUpdateVideoCustomBitrateKbps,
                         onSelectVideoMaxResolution = onSelectVideoMaxResolution,
@@ -322,7 +343,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 4. ARCHIVES — Tidy compact Zstd level + container format
+            // 5. ARCHIVES — Tidy Zstd level slider + container format
             item(key = "sec_archives", contentType = "settings_archives") {
                 SectionMotionBox(style = SectionMotionStyle.SQUEEZE_UNFOLD) {
                     CompactArchivesSettingsCard(
@@ -333,7 +354,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 5. AUTO-COMPRESS — Tidy watched folders + single-row schedule & battery pills
+            // 6. AUTO-COMPRESS — Watched folders + single-row schedule & battery pills
             item(key = "sec_autocompress", contentType = "settings_autocompress") {
                 SectionMotionBox(style = SectionMotionStyle.RISE_GLIDE) {
                     CompactAutoCompressCard(
@@ -348,7 +369,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 6. SAFETY, DESTINATION & TRASH — Compact 3-segment policy + destination + Trash
+            // 7. SAFETY, DESTINATION & TRASH — 3-segment policy + destination + Trash
             item(key = "sec_safety_trash", contentType = "settings_safety") {
                 SectionMotionBox(style = SectionMotionStyle.COMPRESS_SETTLE) {
                     CompactSafetyAndTrashCard(
@@ -364,14 +385,12 @@ fun SettingsScreen(
                 }
             }
 
-            // 7. UPDATES, BACKUP & DIAGNOSTICS — Compact updater, JSON backup, history & logs
+            // 8. BACKUP & DIAGNOSTICS — Notifications, JSON backup, history & crash logs
             item(key = "sec_backup_diagnostics", contentType = "settings_diagnostics") {
                 SectionMotionBox(style = SectionMotionStyle.CASCADE_DROP) {
                     CompactBackupDiagnosticsCard(
                         state = state,
                         crashLogCount = crashLogCount,
-                        onToggleCheckUpdates = onToggleCheckUpdates,
-                        onCheckUpdatesNow = onCheckUpdatesNow,
                         onToggleNotifications = onToggleNotifications,
                         onExportSettingsBackup = onExportSettingsBackup,
                         onImportSettingsBackup = onImportSettingsBackup,
@@ -398,6 +417,14 @@ fun SettingsScreen(
                     )
                 }
             }
+
+            // 9. COPYRIGHT FOOTER — Clean centered credit at the bottom of Settings
+            item(key = "sec_copyright_footer", contentType = "settings_footer") {
+                SettingsCopyrightFooter(
+                    versionName = state.update.installedVersionName,
+                    versionCode = state.update.installedVersionCode
+                )
+            }
         }
     }
 }
@@ -413,12 +440,13 @@ private fun SectionMotionBox(
 ) {
     val progress = remember(style) { Animatable(0f) }
     val density = LocalDensity.current
-    val slidePx = remember(density) { with(density) { 22.dp.toPx() } }
+    val slidePx = remember(density) { with(density) { 20.dp.toPx() } }
 
     LaunchedEffect(style) {
         if (progress.value < 1f) {
             if (style.delayMs > 0L) delay(style.delayMs)
             when (style) {
+                SectionMotionStyle.UPDATE_GLOW,
                 SectionMotionStyle.SCALE_POP,
                 SectionMotionStyle.SQUEEZE_UNFOLD -> {
                     progress.animateTo(
@@ -432,13 +460,13 @@ private fun SectionMotionBox(
                 SectionMotionStyle.COMPRESS_SETTLE -> {
                     progress.animateTo(
                         targetValue = 1f,
-                        animationSpec = tween(durationMillis = 280, easing = LinearOutSlowInEasing)
+                        animationSpec = tween(durationMillis = 270, easing = LinearOutSlowInEasing)
                     )
                 }
                 else -> {
                     progress.animateTo(
                         targetValue = 1f,
-                        animationSpec = tween(durationMillis = 270, easing = FastOutSlowInEasing)
+                        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
                     )
                 }
             }
@@ -451,10 +479,16 @@ private fun SectionMotionBox(
             .graphicsLayer {
                 val p = progress.value.coerceIn(0f, 1f)
                 val inv = 1f - p
-                alpha = (0.18f + 0.82f * p).coerceIn(0f, 1f)
+                alpha = (0.20f + 0.80f * p).coerceIn(0f, 1f)
                 when (style) {
+                    SectionMotionStyle.UPDATE_GLOW -> {
+                        val s = 0.96f + 0.04f * p
+                        scaleX = s
+                        scaleY = s
+                        translationY = -slidePx * 0.4f * inv
+                    }
                     SectionMotionStyle.SCALE_POP -> {
-                        val s = 0.94f + 0.06f * p
+                        val s = 0.95f + 0.05f * p
                         scaleX = s
                         scaleY = s
                         transformOrigin = TransformOrigin(0.5f, 0f)
@@ -466,22 +500,22 @@ private fun SectionMotionBox(
                         translationX = slidePx * inv
                     }
                     SectionMotionStyle.SQUEEZE_UNFOLD -> {
-                        scaleY = 0.88f + 0.12f * p
-                        translationY = -slidePx * 0.35f * inv
+                        scaleY = 0.90f + 0.10f * p
+                        translationY = -slidePx * 0.3f * inv
                         transformOrigin = TransformOrigin(0.5f, 0f)
                     }
                     SectionMotionStyle.RISE_GLIDE -> {
                         translationY = slidePx * inv
                     }
                     SectionMotionStyle.COMPRESS_SETTLE -> {
-                        scaleX = 0.93f + 0.07f * p
-                        translationY = slidePx * 0.45f * inv
+                        scaleX = 0.94f + 0.06f * p
+                        translationY = slidePx * 0.4f * inv
                     }
                     SectionMotionStyle.CASCADE_DROP -> {
                         val s = 0.96f + 0.04f * p
                         scaleX = s
                         scaleY = s
-                        translationY = -slidePx * 0.5f * inv
+                        translationY = -slidePx * 0.45f * inv
                     }
                 }
             }
@@ -507,36 +541,36 @@ private fun CompactSettingsCard(
                     stiffness = Spring.StiffnessMedium
                 )
             ),
-        shape = RoundedCornerShape(18.dp),
+        shape = AppCardDefaults.Shape,
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.62f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.58f)),
         shadowElevation = AppCardDefaults.ShadowElevation
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 15.dp, vertical = 13.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
-                    shape = RoundedCornerShape(9.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-                    modifier = Modifier.size(30.dp)
+                    modifier = Modifier.size(32.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = icon,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                 }
-                Spacer(modifier = Modifier.width(10.dp))
+                Spacer(modifier = Modifier.width(11.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = title,
@@ -555,70 +589,268 @@ private fun CompactSettingsCard(
                     }
                 }
                 if (trailingHeader != null) {
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                     trailingHeader()
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f))
             content()
         }
     }
 }
 
+// ============================================================================
+// 1. APP UPDATE — Very Top in MyCloud-app Style (Action Bar + Badge + Auto Switch)
+// ============================================================================
+
 @Composable
-private fun CompactSegmentedRow(
-    options: List<String>,
-    selectedIndex: Int,
-    onSelect: (Int) -> Unit,
-    modifier: Modifier = Modifier
+private fun MyCloudStyleUpdateCard(
+    state: MyCompressUiState,
+    onToggleCheckUpdates: (Boolean) -> Unit,
+    onCheckUpdatesNow: () -> Unit,
+    onUpdateNow: () -> Unit
 ) {
+    val settings = state.settings
+    val update = state.update
+    val dlState = update.downloadState
+    val avail = update.availableUpdate
+    val hasNewUpdate = settings.checkUpdatesEnabled &&
+        avail != null &&
+        avail.versionCode > update.installedVersionCode
+
+    val isDownloading = dlState is UpdateDownloadState.Downloading
+    val isReady = dlState is UpdateDownloadState.ReadyToInstall
+    val isHighlighted = hasNewUpdate || isDownloading || isReady
+
+    val accentColor = MaterialTheme.colorScheme.primary
+    val borderBrush = if (isHighlighted) {
+        Brush.linearGradient(
+            colors = listOf(
+                accentColor.copy(alpha = 0.65f),
+                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)
+            )
+        )
+    } else {
+        Brush.linearGradient(
+            colors = listOf(
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.62f),
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+            )
+        )
+    }
+
+    val titleText = when {
+        dlState is UpdateDownloadState.ReadyToInstall -> "Update Ready (v${dlState.versionName})"
+        dlState is UpdateDownloadState.Downloading -> "Updating App…"
+        hasNewUpdate && avail != null -> "New Update (v${avail.versionName})"
+        else -> "App Update"
+    }
+
+    val subtitleText = when {
+        !settings.checkUpdatesEnabled -> "Offline mode · zero network calls"
+        dlState is UpdateDownloadState.ReadyToInstall -> "SHA-256 verified · tap to install"
+        dlState is UpdateDownloadState.Downloading -> {
+            if (dlState.totalBytes > 0L) {
+                "${FormatUtils.formatBytes(dlState.downloadedBytes)} / ${FormatUtils.formatBytes(dlState.totalBytes)} · verifying SHA-256"
+            } else {
+                "Downloading ${FormatUtils.formatBytes(dlState.downloadedBytes)} · verifying SHA-256"
+            }
+        }
+        dlState is UpdateDownloadState.Error -> dlState.message
+        update.isChecking -> "Checking GitHub release channel…"
+        hasNewUpdate && avail != null -> avail.notes.ifBlank { "Verified GitHub release available" }
+        else -> "v${update.installedVersionName} (${update.installedVersionCode}) · Tap to check for updates"
+    }
+
+    val badgeText = when {
+        !settings.checkUpdatesEnabled -> "v${update.installedVersionName}"
+        update.isChecking -> "Checking…"
+        dlState is UpdateDownloadState.Downloading -> {
+            if (dlState.progressFraction >= 0f) {
+                "${(dlState.progressFraction.coerceIn(0f, 1f) * 100f).roundToInt()}%"
+            } else {
+                "…"
+            }
+        }
+        dlState is UpdateDownloadState.ReadyToInstall -> "Install Now"
+        hasNewUpdate -> "Update Now"
+        else -> "Check Now"
+    }
+
+    val canTapAction = settings.checkUpdatesEnabled && !update.isChecking && !isDownloading
+
     Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(11.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMedium
+                )
+            ),
+        shape = AppCardDefaults.Shape,
+        color = if (isHighlighted) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.36f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLowest
+        },
+        border = BorderStroke(if (isHighlighted) 1.4.dp else 1.dp, borderBrush),
+        shadowElevation = AppCardDefaults.ShadowElevation
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            options.forEachIndexed { idx, label ->
-                val selected = idx == selectedIndex
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Primary MyCloud-style clickable update action row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = canTapAction) {
+                        if (hasNewUpdate || isReady) {
+                            onUpdateNow()
+                        } else {
+                            onCheckUpdatesNow()
+                        }
+                    }
+                    .padding(horizontal = 15.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        Color.Transparent
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onSelect(idx) }
+                    shape = RoundedCornerShape(12.dp),
+                    color = accentColor.copy(alpha = 0.15f),
+                    modifier = Modifier.size(38.dp)
                 ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (update.isChecking || isDownloading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = accentColor
+                            )
+                        } else {
+                            Icon(
+                                imageVector = MyCompressIcons.SystemUpdate,
+                                contentDescription = null,
+                                tint = accentColor,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(13.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.onPrimary
+                        text = titleText,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isHighlighted) accentColor else MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = subtitleText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (dlState is UpdateDownloadState.Error) {
+                            MaterialTheme.colorScheme.error
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp)
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isHighlighted && settings.checkUpdatesEnabled) {
+                        accentColor
+                    } else {
+                        accentColor.copy(alpha = if (settings.checkUpdatesEnabled) 0.14f else 0.08f)
+                    }
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.Bold,
+                        color = if (isHighlighted && settings.checkUpdatesEnabled) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            accentColor.copy(alpha = if (settings.checkUpdatesEnabled) 1f else 0.65f)
+                        },
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+
+                if (canTapAction && !isHighlighted) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Icon(
+                        imageVector = MyCompressIcons.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            if (dlState is UpdateDownloadState.Downloading) {
+                Box(modifier = Modifier.padding(horizontal = 15.dp, vertical = 4.dp)) {
+                    if (dlState.progressFraction >= 0f) {
+                        LinearProgressIndicator(
+                            progress = { dlState.progressFraction.coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(50)),
+                            color = accentColor
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(50)),
+                            color = accentColor
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f),
+                modifier = Modifier.padding(horizontal = 15.dp)
+            )
+
+            // Auto-check toggle row (6h throttled launch check + strict zero network when OFF)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggleCheckUpdates(!settings.checkUpdatesEnabled) }
+                    .padding(horizontal = 15.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Auto-check for updates",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Every 6h via GitHub · SHA-256 verified",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = settings.checkUpdatesEnabled,
+                    onCheckedChange = onToggleCheckUpdates
+                )
             }
         }
     }
 }
 
 // ============================================================================
-// 1. APPEARANCE — Theme Mode (System / Light / Dark) + ONE Custom Accent Picker
+// 2. APPEARANCE — Theme Mode (System / Light / Dark) + ONE Custom Accent Picker
 // ============================================================================
 
 @Composable
@@ -664,11 +896,11 @@ private fun CompactAppearanceCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(14.dp)
+                            .size(13.dp)
                             .clip(CircleShape)
                             .background(liveColor)
                             .border(0.8.dp, MaterialTheme.colorScheme.outline, CircleShape)
@@ -690,7 +922,6 @@ private fun CompactAppearanceCard(
             onSelect = { idx -> onSelectThemeMode(modes[idx]) }
         )
 
-        // Single unified Custom Accent Color Picker (1-drag rainbow Hue bar)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -707,7 +938,7 @@ private fun CompactAppearanceCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(8.dp)
+                        .height(7.dp)
                         .clip(RoundedCornerShape(50))
                         .background(Brush.horizontalGradient(HUE_RAINBOW_STOPS))
                 )
@@ -735,80 +966,78 @@ private fun CompactAppearanceCard(
             enter = expandVertically(tween(200)) + fadeIn(tween(180)),
             exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = hexInput,
-                        onValueChange = { raw ->
-                            val filtered = buildString {
-                                val trimmed = raw.uppercase()
-                                if (trimmed.startsWith("#")) append('#')
-                                for (c in trimmed.removePrefix("#")) {
-                                    if ((c in '0'..'9' || c in 'A'..'F') && length < 7) {
-                                        if (isEmpty()) append('#')
-                                        append(c)
-                                    }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = hexInput,
+                    onValueChange = { raw ->
+                        val filtered = buildString {
+                            val trimmed = raw.uppercase()
+                            if (trimmed.startsWith("#")) append('#')
+                            for (c in trimmed.removePrefix("#")) {
+                                if ((c in '0'..'9' || c in 'A'..'F') && length < 7) {
+                                    if (isEmpty()) append('#')
+                                    append(c)
                                 }
                             }
-                            hexInput = filtered
-                            if (filtered.removePrefix("#").length == 6) {
-                                DataStoreSettingsGateway.parseHexRgbOrNull(filtered)?.let { parsedArgb ->
-                                    val parsedHsv = CustomThemeGenerator.argbToHsv(parsedArgb)
-                                    hue = parsedHsv.hue
-                                    sat = parsedHsv.saturation
-                                    bri = parsedHsv.value
-                                    onCommitCustomPrimaryColor(parsedArgb)
-                                }
+                        }
+                        hexInput = filtered
+                        if (filtered.removePrefix("#").length == 6) {
+                            DataStoreSettingsGateway.parseHexRgbOrNull(filtered)?.let { parsedArgb ->
+                                val parsedHsv = CustomThemeGenerator.argbToHsv(parsedArgb)
+                                hue = parsedHsv.hue
+                                sat = parsedHsv.saturation
+                                bri = parsedHsv.value
+                                onCommitCustomPrimaryColor(parsedArgb)
                             }
-                        },
-                        label = { Text("Hex") },
-                        singleLine = true,
-                        textStyle = TextStyle(
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp
-                        ),
-                        modifier = Modifier.weight(1f)
+                        }
+                    },
+                    label = { Text("Hex") },
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp
+                    ),
+                    modifier = Modifier.weight(1f)
+                )
+                Column(modifier = Modifier.weight(1.25f)) {
+                    Text(
+                        text = "Sat ${(sat * 100f).roundToInt()}% · Bri ${(bri * 100f).roundToInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Column(modifier = Modifier.weight(1.25f)) {
-                        Text(
-                            text = "Sat ${(sat * 100f).roundToInt()}% · Bri ${(bri * 100f).roundToInt()}%",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Slider(
-                            value = sat,
-                            onValueChange = { nextSat ->
-                                sat = nextSat
-                                val argb = CustomThemeGenerator.hsvToArgb(hue, sat, bri)
-                                hexInput = DataStoreSettingsGateway.formatHexRgb(argb)
-                                onPreviewCustomPrimaryColor(argb)
-                            },
-                            onValueChangeFinished = {
-                                onCommitCustomPrimaryColor(CustomThemeGenerator.hsvToArgb(hue, sat, bri))
-                            },
-                            valueRange = 0.15f..1f,
-                            modifier = Modifier.height(26.dp)
-                        )
-                        Slider(
-                            value = bri,
-                            onValueChange = { nextBri ->
-                                bri = nextBri
-                                val argb = CustomThemeGenerator.hsvToArgb(hue, sat, bri)
-                                hexInput = DataStoreSettingsGateway.formatHexRgb(argb)
-                                onPreviewCustomPrimaryColor(argb)
-                            },
-                            onValueChangeFinished = {
-                                onCommitCustomPrimaryColor(CustomThemeGenerator.hsvToArgb(hue, sat, bri))
-                            },
-                            valueRange = 0.25f..0.95f,
-                            modifier = Modifier.height(26.dp)
-                        )
-                    }
+                    Slider(
+                        value = sat,
+                        onValueChange = { nextSat ->
+                            sat = nextSat
+                            val argb = CustomThemeGenerator.hsvToArgb(hue, sat, bri)
+                            hexInput = DataStoreSettingsGateway.formatHexRgb(argb)
+                            onPreviewCustomPrimaryColor(argb)
+                        },
+                        onValueChangeFinished = {
+                            onCommitCustomPrimaryColor(CustomThemeGenerator.hsvToArgb(hue, sat, bri))
+                        },
+                        valueRange = 0.15f..1f,
+                        modifier = Modifier.height(26.dp)
+                    )
+                    Slider(
+                        value = bri,
+                        onValueChange = { nextBri ->
+                            bri = nextBri
+                            val argb = CustomThemeGenerator.hsvToArgb(hue, sat, bri)
+                            hexInput = DataStoreSettingsGateway.formatHexRgb(argb)
+                            onPreviewCustomPrimaryColor(argb)
+                        },
+                        onValueChangeFinished = {
+                            onCommitCustomPrimaryColor(CustomThemeGenerator.hsvToArgb(hue, sat, bri))
+                        },
+                        valueRange = 0.25f..0.95f,
+                        modifier = Modifier.height(26.dp)
+                    )
                 }
             }
         }
@@ -816,7 +1045,7 @@ private fun CompactAppearanceCard(
 }
 
 // ============================================================================
-// 2. PHOTOS — Compact + Per-Quality & Live-Slider Real-Photo Savings Preview
+// 3. PHOTOS — Single Quality Slider + Auto-Linked Resolution Row + Live Savings
 // ============================================================================
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -824,7 +1053,6 @@ private fun CompactAppearanceCard(
 private fun CompactPhotosSettingsCard(
     settings: CompressSettings,
     samples: MediaSampleStats,
-    onSelectDefaultPreset: (QualityPreset) -> Unit,
     onPreviewDefaultCustomQuality: (Int) -> Unit,
     onCommitDefaultCustomQuality: (Int) -> Unit,
     onSelectDefaultMaxResolution: (MaxResolution) -> Unit,
@@ -840,6 +1068,10 @@ private fun CompactPhotosSettingsCard(
         qualitySlider = settings.effectiveQuality.toFloat()
     }
     val liveQuality = qualitySlider.roundToInt().coerceIn(10, 100)
+
+    var showSizeCapRow by rememberSaveable {
+        mutableStateOf(settings.targetPhotoSizeKb != null)
+    }
 
     val liveEstimate = remember(
         samples.samplePhotoBytes,
@@ -860,18 +1092,13 @@ private fun CompactPhotosSettingsCard(
         )
     }
 
-    val presets = remember {
-        listOf(
-            QualityPreset.ORIGINAL,
-            QualityPreset.HIGH,
-            QualityPreset.BALANCED,
-            QualityPreset.SMALL
-        )
-    }
+    val activeCapLabel = CompressSettings.PHOTO_TARGET_SIZE_CHOICES_KB
+        .firstOrNull { it.second == settings.targetPhotoSizeKb }
+        ?.first
 
     CompactSettingsCard(
-        title = "Photos · Q$liveQuality%",
-        subtitle = "${settings.defaultPreset.label} · ${settings.defaultMaxResolution.label}",
+        title = "Photos · $liveQuality%",
+        subtitle = "${QualityResolutionLink.photoTierLabel(liveQuality)} · ${settings.defaultMaxResolution.label}",
         icon = MyCompressIcons.Photo
     ) {
         LiveEstimateBanner(
@@ -880,60 +1107,17 @@ private fun CompactPhotosSettingsCard(
             sourceCaption = "Sampled from ${samples.photoSourceLabel}"
         )
 
-        // Compact 2x2 grid showing exact per-preset savings preview for Original 95 / High 88 / Balanced 82 / Small 68
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            presets.chunked(2).forEach { rowPresets ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    rowPresets.forEach { preset ->
-                        val est = remember(
-                            samples.samplePhotoBytes,
-                            preset,
-                            settings.defaultMaxResolution,
-                            settings.turboModeEnabled,
-                            settings.targetPhotoSizeKb,
-                            settings.calibratedMozJpegSavingRatioQ82,
-                            settings.calibratedTurboSavingRatioQ82
-                        ) {
-                            SavingsEstimator.estimatePhotoSample(
-                                samplePhotoBytes = samples.samplePhotoBytes,
-                                quality = preset.defaultQuality,
-                                maxResolution = settings.defaultMaxResolution,
-                                turboModeEnabled = settings.turboModeEnabled,
-                                targetPhotoSizeKb = settings.targetPhotoSizeKb,
-                                settings = settings
-                            )
-                        }
-                        val selected = settings.defaultPreset == preset && liveQuality == preset.defaultQuality
-                        PresetEstimateTile(
-                            title = "${preset.label} ${preset.defaultQuality}%",
-                            preview = "~${FormatUtils.formatBytes(est.beforeBytes)} → ~${FormatUtils.formatBytes(est.afterBytes)} · −${est.savedPercent}%",
-                            selected = selected,
-                            onClick = {
-                                qualitySlider = preset.defaultQuality.toFloat()
-                                onSelectDefaultPreset(preset)
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
-        }
-
-        // Custom quality slider with live 60fps preview updates
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = "Custom $liveQuality%",
-                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                fontWeight = FontWeight.SemiBold,
+                text = "$liveQuality%",
+                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.width(76.dp)
+                modifier = Modifier.width(52.dp)
             )
             Slider(
                 value = qualitySlider,
@@ -951,26 +1135,20 @@ private fun CompactPhotosSettingsCard(
             )
         }
 
-        // Compact single-row resolution selector
         CompactSegmentedRow(
             options = MaxResolution.entries.map { it.shortLabel },
             selectedIndex = MaxResolution.entries.indexOf(settings.defaultMaxResolution).coerceAtLeast(0),
-            onSelect = { idx -> onSelectDefaultMaxResolution(MaxResolution.entries[idx]) }
+            onSelect = { idx ->
+                val chosen = MaxResolution.entries[idx]
+                qualitySlider = QualityResolutionLink.qualityForResolution(chosen).toFloat()
+                onSelectDefaultMaxResolution(chosen)
+            }
         )
 
-        // Compact single-row Max Photo Size + Engine toggles
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            CompressSettings.PHOTO_TARGET_SIZE_CHOICES_KB.forEach { (label, kb) ->
-                val chipText = if (kb == null) "Cap: Off" else "≤ $label"
-                FilterChip(
-                    selected = settings.targetPhotoSizeKb == kb,
-                    onClick = { onSelectTargetPhotoSizeKb(kb) },
-                    label = { Text(chipText, style = MaterialTheme.typography.labelSmall) }
-                )
-            }
             FilterChip(
                 selected = settings.turboModeEnabled,
                 onClick = { onToggleDefaultTurboMode(!settings.turboModeEnabled) },
@@ -986,32 +1164,66 @@ private fun CompactPhotosSettingsCard(
                 onClick = { onToggleDefaultKeepExif(!settings.keepExif) },
                 label = { Text("Keep EXIF", style = MaterialTheme.typography.labelSmall) }
             )
+            val hasCap = settings.targetPhotoSizeKb != null
+            FilterChip(
+                selected = hasCap || showSizeCapRow,
+                onClick = { showSizeCapRow = !showSizeCapRow },
+                label = {
+                    Text(
+                        text = if (hasCap && activeCapLabel != null) "≤ $activeCapLabel" else "Size Cap",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = showSizeCapRow || settings.targetPhotoSizeKb != null,
+            enter = expandVertically(tween(180)) + fadeIn(tween(150)),
+            exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
+        ) {
+            val capChoices = CompressSettings.PHOTO_TARGET_SIZE_CHOICES_KB
+            val selectedCapIdx = capChoices
+                .indexOfFirst { it.second == settings.targetPhotoSizeKb }
+                .coerceAtLeast(0)
+            CompactSegmentedRow(
+                options = capChoices.map { it.first },
+                selectedIndex = selectedCapIdx,
+                onSelect = { idx ->
+                    val chosenKb = capChoices[idx].second
+                    onSelectTargetPhotoSizeKb(chosenKb)
+                    if (chosenKb == null) showSizeCapRow = false
+                }
+            )
         }
     }
 }
 
 // ============================================================================
-// 3. VIDEOS — Presets + Custom Bitrate Slider + Resolution + H.265/H.264 + Savings Preview
+// 4. VIDEOS — Single Bitrate Slider + Auto-Linked Resolution Row + Live Savings
 // ============================================================================
 
 @Composable
 private fun CompactVideosSettingsCard(
     settings: CompressSettings,
     samples: MediaSampleStats,
-    onSelectVideoPreset: (VideoQualityPreset) -> Unit,
     onPreviewVideoCustomBitrateKbps: (Int) -> Unit,
     onCommitVideoCustomBitrateKbps: (Int) -> Unit,
     onSelectVideoMaxResolution: (MaxResolution) -> Unit,
     onSelectVideoCodec: (VideoCodec) -> Unit,
     onToggleRemoveVideoAudio: (Boolean) -> Unit
 ) {
-    val seedKbps = if (settings.videoPreset == VideoQualityPreset.CUSTOM) {
+    val seedKbps = (if (settings.videoPreset == VideoQualityPreset.CUSTOM) {
         settings.videoCustomBitrateKbps
     } else {
         settings.videoPreset.base1080pHevcKbps
+    }).coerceIn(500, 16_000)
+
+    var bitrateSlider by remember(seedKbps) {
+        mutableFloatStateOf(seedKbps.toFloat())
     }
-    var bitrateSlider by remember(seedKbps, settings.videoPreset) {
-        mutableFloatStateOf(seedKbps.coerceIn(500, 16_000).toFloat())
+    LaunchedEffect(seedKbps) {
+        bitrateSlider = seedKbps.toFloat()
     }
     val liveKbps = ((bitrateSlider.roundToInt() / 100) * 100).coerceIn(500, 16_000)
 
@@ -1020,7 +1232,6 @@ private fun CompactVideosSettingsCard(
         samples.sampleVideoDurationMillis,
         samples.sampleVideoWidth,
         samples.sampleVideoHeight,
-        settings.videoPreset,
         liveKbps,
         settings.videoMaxResolution,
         settings.preferHevcHardware,
@@ -1031,32 +1242,19 @@ private fun CompactVideosSettingsCard(
             durationMillis = samples.sampleVideoDurationMillis,
             srcWidth = samples.sampleVideoWidth,
             srcHeight = samples.sampleVideoHeight,
-            videoPreset = settings.videoPreset,
-            customVideoBitrateKbps = if (settings.videoPreset == VideoQualityPreset.CUSTOM) liveKbps else null,
+            videoPreset = VideoQualityPreset.CUSTOM,
+            customVideoBitrateKbps = liveKbps,
             videoMaxResolution = settings.videoMaxResolution,
             preferHevcHardware = settings.preferHevcHardware,
             removeVideoAudio = settings.removeVideoAudio
         )
     }
 
-    val presetGrid = remember {
-        listOf(
-            VideoQualityPreset.ORIGINAL,
-            VideoQualityPreset.HIGH,
-            VideoQualityPreset.BALANCED,
-            VideoQualityPreset.SMALL
-        )
-    }
-
-    val headerDetail = if (settings.videoPreset == VideoQualityPreset.CUSTOM) {
-        String.format(Locale.US, "Custom %.1f Mbps", liveKbps / 1000f)
-    } else {
-        settings.videoPreset.label
-    }
+    val mbpsDisplay = String.format(Locale.US, "%.1f Mbps", liveKbps / 1000f)
 
     CompactSettingsCard(
-        title = "Videos · $headerDetail",
-        subtitle = "${settings.videoCodec.label} · ${settings.videoMaxResolution.label}",
+        title = "Videos · $mbpsDisplay",
+        subtitle = "${QualityResolutionLink.videoTierLabel(liveKbps)} · ${settings.videoCodec.label} · ${settings.videoMaxResolution.label}",
         icon = MyCompressIcons.Video
     ) {
         LiveEstimateBanner(
@@ -1065,64 +1263,17 @@ private fun CompactVideosSettingsCard(
             sourceCaption = "Sampled from ${samples.videoSourceLabel} · ${settings.videoCodec.label}"
         )
 
-        // 2x2 Video Quality Presets with per-option estimated savings
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            presetGrid.chunked(2).forEach { rowPresets ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    rowPresets.forEach { preset ->
-                        val est = remember(
-                            samples.sampleVideoBytes,
-                            samples.sampleVideoDurationMillis,
-                            samples.sampleVideoWidth,
-                            samples.sampleVideoHeight,
-                            preset,
-                            settings.videoMaxResolution,
-                            settings.preferHevcHardware,
-                            settings.removeVideoAudio
-                        ) {
-                            SavingsEstimator.estimateVideoSample(
-                                sampleVideoBytes = samples.sampleVideoBytes,
-                                durationMillis = samples.sampleVideoDurationMillis,
-                                srcWidth = samples.sampleVideoWidth,
-                                srcHeight = samples.sampleVideoHeight,
-                                videoPreset = preset,
-                                customVideoBitrateKbps = null,
-                                videoMaxResolution = settings.videoMaxResolution,
-                                preferHevcHardware = settings.preferHevcHardware,
-                                removeVideoAudio = settings.removeVideoAudio
-                            )
-                        }
-                        val mbpsTag = String.format(Locale.US, "%.1fM", preset.base1080pHevcKbps / 1000f)
-                        PresetEstimateTile(
-                            title = "${preset.label} ($mbpsTag)",
-                            preview = "~${FormatUtils.formatBytes(est.beforeBytes)} → ~${FormatUtils.formatBytes(est.afterBytes)} · −${est.savedPercent}%",
-                            selected = settings.videoPreset == preset,
-                            onClick = {
-                                bitrateSlider = preset.base1080pHevcKbps.toFloat()
-                                onSelectVideoPreset(preset)
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
-        }
-
-        // Custom Bitrate Slider updating savings live
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = String.format(Locale.US, "%.1f Mbps", liveKbps / 1000f),
-                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                fontWeight = FontWeight.SemiBold,
+                text = mbpsDisplay,
+                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.width(76.dp)
+                modifier = Modifier.width(72.dp)
             )
             Slider(
                 value = bitrateSlider,
@@ -1142,18 +1293,19 @@ private fun CompactVideosSettingsCard(
             )
         }
 
-        // Video Resolution options (1 compact segmented row)
         CompactSegmentedRow(
             options = MaxResolution.entries.map { it.shortLabel },
             selectedIndex = MaxResolution.entries.indexOf(settings.videoMaxResolution).coerceAtLeast(0),
-            onSelect = { idx -> onSelectVideoMaxResolution(MaxResolution.entries[idx]) }
+            onSelect = { idx ->
+                val chosen = MaxResolution.entries[idx]
+                bitrateSlider = QualityResolutionLink.videoBitrateKbpsForResolution(chosen).toFloat()
+                onSelectVideoMaxResolution(chosen)
+            }
         )
 
-        // Codec choice (H.265 vs H.264) with per-codec savings delta + Mute Audio chip
         val h265Est = remember(
             samples.sampleVideoBytes,
             samples.sampleVideoDurationMillis,
-            settings.videoPreset,
             liveKbps,
             settings.videoMaxResolution,
             settings.removeVideoAudio
@@ -1163,8 +1315,8 @@ private fun CompactVideosSettingsCard(
                 durationMillis = samples.sampleVideoDurationMillis,
                 srcWidth = samples.sampleVideoWidth,
                 srcHeight = samples.sampleVideoHeight,
-                videoPreset = settings.videoPreset,
-                customVideoBitrateKbps = if (settings.videoPreset == VideoQualityPreset.CUSTOM) liveKbps else null,
+                videoPreset = VideoQualityPreset.CUSTOM,
+                customVideoBitrateKbps = liveKbps,
                 videoMaxResolution = settings.videoMaxResolution,
                 preferHevcHardware = true,
                 removeVideoAudio = settings.removeVideoAudio
@@ -1173,7 +1325,6 @@ private fun CompactVideosSettingsCard(
         val h264Est = remember(
             samples.sampleVideoBytes,
             samples.sampleVideoDurationMillis,
-            settings.videoPreset,
             liveKbps,
             settings.videoMaxResolution,
             settings.removeVideoAudio
@@ -1183,8 +1334,8 @@ private fun CompactVideosSettingsCard(
                 durationMillis = samples.sampleVideoDurationMillis,
                 srcWidth = samples.sampleVideoWidth,
                 srcHeight = samples.sampleVideoHeight,
-                videoPreset = settings.videoPreset,
-                customVideoBitrateKbps = if (settings.videoPreset == VideoQualityPreset.CUSTOM) liveKbps else null,
+                videoPreset = VideoQualityPreset.CUSTOM,
+                customVideoBitrateKbps = liveKbps,
                 videoMaxResolution = settings.videoMaxResolution,
                 preferHevcHardware = false,
                 removeVideoAudio = settings.removeVideoAudio
@@ -1224,90 +1375,53 @@ private fun LiveEstimateBanner(
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.62f),
-        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.58f),
+        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)) {
-            Text(
-                text = "~${FormatUtils.formatBytes(estimate.beforeBytes)} → ~${FormatUtils.formatBytes(estimate.afterBytes)} $unitName · saves ~${estimate.savedPercent}%",
-                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = sourceCaption,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-private fun PresetEstimateTile(
-    title: String,
-    preview: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier
-            .clip(RoundedCornerShape(11.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(11.dp),
-        color = if (selected) {
-            MaterialTheme.colorScheme.primaryContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
-        },
-        border = BorderStroke(
-            width = if (selected) 1.4.dp else 0.8.dp,
-            color = if (selected) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "~${FormatUtils.formatBytes(estimate.beforeBytes)} → ~${FormatUtils.formatBytes(estimate.afterBytes)} $unitName",
+                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = sourceCaption,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.76f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-        )
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-                color = if (selected) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = preview,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFeatureSettings = "tnum",
-                    fontSize = 10.5.sp
-                ),
-                color = if (selected) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.primary
+            ) {
+                Text(
+                    text = "−${estimate.savedPercent}%",
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
         }
     }
 }
 
 // ============================================================================
-// 4. ARCHIVES — Compact Zstd Level + Output Container
+// 5. ARCHIVES — Compact Zstd Level + Output Container
 // ============================================================================
 
 @Composable
@@ -1338,12 +1452,12 @@ private fun CompactArchivesSettingsCard(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
                 text = "Level $liveLevel",
-                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.width(64.dp)
             )
@@ -1367,7 +1481,7 @@ private fun CompactArchivesSettingsCard(
 }
 
 // ============================================================================
-// 5. AUTO-COMPRESS — Compact Folder Watcher + 1-Row Schedule & Battery Pills
+// 6. AUTO-COMPRESS — Compact Folder Watcher + 1-Row Schedule & Battery Pills
 // ============================================================================
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1393,7 +1507,7 @@ private fun CompactAutoCompressCard(
         trailingHeader = {
             FilledTonalButton(
                 onClick = onAddWatchedFolder,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                contentPadding = PaddingValues(horizontal = 11.dp, vertical = 4.dp),
                 modifier = Modifier.height(32.dp)
             ) {
                 Text("+ Folder", style = MaterialTheme.typography.labelMedium)
@@ -1404,14 +1518,14 @@ private fun CompactAutoCompressCard(
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 state.watchedFolders.forEach { folder ->
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(11.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                .padding(horizontal = 11.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
@@ -1473,7 +1587,7 @@ private fun CompactAutoCompressCard(
 }
 
 // ============================================================================
-// 6. SAFETY, DESTINATION & TRASH — Compact 3-Segment Policy + Folder + Trash
+// 7. SAFETY, DESTINATION & TRASH — Compact 3-Segment Policy + Folder + Trash
 // ============================================================================
 
 @Composable
@@ -1495,7 +1609,6 @@ private fun CompactSafetyAndTrashCard(
         subtitle = settings.outputBaseLabel,
         icon = MyCompressIcons.ShieldCheck
     ) {
-        // Destination folder row
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -1504,6 +1617,7 @@ private fun CompactSafetyAndTrashCard(
             Text(
                 text = "${settings.outputBaseLabel}/",
                 style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.primary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1534,7 +1648,6 @@ private fun CompactSafetyAndTrashCard(
             }
         }
 
-        // Originals policy 3-segment compact bar + animated 1-line hint
         CompactSegmentedRow(
             options = policies.map { it.shortLabel },
             selectedIndex = policies.indexOf(settings.originalsPolicy).coerceAtLeast(0),
@@ -1552,7 +1665,6 @@ private fun CompactSafetyAndTrashCard(
             )
         }
 
-        // Skip duplicates + Trash actions on 1 compact row
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -1591,16 +1703,13 @@ private fun CompactSafetyAndTrashCard(
 }
 
 // ============================================================================
-// 7. UPDATES, BACKUP & DIAGNOSTICS — Compact Updater, JSON Backup & Logs
+// 8. BACKUP & DIAGNOSTICS — Notifications, JSON Backup, History & Crash Logs
 // ============================================================================
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CompactBackupDiagnosticsCard(
     state: MyCompressUiState,
     crashLogCount: Int,
-    onToggleCheckUpdates: (Boolean) -> Unit,
-    onCheckUpdatesNow: () -> Unit,
     onToggleNotifications: (Boolean) -> Unit,
     onExportSettingsBackup: () -> Unit,
     onImportSettingsBackup: () -> Unit,
@@ -1609,80 +1718,68 @@ private fun CompactBackupDiagnosticsCard(
     onShareCrashLogsNow: () -> Unit
 ) {
     val settings = state.settings
-    val avail = state.update.availableUpdate
-    val updateHint = when {
-        !settings.checkUpdatesEnabled -> "Offline · zero network calls"
-        avail != null && avail.versionCode > state.update.installedVersionCode ->
-            "v${avail.versionName} ready on Home"
-        else -> "GitHub release channel"
-    }
 
     CompactSettingsCard(
-        title = "My Compressor v${state.update.installedVersionName}",
-        subtitle = "Build ${state.update.installedVersionCode} · $updateHint",
-        icon = MyCompressIcons.Settings,
-        trailingHeader = {
-            FilledTonalButton(
-                onClick = onCheckUpdatesNow,
-                enabled = settings.checkUpdatesEnabled && !state.update.isChecking,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                modifier = Modifier.height(30.dp)
-            ) {
-                if (state.update.isChecking) {
-                    CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.8.dp)
-                } else {
-                    Text("Check", style = MaterialTheme.typography.labelSmall)
-                }
-            }
-        }
+        title = "Backup & Diagnostics",
+        subtitle = "Settings JSON · History (${state.recentHistory.size}) · Logs ($crashLogCount)",
+        icon = MyCompressIcons.Settings
     ) {
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onToggleNotifications(!settings.notificationsEnabled) },
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            FilterChip(
-                selected = settings.checkUpdatesEnabled,
-                onClick = { onToggleCheckUpdates(!settings.checkUpdatesEnabled) },
-                label = { Text("Auto-Update Check", style = MaterialTheme.typography.labelSmall) }
-            )
-            FilterChip(
-                selected = settings.notificationsEnabled,
-                onClick = { onToggleNotifications(!settings.notificationsEnabled) },
-                label = { Text("Notifications", style = MaterialTheme.typography.labelSmall) }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Batch notifications",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Show progress & space saved for background runs",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = settings.notificationsEnabled,
+                onCheckedChange = onToggleNotifications
             )
         }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             FilledTonalButton(
                 onClick = onExportSettingsBackup,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                 modifier = Modifier
                     .weight(1f)
-                    .height(32.dp)
+                    .height(34.dp)
             ) {
-                Text("Export JSON", style = MaterialTheme.typography.labelSmall)
+                Text("Export JSON", style = MaterialTheme.typography.labelMedium)
             }
             OutlinedButton(
                 onClick = onImportSettingsBackup,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                 modifier = Modifier
                     .weight(1f)
-                    .height(32.dp)
+                    .height(34.dp)
             ) {
-                Text("Import JSON", style = MaterialTheme.typography.labelSmall)
+                Text("Import JSON", style = MaterialTheme.typography.labelMedium)
             }
         }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
-                text = "Logs ($crashLogCount) · History (${state.recentHistory.size})",
+                text = "Flight recorder ($crashLogCount)",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f)
@@ -1690,7 +1787,7 @@ private fun CompactBackupDiagnosticsCard(
             if (state.recentHistory.isNotEmpty()) {
                 TextButton(
                     onClick = onClearHistory,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                     modifier = Modifier.height(28.dp)
                 ) {
                     Text("Clear History", style = MaterialTheme.typography.labelSmall)
@@ -1698,7 +1795,7 @@ private fun CompactBackupDiagnosticsCard(
             }
             TextButton(
                 onClick = onViewCrashLogs,
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                 modifier = Modifier.height(28.dp)
             ) {
                 Text("View Logs", style = MaterialTheme.typography.labelSmall)
@@ -1706,12 +1803,49 @@ private fun CompactBackupDiagnosticsCard(
             if (crashLogCount > 0) {
                 TextButton(
                     onClick = onShareCrashLogsNow,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                     modifier = Modifier.height(28.dp)
                 ) {
                     Text("Share", style = MaterialTheme.typography.labelSmall)
                 }
             }
         }
+    }
+}
+
+// ============================================================================
+// 9. SETTINGS BOTTOM COPYRIGHT FOOTER — "© Yasin Adnan" + "Powered by: Yasin Adnan"
+// ============================================================================
+
+@Composable
+private fun SettingsCopyrightFooter(
+    versionName: String,
+    versionCode: Int
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text(
+            text = "My Compressor v$versionName ($versionCode)",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+        )
+        Text(
+            text = "© Yasin Adnan",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = "Powered by: Yasin Adnan",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.4.sp,
+            color = MaterialTheme.colorScheme.primary
+        )
     }
 }

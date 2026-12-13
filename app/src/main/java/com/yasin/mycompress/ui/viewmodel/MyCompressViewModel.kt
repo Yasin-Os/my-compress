@@ -1150,6 +1150,18 @@ class MyCompressViewModel(
         }
     }
 
+    fun deleteTrashItem(trashItemId: String) {
+        viewModelScope.launch(vmErrorHandler) {
+            val ok = runCatching { trashGateway.deleteTrashItem(trashItemId) }
+                .getOrDefault(false)
+            _uiEvents.tryEmit(
+                MyCompressUiEvent.ShowMessage(
+                    if (ok) "Deleted from Trash." else "Could not delete."
+                )
+            )
+        }
+    }
+
     fun emptyAllTrash() {
         viewModelScope.launch(vmErrorHandler) {
             val removed = runCatching { trashGateway.emptyAllTrash() }.getOrDefault(0)

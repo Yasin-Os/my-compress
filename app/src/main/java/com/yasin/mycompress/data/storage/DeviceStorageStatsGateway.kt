@@ -31,7 +31,10 @@ class DeviceStorageStatsGateway(
                 imageSavedBytes = proj.imageSavedBytes ?: 0L,
                 videoSavedBytes = proj.videoSavedBytes ?: 0L,
                 archiveSavedBytes = proj.archiveSavedBytes ?: 0L,
-                totalCompressedFiles = proj.totalCompressedFiles
+                totalCompressedFiles = proj.totalCompressedFiles,
+                imageCount = proj.imageCount,
+                videoCount = proj.videoCount,
+                documentCount = proj.documentCount
             )
         }
         .distinctUntilChanged()

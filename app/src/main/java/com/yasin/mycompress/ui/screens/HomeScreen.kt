@@ -111,24 +111,6 @@ fun HomeScreen(
                         )
                     }
                 },
-                actions = {
-                    TextButton(
-                        onClick = onOpenCompressedFolder,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier.padding(end = 6.dp)
-                    ) {
-                        Icon(
-                            imageVector = MyCompressIcons.Folder,
-                            contentDescription = "Open output folder",
-                            modifier = Modifier.size(17.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = "Output",
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                    }
-                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = androidx.compose.ui.graphics.Color.Transparent
                 )
@@ -164,22 +146,9 @@ fun HomeScreen(
             item(key = "compact_stats_header", contentType = "stats_card") {
                 CompactStatsHeaderCard(
                     savedTotals = state.savedTotals,
-                    storageOverview = state.storageOverview
+                    storageOverview = state.storageOverview,
+                    history = state.recentHistory
                 )
-            }
-
-            // 3. Active Batch Status Card (prioritized above picker when files are queued/running)
-            if (state.files.isNotEmpty()) {
-                item(key = "compact_batch_strip", contentType = "batch_status_card") {
-                    CompactBatchStatusCard(
-                        state = state,
-                        onOpenCompressSetup = onOpenCompressSetup,
-                        onOpenCompressedFolder = onOpenCompressedFolder,
-                        onPauseBatch = onPauseBatch,
-                        onResumeBatch = onResumeBatch,
-                        onClearBatch = onClearBatch
-                    )
-                }
             }
 
             // 4. Primary Quick Compress Actions Card
@@ -190,17 +159,8 @@ fun HomeScreen(
                     onPickPhotosAndVideos = onPickPhotosAndVideos,
                     onPickAnyFiles = onPickAnyFiles,
                     onPickFolder = onPickFolder,
-                    onOpenCompressedFolder = onOpenCompressedFolder
-                )
-            }
-
-            // 5. Target-Folder Auto-Compress Card (zero-waste compact row, expands when active)
-            item(key = "auto_compress_section", contentType = "auto_compress_card") {
-                AutoCompressHomeCard(
-                    watchedFolders = state.watchedFolders,
-                    isAutoScanRunning = state.isAutoScanRunning,
-                    onAddAutoFolder = onAddAutoCompressFolder,
-                    onScanAutoNow = onRunAutoScanNow
+                    onOpenCompressedFolder = onOpenCompressedFolder,
+                    onAddAutoCompressFolder = onAddAutoCompressFolder
                 )
             }
 
@@ -333,8 +293,60 @@ private fun UpdateAvailableCard(
 @Composable
 private fun CompactStatsHeaderCard(
     savedTotals: SavedTotals,
-    storageOverview: StorageOverview
+    storageOverview: StorageOverview,
+    history: List<com.yasin.mycompress.ui.contract.HistoryLogItem> = emptyList()
 ) {
+    var selectedKind by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf<com.yasin.mycompress.ui.contract.MediaKind?>(null)
+    }
+    val kind = selectedKind
+    if (kind != null) {
+        val items = history.filter { it.mediaKind == kind }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { selectedKind = null },
+            title = {
+                Text(
+                    when (kind) {
+                        com.yasin.mycompress.ui.contract.MediaKind.IMAGE -> "Compressed Photos"
+                        com.yasin.mycompress.ui.contract.MediaKind.VIDEO -> "Compressed Videos"
+                        else -> "Compressed Documents"
+                    }
+                )
+            },
+            text = {
+                if (items.isEmpty()) {
+                    Text("Nothing compressed yet.")
+                } else {
+                    androidx.compose.foundation.lazy.LazyColumn(
+                        modifier = Modifier.height(320.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(items.size) { i ->
+                            val item = items[i]
+                            Column {
+                                Text(
+                                    item.fileName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    "${FormatUtils.formatBytes(item.originalBytes)} -> " +
+                                        "${FormatUtils.formatBytes(item.compressedBytes)} " +
+                                        "(-${FormatUtils.formatBytes(item.savedBytes)})",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { selectedKind = null }) { Text("Close") }
+            }
+        )
+    }
     val savedStr = remember(savedTotals.totalSavedBytes) {
         FormatUtils.formatBytes(savedTotals.totalSavedBytes)
     }
@@ -403,18 +415,21 @@ private fun CompactStatsHeaderCard(
             ) {
                 StatChip(
                     label = "Photos",
+                    onClick = { selectedKind = com.yasin.mycompress.ui.contract.MediaKind.IMAGE },
                     value = "${savedTotals.imageCount}",
                     icon = MyCompressIcons.Photo,
                     modifier = Modifier.weight(1f)
                 )
                 StatChip(
                     label = "Videos",
+                    onClick = { selectedKind = com.yasin.mycompress.ui.contract.MediaKind.VIDEO },
                     value = "${savedTotals.videoCount}",
                     icon = MyCompressIcons.Video,
                     modifier = Modifier.weight(1f)
                 )
                 StatChip(
                     label = "Documents",
+                    onClick = { selectedKind = com.yasin.mycompress.ui.contract.MediaKind.ARCHIVE_CANDIDATE },
                     value = "${savedTotals.documentCount}",
                     icon = MyCompressIcons.ArchiveFile,
                     modifier = Modifier.weight(1f)
@@ -465,9 +480,11 @@ private fun StatChip(
     label: String,
     value: String,
     icon: ImageVector,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null
 ) {
     Surface(
+        onClick = { onClick?.invoke() },
         modifier = modifier,
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.09f)
@@ -508,7 +525,8 @@ private fun PrimaryActionCard(
     onPickPhotosAndVideos: () -> Unit,
     onPickAnyFiles: () -> Unit,
     onPickFolder: () -> Unit,
-    onOpenCompressedFolder: () -> Unit
+    onOpenCompressedFolder: () -> Unit,
+    onAddAutoCompressFolder: () -> Unit = {}
 ) {
     val profileSummary = remember(
         settings.effectiveQuality,
@@ -579,18 +597,6 @@ private fun PrimaryActionCard(
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             FilledTonalButton(
-                onClick = onPickAnyFiles,
-                enabled = !isInspecting,
-                shape = AppCardDefaults.InnerShape,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(44.dp)
-            ) {
-                Icon(MyCompressIcons.ArchiveFile, contentDescription = null, modifier = Modifier.size(17.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Files")
-            }
-            FilledTonalButton(
                 onClick = onPickFolder,
                 enabled = !isInspecting,
                 shape = AppCardDefaults.InnerShape,
@@ -602,6 +608,26 @@ private fun PrimaryActionCard(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Folder")
             }
+            FilledTonalButton(
+                onClick = onPickAnyFiles,
+                enabled = !isInspecting,
+                shape = AppCardDefaults.InnerShape,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp)
+            ) {
+                Icon(MyCompressIcons.ArchiveFile, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Files")
+            }
+        }
+        TextButton(
+            onClick = onAddAutoCompressFolder,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(MyCompressIcons.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Auto-Compress a folder (watch + compress automatically)")
         }
     }
 }

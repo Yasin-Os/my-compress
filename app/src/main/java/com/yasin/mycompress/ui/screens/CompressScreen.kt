@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yasin.mycompress.ui.components.AppCardDefaults
+import com.yasin.mycompress.ui.components.SqueezeCompressAnimation
 import com.yasin.mycompress.ui.components.AppSectionCard
 import com.yasin.mycompress.ui.components.CompactSegmentedRow
 import com.yasin.mycompress.ui.components.CompactSwitchRow
@@ -642,6 +643,18 @@ private fun LiveSavingsPreviewCard(
                                         color = MaterialTheme.colorScheme.primary,
                                         trackColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f)
                                     )
+                                    val activeItem = state.files.firstOrNull { it.name == activeName }
+                                    if (activeItem != null && activeItem.originalSizeBytes > 0L) {
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        SqueezeCompressAnimation(
+                                            fileName = activeItem.name,
+                                            originalBytes = activeItem.originalSizeBytes,
+                                            currentBytes = (activeItem.originalSizeBytes *
+                                                (1f - 0.6f * animatedActiveFileFraction)).toLong()
+                                                .coerceAtLeast(1L),
+                                            progress = animatedActiveFileFraction
+                                        )
+                                    }
                                 }
                             }
                         }

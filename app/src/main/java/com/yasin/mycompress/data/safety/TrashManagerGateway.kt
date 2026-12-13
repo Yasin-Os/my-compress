@@ -122,6 +122,20 @@ class TrashManagerGateway(
         }
     }
 
+    override suspend fun deleteTrashItem(trashItemId: String): Boolean =
+        withContext(Dispatchers.IO) {
+            try {
+                val entry = dao.getTrashEntryById(trashItemId) ?: return@withContext false
+                runCatching { File(entry.trashFilePath).delete() }
+                dao.deleteTrashEntryById(trashItemId)
+                true
+            } catch (t: Throwable) {
+                com.yasin.mycompress.diagnostics.CrashReporter
+                    .recordNonFatal("TrashDeleteItem", t)
+                false
+            }
+        }
+
     override suspend fun emptyAllTrash(): Int = withContext(Dispatchers.IO) {
         try {
             val allEntries = dao.getAllTrashEntries()

@@ -166,7 +166,8 @@ class DataStoreSettingsGateway(
                 autoIdleOnly = prefs[KEY_AUTO_IDLE_ONLY] ?: false,
                 checkUpdatesEnabled = prefs[KEY_CHECK_UPDATES_ENABLED] ?: true,
                 lastUpdateCheckEpochMillis = prefs[KEY_LAST_UPDATE_CHECK_MILLIS] ?: 0L,
-                dismissedUpdateVersionCode = prefs[KEY_DISMISSED_UPDATE_VERSION_CODE] ?: 0
+                dismissedUpdateVersionCode = prefs[KEY_DISMISSED_UPDATE_VERSION_CODE] ?: 0,
+                backgroundTheme = prefs[KEY_BACKGROUND_THEME] ?: "LANDING"
             ).also { mapped ->
                 cachedWarmThemeSeed = mapped
             }
@@ -224,6 +225,7 @@ class DataStoreSettingsGateway(
             prefs[KEY_CHECK_UPDATES_ENABLED] = normalized.checkUpdatesEnabled
             prefs[KEY_LAST_UPDATE_CHECK_MILLIS] = normalized.lastUpdateCheckEpochMillis
             prefs[KEY_DISMISSED_UPDATE_VERSION_CODE] = normalized.dismissedUpdateVersionCode
+            prefs[KEY_BACKGROUND_THEME] = normalized.backgroundTheme
         }
     }
 
@@ -381,6 +383,7 @@ class DataStoreSettingsGateway(
         private val KEY_PREFER_HEVC = booleanPreferencesKey("prefer_hevc_hardware")
         private val KEY_REMOVE_VIDEO_AUDIO = booleanPreferencesKey("remove_video_audio")
         private val KEY_ARCHIVE_LEVEL = intPreferencesKey("archive_level")
+        private val KEY_BACKGROUND_THEME = stringPreferencesKey("background_theme")
         private val KEY_ARCHIVE_FORMAT = stringPreferencesKey("archive_format")
         private val KEY_ORIGINALS_POLICY = stringPreferencesKey("originals_policy")
         private val KEY_NOTIFICATIONS = booleanPreferencesKey("notifications_enabled")

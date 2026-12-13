@@ -84,6 +84,7 @@ fun HomeScreen(
     onDismissUpdate: () -> Unit = {}
 ) {
     Scaffold(
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
             TopAppBar(
                 title = {
@@ -129,7 +130,7 @@ fun HomeScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent
                 )
             )
         }
@@ -402,20 +403,26 @@ private fun CompactStatsHeaderCard(
             ) {
                 StatChip(
                     label = "Photos",
-                    value = photosStr,
+                    value = "${savedTotals.imageCount}",
                     icon = MyCompressIcons.Photo,
                     modifier = Modifier.weight(1f)
                 )
                 StatChip(
                     label = "Videos",
-                    value = videosStr,
+                    value = "${savedTotals.videoCount}",
                     icon = MyCompressIcons.Video,
                     modifier = Modifier.weight(1f)
                 )
                 StatChip(
-                    label = "Archives",
-                    value = archivesStr,
+                    label = "Documents",
+                    value = "${savedTotals.documentCount}",
                     icon = MyCompressIcons.ArchiveFile,
+                    modifier = Modifier.weight(1f)
+                )
+                StatChip(
+                    label = "Saved",
+                    value = savedStr,
+                    icon = MyCompressIcons.SqueezedFileLogo,
                     modifier = Modifier.weight(1f)
                 )
             }

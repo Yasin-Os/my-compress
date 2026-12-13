@@ -863,13 +863,13 @@ class MyCompressEngineSafetyTest {
     }
 
     @Test
-    fun appRenameAndBuildIdentity_reportsMyCompressorVersion070AndPreservesPackageName() {
+    fun appRenameAndBuildIdentity_reportsMyCompressorVersion080AndPreservesPackageName() {
         assertEquals("My Compressor", context.getString(R.string.app_name))
         val launcherLabel = context.applicationInfo.loadLabel(context.packageManager).toString()
         assertEquals("My Compressor", launcherLabel)
         assertEquals("com.yasin.mycompress", context.packageName)
-        assertEquals(7, BuildConfig.VERSION_CODE)
-        assertEquals("0.7.0", BuildConfig.VERSION_NAME)
+        assertEquals(8, BuildConfig.VERSION_CODE)
+        assertEquals("0.8.0", BuildConfig.VERSION_NAME)
     }
 
     @Test

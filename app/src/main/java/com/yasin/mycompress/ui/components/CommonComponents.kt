@@ -298,7 +298,8 @@ fun FileJobRow(
     item: CompressFileItem,
     onOpenOutput: ((String, String) -> Unit)? = null,
     onShareOutput: ((String, String) -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showProgress: Boolean = true
 ) {
     val icon = when (item.kind) {
         MediaKind.IMAGE -> MyCompressIcons.Photo
@@ -444,7 +445,7 @@ fun FileJobRow(
 
                 Spacer(modifier = Modifier.width(8.dp))
 
-                if (isRunning) {
+                if (isRunning && showProgress) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.primaryContainer
@@ -486,7 +487,7 @@ fun FileJobRow(
                 }
             }
 
-            if (isRunning) {
+            if (isRunning && showProgress) {
                 Spacer(modifier = Modifier.height(8.dp))
                 LinearProgressIndicator(
                     progress = { animatedFraction },

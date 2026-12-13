@@ -241,7 +241,13 @@ fun MyCompressNavHost(
     ) { outerPadding ->
         val tabBottomPadding = PaddingValues(bottom = outerPadding.calculateBottomPadding())
         Box(modifier = Modifier.fillMaxSize()) {
-            com.yasin.mycompress.ui.components.LiveLandingBackground()
+            com.yasin.mycompress.ui.components.LiveLandingBackground(
+                theme = runCatching {
+                    com.yasin.mycompress.ui.components.BackgroundTheme.valueOf(
+                        effectiveState.settings.backgroundTheme
+                    )
+                }.getOrDefault(com.yasin.mycompress.ui.components.BackgroundTheme.LANDING)
+            )
             NavHost(
                 navController = navController,
                 startDestination = Routes.HOME,
@@ -289,6 +295,7 @@ fun MyCompressNavHost(
                         state = effectiveState,
                         bottomBarPadding = tabBottomPadding,
                         onSelectThemeMode = viewModel::updateThemeMode,
+                        onSelectBackgroundTheme = viewModel::updateBackgroundTheme,
                         onPreviewCustomPrimaryColor = viewModel::previewCustomPrimaryColor,
                         onCommitCustomPrimaryColor = viewModel::commitCustomPrimaryColor,
                         onPickOutputBaseFolder = onPickOutputBaseFolder,

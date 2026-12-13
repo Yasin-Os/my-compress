@@ -23,7 +23,10 @@ interface MyCompressDao {
             COALESCE(SUM(CASE WHEN mediaKind = 'IMAGE' THEN savedBytes ELSE 0 END), 0) AS imageSavedBytes,
             COALESCE(SUM(CASE WHEN mediaKind = 'VIDEO' THEN savedBytes ELSE 0 END), 0) AS videoSavedBytes,
             COALESCE(SUM(CASE WHEN mediaKind = 'ARCHIVE_CANDIDATE' THEN savedBytes ELSE 0 END), 0) AS archiveSavedBytes,
-            COUNT(*) AS totalCompressedFiles
+            COUNT(*) AS totalCompressedFiles,
+            COALESCE(SUM(CASE WHEN mediaKind = 'IMAGE' THEN 1 ELSE 0 END), 0) AS imageCount,
+            COALESCE(SUM(CASE WHEN mediaKind = 'VIDEO' THEN 1 ELSE 0 END), 0) AS videoCount,
+            COALESCE(SUM(CASE WHEN mediaKind = 'ARCHIVE_CANDIDATE' THEN 1 ELSE 0 END), 0) AS documentCount
         FROM compression_history
         """
     )

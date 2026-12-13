@@ -285,6 +285,7 @@ fun MyCompressNavHost(
                         onShareCompressedFile = onShareCompressedFile,
                         onRestoreTrashItem = viewModel::restoreFromTrash,
                         onEmptyTrash = viewModel::emptyAllTrash,
+                        onDeleteTrashItem = viewModel::deleteTrashItem,
                         onClearHistory = viewModel::clearCompressionHistory,
                         onClearBatch = viewModel::clearBatchList
                     )
@@ -331,6 +332,7 @@ fun MyCompressNavHost(
                         onShareCrashLogs = onShareCrashLogs,
                         onRestoreTrashItem = viewModel::restoreFromTrash,
                         onEmptyTrash = viewModel::emptyAllTrash,
+                        onDeleteTrashItem = viewModel::deleteTrashItem,
                         onClearHistory = viewModel::clearCompressionHistory,
                         onRefreshMediaSamples = viewModel::refreshMediaSamples,
                         onToggleCheckUpdates = viewModel::updateCheckUpdatesEnabled,

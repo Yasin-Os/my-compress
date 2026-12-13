@@ -64,7 +64,7 @@ object AppCardDefaults {
     val ScreenHorizontalPadding: Dp = 16.dp
     val ScreenVerticalPadding: Dp = 12.dp
     val CardContentPadding: Dp = 16.dp
-    val ShadowElevation: Dp = 1.dp
+    val ShadowElevation: Dp = 10.dp
 }
 
 object FormatUtils {
@@ -103,8 +103,8 @@ fun AppSectionCard(
     subtitle: String? = null,
     icon: ImageVector? = null,
     trailingHeader: (@Composable () -> Unit)? = null,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLowest,
-    borderColor: Color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.88f),
+    borderColor: Color = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
     shadowElevation: Dp = AppCardDefaults.ShadowElevation,
     verticalSpacing: Dp = 10.dp,
     content: @Composable ColumnScope.() -> Unit
@@ -595,7 +595,8 @@ fun HistoryLogRow(
 fun TrashItemCardRow(
     item: TrashItem,
     onRestore: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onDelete: ((String) -> Unit)? = null
 ) {
     val sizeText = remember(item.originalSizeBytes, item.daysRemaining) {
         "${FormatUtils.formatBytes(item.originalSizeBytes)} · ${item.daysRemaining}d left"
@@ -647,6 +648,12 @@ fun TrashItemCardRow(
                 contentPadding = ButtonDefaults.TextButtonContentPadding
             ) {
                 Text("Restore")
+            }
+            if (onDelete != null) {
+                Spacer(modifier = Modifier.width(6.dp))
+                TextButton(onClick = { onDelete(item.id) }) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
             }
         }
     }

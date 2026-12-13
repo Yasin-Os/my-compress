@@ -239,37 +239,8 @@ fun MyCompressNavHost(
         }
     ) { outerPadding ->
         val tabBottomPadding = PaddingValues(bottom = outerPadding.calculateBottomPadding())
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color(0xFF042B29),
-                            Color(0xFF07332F),
-                            Color(0xFF0B5E56),
-                            Color(0xFF042B29)
-                        )
-                    )
-                )
-        ) {
-            // Landing-page glow orbs
-            Box(
-                modifier = Modifier
-                    .offset(x = (-60).dp, y = 40.dp)
-                    .size(220.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF0D8A7E).copy(alpha = 0.35f))
-                    .blur(70.dp)
-            )
-            Box(
-                modifier = Modifier
-                    .offset(x = 240.dp, y = 520.dp)
-                    .size(260.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF2DD4BF).copy(alpha = 0.22f))
-                    .blur(80.dp)
-            )
+        Box(modifier = Modifier.fillMaxSize()) {
+            com.yasin.mycompress.ui.components.LiveLandingBackground()
             NavHost(
                 navController = navController,
                 startDestination = Routes.HOME,
@@ -389,6 +360,24 @@ fun MyCompressNavHost(
                             onShareBatchOutputs = onShareMultipleCompressedFiles
                         )
                     }
+                }
+            }
+            if (effectiveState.batchState ==
+                com.yasin.mycompress.ui.contract.BatchRunState.COMPLETED
+            ) {
+                var showConfetti by androidx.compose.runtime.remember(
+                    effectiveState.batchSavedBytes,
+                    effectiveState.completedCount
+                ) { androidx.compose.runtime.mutableStateOf(true) }
+                androidx.compose.runtime.LaunchedEffect(
+                    effectiveState.batchSavedBytes,
+                    effectiveState.completedCount
+                ) {
+                    kotlinx.coroutines.delay(4_500L)
+                    showConfetti = false
+                }
+                if (showConfetti) {
+                    com.yasin.mycompress.ui.components.ConfettiCelebration()
                 }
             }
         }

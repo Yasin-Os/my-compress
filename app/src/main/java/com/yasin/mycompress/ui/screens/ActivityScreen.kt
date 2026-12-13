@@ -1,6 +1,9 @@
 package com.yasin.mycompress.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -24,9 +27,11 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.yasin.mycompress.ui.components.AppCardDefaults
@@ -53,6 +58,7 @@ fun ActivityScreen(
 ) {
     // 0 = All sections in separate cards, 1 = History, 2 = Active Batch, 3 = 7-Day Trash
     var selectedFilter by rememberSaveable { mutableIntStateOf(0) }
+    var trashExpanded by rememberSaveable { mutableStateOf(false) }
 
     val totalSavedFormatted = remember(state.savedTotals.totalSavedBytes) {
         FormatUtils.formatBytes(state.savedTotals.totalSavedBytes)
@@ -110,11 +116,6 @@ fun ActivityScreen(
                             selected = selectedFilter == 0,
                             onClick = { selectedFilter = 0 },
                             label = { Text("All") }
-                        )
-                        FilterChip(
-                            selected = selectedFilter == 1,
-                            onClick = { selectedFilter = 1 },
-                            label = { Text("History (${state.recentHistory.size})") }
                         )
                         FilterChip(
                             selected = selectedFilter == 2,
@@ -184,54 +185,6 @@ fun ActivityScreen(
                 }
             }
 
-            // Section Group B: Compression History (distinct summary card + virtualized item cards)
-            if (selectedFilter == 0 || selectedFilter == 1) {
-                item(key = "sec_history_card", contentType = "section_header_card") {
-                    AppSectionCard(
-                        title = "Compression History (${state.recentHistory.size})",
-                        subtitle = "Verified smaller outputs saved to Compressed/",
-                        icon = MyCompressIcons.SqueezedFileLogo,
-                        trailingHeader = if (state.recentHistory.isNotEmpty()) {
-                            {
-                                TextButton(onClick = onClearHistory) {
-                                    Text("Clear")
-                                }
-                            }
-                        } else {
-                            null
-                        }
-                    ) {
-                        if (state.recentHistory.isEmpty()) {
-                            Text(
-                                text = "No compressed files yet.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            Text(
-                                text = "${state.savedTotals.totalCompressedFiles} lifetime files · $totalSavedFormatted reclaimed",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
-
-                if (state.recentHistory.isNotEmpty()) {
-                    items(
-                        items = state.recentHistory,
-                        key = { "h_${it.id}" },
-                        contentType = { "history_item" }
-                    ) { item ->
-                        HistoryLogRow(
-                            item = item,
-                            onOpenOutput = onOpenCompressedFile,
-                            onShareOutput = onShareCompressedFile
-                        )
-                    }
-                }
-            }
-
             // Section Group C: 7-Day Safety Trash (distinct summary card + virtualized item cards)
             if (selectedFilter == 0 || selectedFilter == 3) {
                 item(key = "sec_trash_card", contentType = "section_header_card") {
@@ -264,6 +217,40 @@ fun ActivityScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                        if (state.recentHistory.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "${state.savedTotals.totalCompressedFiles} lifetime files · $totalSavedFormatted reclaimed",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = { trashExpanded = !trashExpanded }) {
+                                    Text(
+                                        if (trashExpanded) {
+                                            "Hide compressed files"
+                                        } else {
+                                            "Compressed files inside Trash (${state.recentHistory.size})"
+                                        }
+                                    )
+                                }
+                                Spacer(modifier = Modifier.weight(1f))
+                                TextButton(onClick = onClearHistory) { Text("Clear") }
+                            }
+                            if (trashExpanded) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    state.recentHistory.forEach { item ->
+                                        HistoryLogRow(
+                                            item = item,
+                                            onOpenOutput = onOpenCompressedFile,
+                                            onShareOutput = onShareCompressedFile
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

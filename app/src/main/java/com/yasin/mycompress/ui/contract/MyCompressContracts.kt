@@ -456,7 +456,10 @@ data class SavedTotals(
     val imageSavedBytes: Long = 0L,
     val videoSavedBytes: Long = 0L,
     val archiveSavedBytes: Long = 0L,
-    val totalCompressedFiles: Int = 0
+    val totalCompressedFiles: Int = 0,
+    val imageCount: Int = 0,
+    val videoCount: Int = 0,
+    val documentCount: Int = 0
 )
 
 @Immutable

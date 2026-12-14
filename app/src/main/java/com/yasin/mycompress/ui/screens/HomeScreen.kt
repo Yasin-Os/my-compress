@@ -213,109 +213,41 @@ private fun UpdateAvailableCard(
     onDismiss: () -> Unit
 ) {
     val isDownloading = downloadState is UpdateDownloadState.Downloading
-
-    AppSectionCard(
-        title = "New Update · v${release.versionName}",
-        subtitle = "SHA-256 verified GitHub release",
-        icon = MyCompressIcons.SystemUpdate,
-        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.40f),
-        verticalSpacing = 8.dp
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.40f)),
+        modifier = Modifier.fillMaxWidth()
     ) {
-        if (release.notes.isNotBlank()) {
-            Text(
-                text = release.notes,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.90f),
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-
-        when (downloadState) {
-            is UpdateDownloadState.Downloading -> {
-                if (downloadState.progressFraction >= 0f) {
-                    LinearProgressIndicator(
-                        progress = { downloadState.progressFraction.coerceIn(0f, 1f) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(50)),
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    val pct = (downloadState.progressFraction.coerceIn(0f, 1f) * 100f).roundToInt()
-                    val dlStr = FormatUtils.formatBytes(downloadState.downloadedBytes)
-                    val totStr = FormatUtils.formatBytes(downloadState.totalBytes)
-                    Text(
-                        text = "$pct% · $dlStr / $totStr",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.86f)
-                    )
-                } else {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(50)),
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = "Downloading · ${FormatUtils.formatBytes(downloadState.downloadedBytes)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.86f)
-                    )
-                }
-            }
-            is UpdateDownloadState.ReadyToInstall -> {
-                Text(
-                    text = "SHA-256 verified · ready to install",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-            is UpdateDownloadState.Error -> {
-                Text(
-                    text = downloadState.message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
-                )
-            }
-            UpdateDownloadState.Idle -> Unit
-        }
-
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            Icon(
+                imageVector = MyCompressIcons.SystemUpdate,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = if (isDownloading) {
+                    val pct = ((downloadState as UpdateDownloadState.Downloading)
+                        .progressFraction.coerceIn(0f, 1f) * 100f).roundToInt()
+                    "Updating… $pct%"
+                } else "Update v${release.versionName} available",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+                maxLines = 1
+            )
             Button(
                 onClick = onUpdateNow,
                 enabled = !isDownloading,
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                if (isDownloading) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        strokeWidth = 2.dp
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Updating…")
-                } else {
-                    val actionLabel = when (downloadState) {
-                        is UpdateDownloadState.ReadyToInstall -> "Install Now"
-                        is UpdateDownloadState.Error -> "Retry"
-                        else -> "Update Now"
-                    }
-                    Text(actionLabel)
-                }
-            }
-            TextButton(
-                onClick = onDismiss,
-                enabled = !isDownloading
-            ) {
-                Text("Dismiss")
-            }
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+            ) { Text("Update") }
+            TextButton(onClick = onDismiss, enabled = !isDownloading) { Text("Later") }
         }
     }
 }

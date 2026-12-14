@@ -171,7 +171,7 @@ class DefaultAutoCompressGateway(
                 if (enabledFolders.isEmpty()) return@withContext 0
 
                 val settings = settingsGateway.settings.first()
-                val options = settings.toJobOptions()
+                val options = settings.toJobOptions().let { it.copy(archiveZstdLevel = it.archiveZstdLevel.coerceAtMost(10)) }
 
                 var totalCompressedInPass = 0
                 var totalSavedBytesInPass = 0L

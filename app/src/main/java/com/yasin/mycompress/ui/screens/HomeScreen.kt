@@ -3,6 +3,7 @@ package com.yasin.mycompress.ui.screens
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -1058,6 +1059,8 @@ private fun AutoCompressLiveStrip(folderName: String, isScanning: Boolean) {
             ) {
                 drawRoundRect(
                     color = track,
+                    topLeft = androidx.compose.ui.geometry.Offset.Zero,
+                    size = size,
                     cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f, 3f)
                 )
                 val fill = if (isScanning) {
@@ -1067,6 +1070,7 @@ private fun AutoCompressLiveStrip(folderName: String, isScanning: Boolean) {
                 }
                 drawRoundRect(
                     color = primary,
+                    topLeft = androidx.compose.ui.geometry.Offset.Zero,
                     size = androidx.compose.ui.geometry.Size(
                         size.width * fill.coerceIn(0.05f, 1f), size.height
                     ),

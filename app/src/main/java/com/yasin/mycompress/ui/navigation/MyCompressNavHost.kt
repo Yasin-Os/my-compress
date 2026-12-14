@@ -18,6 +18,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
@@ -197,7 +198,7 @@ fun MyCompressNavHost(
                 modifier = Modifier
                     .align(androidx.compose.ui.Alignment.TopCenter)
                     .padding(horizontal = 14.dp, vertical = 6.dp)
-                    .androidx.compose.foundation.layout.fillMaxWidth()
+                    .fillMaxWidth()
                     .height(44.dp)
             ) {
                 androidx.compose.foundation.layout.Row(

@@ -48,9 +48,9 @@ to this project's gradle.properties.
 > Task :app:generateReleaseResources
 > Task :app:packageReleaseResources
 > Task :app:mergeReleaseResources
-> Task :app:parseReleaseLocalResources
 > Task :app:createReleaseCompatibleScreenManifests
 > Task :app:extractDeepLinksRelease
+> Task :app:parseReleaseLocalResources
 
 > Task :app:processReleaseMainManifest
 /home/runner/work/my-compress/my-compress/app/src/main/AndroidManifest.xml:11:5-96 Warning:
@@ -63,8 +63,8 @@ to this project's gradle.properties.
 > Task :app:javaPreCompileRelease
 > Task :app:extractProguardFiles
 > Task :app:configureCMakeRelWithDebInfo[arm64-v8a]
-> Task :app:buildCMakeRelWithDebInfo[arm64-v8a]
 > Task :app:processReleaseResources
+> Task :app:buildCMakeRelWithDebInfo[arm64-v8a]
 > Task :app:configureCMakeRelWithDebInfo[armeabi-v7a]
 > Task :app:buildCMakeRelWithDebInfo[armeabi-v7a]
 > Task :app:configureCMakeRelWithDebInfo[x86_64]
@@ -114,5 +114,5 @@ w: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/
 > Task :app:createReleaseApkListingFileRedirect
 > Task :app:assembleRelease
 
-BUILD SUCCESSFUL in 6m 29s
+BUILD SUCCESSFUL in 6m 11s
 57 actionable tasks: 57 executed

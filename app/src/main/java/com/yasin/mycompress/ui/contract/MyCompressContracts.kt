@@ -1005,6 +1005,7 @@ data class MyCompressUiState(
     val trashItems: List<TrashItem> = emptyList(),
     val watchedFolders: List<WatchedFolderItem> = emptyList(),
     val isAutoScanRunning: Boolean = false,
+    val autoConfettiCount: Int = 0,
     val isBatteryOptimizationIgnored: Boolean = false,
     val benchmark: BenchmarkState = BenchmarkState(),
     val update: UpdateUiState = UpdateUiState(),

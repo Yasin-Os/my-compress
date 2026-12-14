@@ -49,7 +49,7 @@ fun LaunchSquashSplash(onFinished: () -> Unit) {
     var hasFinished by remember { mutableStateOf(false) }
     val clock = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
-        clock.animateTo(2000f, tween(2000, easing = LinearEasing))
+        clock.animateTo(3000f, tween(3000, easing = LinearEasing))
         if (!hasFinished) {
             hasFinished = true
             onFinished()
@@ -64,9 +64,9 @@ fun LaunchSquashSplash(onFinished: () -> Unit) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Canvas(modifier = Modifier.size(240.dp)) {
                 val u = size.minDimension / 1024f
-                val fileIn = easeOut(seg(t, 0f, 450f))
-                val squeeze = seg(t, 1350f, 1600f)
-                val squishX = 1f - 0.07f * squeeze * (1f - seg(t, 1600f, 1850f))
+                val fileIn = easeOut(seg(t, 0f, 675f))
+                val squeeze = seg(t, 2025f, 2400f)
+                val squishX = 1f - 0.07f * squeeze * (1f - seg(t, 2400f, 2775f))
                 scale(scaleX = fileIn * squishX, scaleY = fileIn, pivot = center) {
                     // file body
                     val body = Path().apply {
@@ -93,14 +93,14 @@ fun LaunchSquashSplash(onFinished: () -> Unit) {
                         468f to 252f, 512f to 282f, 468f to 312f, 512f to 342f,
                         468f to 372f, 512f to 402f, 468f to 432f, 512f to 462f)
                     toothYs.forEachIndexed { i, (x, y) ->
-                        val a = seg(t, 400f + i * 70f, 550f + i * 70f)
+                        val a = seg(t, 600f + i * 105f, 825f + i * 105f)
                         if (a > 0f) drawRoundRect(
                             Color.White.copy(alpha = a),
                             Offset(x * u, y * u), Size(44f * u, 30f * u),
                             CornerRadius(8f * u, 8f * u))
                     }
                     // slider zips down
-                    val zip = easeOut(seg(t, 450f, 1250f))
+                    val zip = easeOut(seg(t, 675f, 1875f))
                     val sliderY = (500f - 248f * (1f - zip)) * u
                     if (zip > 0f) {
                         drawRoundRect(Color.White, Offset(456f * u, sliderY),
@@ -112,7 +112,7 @@ fun LaunchSquashSplash(onFinished: () -> Unit) {
                     }
                 }
                 // arrows fly in and squeeze
-                val arrowIn = easeOut(seg(t, 1150f, 1500f))
+                val arrowIn = easeOut(seg(t, 1725f, 2250f))
                 if (arrowIn > 0f) {
                     val off = (1f - arrowIn) * 260f * u
                     val cyan = Brush.linearGradient(
@@ -140,7 +140,7 @@ fun LaunchSquashSplash(onFinished: () -> Unit) {
                     }
                 }
                 // ripple
-                val ripple = seg(t, 1500f, 1950f)
+                val ripple = seg(t, 2250f, 2925f)
                 if (ripple in 0.01f..0.99f) {
                     drawCircle(Color(0xFF1CC6D8).copy(alpha = (1f - ripple) * 0.5f),
                         radius = (180f + 300f * ripple) * u, center = center,
@@ -150,13 +150,13 @@ fun LaunchSquashSplash(onFinished: () -> Unit) {
             Spacer(Modifier.height(20.dp))
             Text(
                 "My Compressor",
-                color = Color(0xFF12306E).copy(alpha = seg(t, 1400f, 1750f)),
+                color = Color(0xFF12306E).copy(alpha = seg(t, 2100f, 2625f)),
                 fontSize = 26.sp, fontWeight = FontWeight.Bold
             )
         }
         Text(
             "© Powered by: Yasin Adnan",
-            color = Color(0xFF5B6B8C).copy(alpha = seg(t, 1550f, 1900f)),
+            color = Color(0xFF5B6B8C).copy(alpha = seg(t, 2325f, 2850f)),
             fontSize = 12.sp,
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 36.dp)
         )

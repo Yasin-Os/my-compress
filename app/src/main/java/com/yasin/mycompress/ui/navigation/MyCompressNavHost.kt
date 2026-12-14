@@ -398,6 +398,18 @@ fun MyCompressNavHost(
                     }
                 }
             }
+            if (effectiveState.autoConfettiCount > 0) {
+                var showAutoConfetti by androidx.compose.runtime.remember(
+                    effectiveState.autoConfettiCount
+                ) { androidx.compose.runtime.mutableStateOf(true) }
+                androidx.compose.runtime.LaunchedEffect(effectiveState.autoConfettiCount) {
+                    kotlinx.coroutines.delay(4_500L)
+                    showAutoConfetti = false
+                }
+                if (showAutoConfetti) {
+                    com.yasin.mycompress.ui.components.ConfettiCelebration()
+                }
+            }
             if (effectiveState.batchState ==
                 com.yasin.mycompress.ui.contract.BatchRunState.COMPLETED
             ) {

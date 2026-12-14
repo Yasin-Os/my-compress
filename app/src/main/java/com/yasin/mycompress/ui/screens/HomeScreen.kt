@@ -112,6 +112,24 @@ fun HomeScreen(
                         )
                     }
                 },
+                actions = {
+                    // Output folder, top corner
+                    FilledTonalButton(
+                        onClick = onOpenCompressedFolder,
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Icon(
+                            MyCompressIcons.Folder,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Output", style = MaterialTheme.typography.labelMedium)
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = androidx.compose.ui.graphics.Color.Transparent
                 )
@@ -837,12 +855,12 @@ private fun AutoCompressHomeCard(
         } else {
             val mins = ((System.currentTimeMillis() - lastScan) / 60000L).coerceAtLeast(0L)
             when {
-                mins < 1L -> "scanned just now"
-                mins < 60L -> "scanned ${mins}m ago"
-                else -> "scanned ${mins / 60L}h ago"
+                mins < 1L -> "just scanned"
+                mins < 60L -> "${mins}m ago"
+                else -> "${mins / 60L}h ago"
             }
         }
-        "ON · ${activeFolders.size} folder(s) · $autoCount auto-compressed (−$totalAutoSaved) · $lastText"
+        "ON · ${activeFolders.size} folder · $autoCount done (−$totalAutoSaved) · $lastText"
     }
 
     Surface(
@@ -933,6 +951,127 @@ private fun AutoCompressHomeCard(
                         Text("+ Add", style = MaterialTheme.typography.labelMedium)
                     }
                 }
+            }
+            if (activeFolders.isNotEmpty()) {
+                AutoCompressLiveStrip(
+                    folderName = activeFolders.first().displayName,
+                    isScanning = isAutoScanRunning
+                )
+            }
+        }
+    }
+}
+
+/** Live squeeze animation: target folder being compressed. */
+@Composable
+private fun AutoCompressLiveStrip(folderName: String, isScanning: Boolean) {
+    val transition = androidx.compose.animation.core.rememberInfiniteTransition(
+        label = "autoStrip"
+    )
+    val t by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            animation = androidx.compose.animation.core.tween(
+                durationMillis = if (isScanning) 1400 else 3200,
+                easing = androidx.compose.animation.core.LinearEasing
+            ),
+            repeatMode = androidx.compose.animation.core.RepeatMode.Restart
+        ),
+        label = "autoStripT"
+    )
+    val primary = MaterialTheme.colorScheme.primary
+    val track = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        androidx.compose.foundation.Canvas(
+            modifier = Modifier.size(width = 64.dp, height = 30.dp)
+        ) {
+            // folder body squeezing between two arrows
+            val squeeze = 0.5f + 0.5f * kotlin.math.sin(t * 6.28318f)
+            val folderW = size.width * (0.62f - 0.20f * squeeze)
+            val folderH = size.height * 0.72f
+            val left = (size.width - folderW) / 2f
+            val top = (size.height - folderH) / 2f
+            drawRoundRect(
+                color = primary.copy(alpha = 0.85f),
+                topLeft = androidx.compose.ui.geometry.Offset(left, top),
+                size = androidx.compose.ui.geometry.Size(folderW, folderH),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(6f, 6f)
+            )
+            drawRoundRect(
+                color = primary.copy(alpha = 0.45f),
+                topLeft = androidx.compose.ui.geometry.Offset(left, top - 4f),
+                size = androidx.compose.ui.geometry.Size(folderW * 0.42f, 7f),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f, 3f)
+            )
+            // arrows pressing in
+            val arrowGap = 3f + 5f * (1f - squeeze)
+            val cy = size.height / 2f
+            val leftTip = left - arrowGap
+            val rightTip = left + folderW + arrowGap
+            drawLine(
+                primary, androidx.compose.ui.geometry.Offset(leftTip - 9f, cy),
+                androidx.compose.ui.geometry.Offset(leftTip, cy), strokeWidth = 3f
+            )
+            drawLine(
+                primary, androidx.compose.ui.geometry.Offset(leftTip - 5f, cy - 4f),
+                androidx.compose.ui.geometry.Offset(leftTip, cy), strokeWidth = 3f
+            )
+            drawLine(
+                primary, androidx.compose.ui.geometry.Offset(leftTip - 5f, cy + 4f),
+                androidx.compose.ui.geometry.Offset(leftTip, cy), strokeWidth = 3f
+            )
+            drawLine(
+                primary, androidx.compose.ui.geometry.Offset(rightTip + 9f, cy),
+                androidx.compose.ui.geometry.Offset(rightTip, cy), strokeWidth = 3f
+            )
+            drawLine(
+                primary, androidx.compose.ui.geometry.Offset(rightTip + 5f, cy - 4f),
+                androidx.compose.ui.geometry.Offset(rightTip, cy), strokeWidth = 3f
+            )
+            drawLine(
+                primary, androidx.compose.ui.geometry.Offset(rightTip + 5f, cy + 4f),
+                androidx.compose.ui.geometry.Offset(rightTip, cy), strokeWidth = 3f
+            )
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = if (isScanning) {
+                    "Compressing $folderName…"
+                } else {
+                    "Watching $folderName"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            androidx.compose.foundation.Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+            ) {
+                drawRoundRect(
+                    color = track,
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f, 3f)
+                )
+                val fill = if (isScanning) {
+                    (t * 1.4f) % 1f
+                } else {
+                    0.25f + 0.20f * (0.5f + 0.5f * kotlin.math.sin(t * 6.28318f))
+                }
+                drawRoundRect(
+                    color = primary,
+                    size = androidx.compose.ui.geometry.Size(
+                        size.width * fill.coerceIn(0.05f, 1f), size.height
+                    ),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f, 3f)
+                )
             }
         }
     }

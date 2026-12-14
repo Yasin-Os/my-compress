@@ -465,7 +465,7 @@ class MainActivity : ComponentActivity() {
         runCatching {
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "My Compressor v2.2.0 Diagnostic Crash Log")
+                putExtra(Intent.EXTRA_SUBJECT, "My Compressor v2.3.0 Diagnostic Crash Log")
                 putExtra(Intent.EXTRA_TEXT, logText)
             }
             startActivity(Intent.createChooser(intent, "Share crash log"))

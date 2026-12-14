@@ -150,18 +150,6 @@ fun HomeScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 1. Self-Update Release Card (top visibility when a new GitHub release arrives)
-            if (availableUpdate != null) {
-                item(key = "update_available_card", contentType = "update_card") {
-                    UpdateAvailableCard(
-                        release = availableUpdate,
-                        downloadState = state.update.downloadState,
-                        onUpdateNow = onUpdateNow,
-                        onDismiss = onDismissUpdate
-                    )
-                }
-            }
-
             // 2. Hero Space Saved & Device Storage Summary Card
             item(key = "compact_stats_header", contentType = "stats_card") {
                 CompactStatsHeaderCard(

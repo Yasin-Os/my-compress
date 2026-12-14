@@ -1190,7 +1190,7 @@ interface AutoCompressGateway {
     suspend fun addTargetFolder(treeUri: Uri, compressExistingNow: Boolean = false): WatchedFolderItem?
     suspend fun setFolderEnabled(folderId: String, enabled: Boolean)
     suspend fun removeTargetFolder(folderId: String)
-    suspend fun runImmediateScan(): Int
+    suspend fun runImmediateScan(onFileDetected: ((String) -> Unit)? = null): Int
     suspend fun syncWorkSchedule(chargingOnly: Boolean, idleOnly: Boolean)
 }
 

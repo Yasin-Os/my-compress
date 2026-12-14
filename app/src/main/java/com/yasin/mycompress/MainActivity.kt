@@ -300,6 +300,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshStorageStats()
+        viewModel.runAutoCompressScanNow(silent = true)
         lifecycleScope.launch {
             val ignored = withContext(Dispatchers.Default) {
                 BatteryOptimizationHelper.isIgnoringBatteryOptimizations(this@MainActivity)
@@ -464,7 +465,7 @@ class MainActivity : ComponentActivity() {
         runCatching {
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "My Compressor v1.6.0 Diagnostic Crash Log")
+                putExtra(Intent.EXTRA_SUBJECT, "My Compressor v1.7.0 Diagnostic Crash Log")
                 putExtra(Intent.EXTRA_TEXT, logText)
             }
             startActivity(Intent.createChooser(intent, "Share crash log"))

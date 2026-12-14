@@ -218,13 +218,7 @@ class MyCompressViewModel(
 
     private fun maybeRunSilentLaunchUpdateCheck(persistedSettings: CompressSettings) {
         if (!persistedSettings.checkUpdatesEnabled) return
-        val now = clockMillis()
-        val elapsed = now - persistedSettings.lastUpdateCheckEpochMillis
-        if (persistedSettings.lastUpdateCheckEpochMillis > 0L &&
-            elapsed in 0L until DefaultAppUpdateGateway.SIX_HOURS_MILLIS
-        ) {
-            return
-        }
+        // MyCloud-style: check on every launch, no throttle
         viewModelScope.launch(vmErrorHandler) {
             // Defer network TLS handshake until after the ~1s launch splash completes
             kotlinx.coroutines.delay(1_400L)

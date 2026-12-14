@@ -117,8 +117,15 @@ class MyCompressViewModel(
             runCatching { trashGateway.purgeExpiredTrash() }
             refreshMediaSamples()
             // Catch files moved into watched folders while the app was closed
-            val autoCount = runCatching { autoCompressGateway.runImmediateScan() }
-                .getOrDefault(0)
+            val autoCount = try {
+                runCatching {
+                    autoCompressGateway.runImmediateScan(onFileDetected = {
+                        _uiState.update { s -> s.copy(isAutoScanRunning = true) }
+                    })
+                }.getOrDefault(0)
+            } finally {
+                _uiState.update { it.copy(isAutoScanRunning = false) }
+            }
             if (autoCount > 0) {
                 _uiState.update { it.copy(autoConfettiCount = it.autoConfettiCount + 1) }
             }
@@ -803,10 +810,18 @@ class MyCompressViewModel(
     fun runAutoCompressScanNow(silent: Boolean = false) {
         if (_uiState.value.isAutoScanRunning) return
         viewModelScope.launch(vmErrorHandler) {
-            _uiState.update { it.copy(isAutoScanRunning = true) }
+            // Manual Scan tap gets instant feedback; silent (resume) scan stays
+            // invisible until a new file is actually detected
+            if (!silent) {
+                _uiState.update { it.copy(isAutoScanRunning = true) }
+            }
             val compressedCount = try {
                 kotlinx.coroutines.withTimeoutOrNull(600_000L) {
-                    runCatching { autoCompressGateway.runImmediateScan() }.getOrDefault(0)
+                    runCatching {
+                        autoCompressGateway.runImmediateScan(onFileDetected = {
+                            _uiState.update { s -> s.copy(isAutoScanRunning = true) }
+                        })
+                    }.getOrDefault(0)
                 } ?: 0
             } finally {
                 _uiState.update { it.copy(isAutoScanRunning = false) }
@@ -1322,7 +1337,7 @@ private object UnwiredAutoCompressGateway : AutoCompressGateway {
     override suspend fun addTargetFolder(treeUri: Uri, compressExistingNow: Boolean): WatchedFolderItem? = null
     override suspend fun setFolderEnabled(folderId: String, enabled: Boolean) = Unit
     override suspend fun removeTargetFolder(folderId: String) = Unit
-    override suspend fun runImmediateScan(): Int = 0
+    override suspend fun runImmediateScan(onFileDetected: ((String) -> Unit)?): Int = 0
     override suspend fun syncWorkSchedule(chargingOnly: Boolean, idleOnly: Boolean) = Unit
 }
 

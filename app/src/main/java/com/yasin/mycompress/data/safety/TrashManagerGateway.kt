@@ -30,6 +30,21 @@ class TrashManagerGateway(
     private val trashDir: File
         get() = File(context.filesDir, TRASH_FOLDER_NAME).apply { mkdirs() }
 
+
+    /** Creates Download/Compressed/Trash visibly even before first trash. */
+    fun ensurePublicTrashFolder() {
+        runCatching {
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, ".keep")
+                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                    android.os.Environment.DIRECTORY_DOWNLOADS + "/Compressed/Trash")
+            }
+            context.contentResolver.insert(
+                android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+        }
+    }
+
     override val trashItems: Flow<List<TrashItem>> = dao.observeTrashEntries().map { entries ->
         val now = clockMillis()
         entries

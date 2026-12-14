@@ -182,52 +182,6 @@ fun MyCompressNavHost(
         }
     }
 
-    // MyCloud-style update popup: icon, version arrow, notes, Update/Later
-    val popupUpdate = effectiveState.visibleHomeUpdate
-    if (popupUpdate != null) {
-        val notes = popupUpdate.notes.trim().take(400)
-        AlertDialog(
-            onDismissRequest = { viewModel.dismissAvailableUpdate() },
-            icon = {
-                Icon(
-                    imageVector = MyCompressIcons.SqueezedFileLogo,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(28.dp)
-                )
-            },
-            title = {
-                Text(
-                    text = "Update v${popupUpdate.versionName} available",
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Column {
-                    Text(
-                        text = "Your version: ${com.yasin.mycompress.BuildConfig.VERSION_NAME}" +
-                            "  \u2192  ${popupUpdate.versionName}",
-                        fontSize = 13.sp
-                    )
-                    if (notes.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(text = notes, fontSize = 13.sp)
-                    }
-                }
-            },
-            confirmButton = {
-                Button(onClick = { viewModel.startUpdateDownloadAndInstall() }) {
-                    Text("Update", fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { viewModel.dismissAvailableUpdate() }) {
-                    Text("Later")
-                }
-            }
-        )
-    }
-
     Scaffold(
         containerColor = Color.Transparent,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },

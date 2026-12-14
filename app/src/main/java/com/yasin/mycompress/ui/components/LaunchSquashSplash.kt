@@ -1,13 +1,17 @@
 package com.yasin.mycompress.ui.components
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -23,220 +27,138 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.cos
-import kotlin.math.min
-import kotlin.math.sin
 
-// "Squeeze Core" splash designed by Claude AI (2026-12-14).
-private val Decel = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
-private val Std = CubicBezierEasing(0.2f, 0f, 0f, 1f)
-private val Slam = CubicBezierEasing(0.7f, 0f, 0.84f, 0f)
-private val Rebound = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)
-private val Flow = CubicBezierEasing(0.55f, 0f, 0.1f, 1f)
-private val Open = CubicBezierEasing(0.3f, 0f, 0f, 1f)
+private fun seg(t: Float, start: Float, end: Float): Float =
+    ((t - start) / (end - start)).coerceIn(0f, 1f)
 
-private fun p(t: Float, a: Float, b: Float, e: Easing): Float =
-    e.transform(((t - a) / (b - a)).coerceIn(0f, 1f))
+private fun easeOut(x: Float): Float = 1f - (1f - x) * (1f - x) * (1f - x)
 
+/**
+ * Launch splash from Yasin's zipper-file icon: file pops in, zipper teeth
+ * appear, slider zips down, arrows squeeze with a ripple, wordmark fades.
+ * Small copyright signature at the bottom.
+ */
 @Composable
 fun LaunchSquashSplash(onFinished: () -> Unit) {
     var hasFinished by remember { mutableStateOf(false) }
     val clock = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
-        clock.animateTo(1200f, tween(1200, easing = LinearEasing))
+        clock.animateTo(2000f, tween(2000, easing = LinearEasing))
         if (!hasFinished) {
             hasFinished = true
             onFinished()
         }
     }
     val t = clock.value
-    val wordAlpha = p(t, 720f, 900f, Decel) * (1f - p(t, 1000f, 1080f, Std))
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val cx = size.width / 2f
-            val cy = size.height / 2f
-            val unit = 2.4f * density
-            fun ux(v: Float) = cx + (v - 54f) * unit
-            fun uy(v: Float) = cy + (v - 54f) * unit
-            val gap = p(t, 1000f, 1200f, Open) * (size.height / 2f + 60f * density)
-            val panelBrush = Brush.linearGradient(
-                colors = listOf(Color(0xFF12684D), Color(0xFF0B3D2E), Color(0xFF03160F)),
-                start = Offset(0f, 0f),
-                end = Offset(size.width, size.height)
-            )
-            val bgAlpha = p(t, 0f, 150f, Std)
-            drawRect(
-                brush = panelBrush, alpha = bgAlpha,
-                topLeft = Offset(0f, 0f),
-                size = Size(size.width, (cy - gap).coerceAtLeast(0f))
-            )
-            drawRect(
-                brush = panelBrush, alpha = bgAlpha,
-                topLeft = Offset(0f, cy + gap),
-                size = Size(size.width, (size.height - cy - gap).coerceAtLeast(0f))
-            )
-            if (gap > 1f) {
-                val edgeAlpha = 1f - p(t, 1120f, 1200f, Std)
-                listOf(cy - gap, cy + gap).forEach { y ->
-                    drawLine(
-                        Color(0xFF5EEAD4).copy(alpha = 0.9f * edgeAlpha),
-                        Offset(0f, y), Offset(size.width, y),
-                        strokeWidth = 1.5f * density
-                    )
-                }
-            }
-            val glowAlpha = when {
-                t < 420f -> 0.5f * p(t, 0f, 420f, Std)
-                t < 560f -> 0.5f - 0.15f * p(t, 420f, 560f, Std)
-                t < 700f -> 0.35f + 0.65f * p(t, 560f, 700f, Slam)
-                else -> 1f - 0.4f * p(t, 700f, 1000f, Decel)
-            } * (1f - p(t, 1000f, 1080f, Std))
-            val glowR = (80f + 60f * p(t, 0f, 700f, Decel)) * density
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color(0xFF10D98A).copy(alpha = 0.55f * glowAlpha),
-                        Color(0xFF10D98A).copy(alpha = 0f)
-                    ),
-                    center = Offset(cx, cy), radius = glowR
-                ),
-                radius = glowR, center = Offset(cx, cy)
-            )
-            for (i in 0 until 28) {
-                val delay = 80f + (i * 53 % 180)
-                val pp = p(t, delay, delay + 320f, Flow)
-                if (pp <= 0f || pp >= 1f) continue
-                val angle = Math.toRadians(i * 137.508)
-                val startR = (120 + (i * 37 % 70)) * density
-                val sx = cx + (cos(angle) * startR).toFloat()
-                val sy = cy + (sin(angle) * startR).toFloat()
-                val tx = ux(54f + (i * 29 % 24) - 12f)
-                val ty = uy(54f + (i * 41 % 30) - 15f)
-                val swirl = 18f * density * sin(Math.PI * pp).toFloat()
-                val px = sx + (tx - sx) * pp - sin(angle).toFloat() * swirl
-                val py = sy + (ty - sy) * pp + cos(angle).toFloat() * swirl
-                val fade = min(pp / 0.2f, 1f) * min((1f - pp) / 0.15f, 1f)
-                drawCircle(
-                    color = (if (i % 4 == 0) Color.White else Color(0xFF5EEAD4))
-                        .copy(alpha = 0.85f * fade.coerceIn(0f, 1f)),
-                    radius = (3f - 2f * pp) * density,
-                    center = Offset(px, py)
-                )
-            }
-            val o = when {
-                t < 150f -> 34f
-                t < 420f -> 34f - 12f * p(t, 150f, 420f, Decel)
-                t < 560f -> 22f + 3f * p(t, 420f, 560f, Std)
-                t < 700f -> 25f - 28f * p(t, 560f, 700f, Slam)
-                t < 860f -> -3f + 3f * p(t, 700f, 860f, Rebound)
-                else -> 0f
-            }
-            val jawAlpha = p(t, 150f, 420f, Decel)
-            val blockH = (2f * (7f + o)).coerceIn(8f, 36f)
-            val blockW = if (t >= 700f) 50f else 30f + 20f * (36f - blockH) / 28f
-            val slabAlpha = jawAlpha * (1f - p(t, 1000f, 1080f, Std))
-            if (slabAlpha > 0f) {
-                drawRoundRect(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(
-                            Color(0xFF10D98A), Color(0xFF5EEAD4),
-                            Color(0xFFF2FFFB), Color(0xFF5EEAD4), Color(0xFF10D98A)
-                        ),
-                        startX = ux(54f - blockW / 2f),
-                        endX = ux(54f + blockW / 2f)
-                    ),
-                    topLeft = Offset(ux(54f - blockW / 2f), uy(54f - blockH / 2f)),
-                    size = Size(blockW * unit, blockH * unit),
-                    cornerRadius = CornerRadius(
-                        min(7f, blockH / 2f) * unit, min(7f, blockH / 2f) * unit
-                    ),
-                    alpha = slabAlpha
-                )
-                if (t in 700f..820f) {
-                    val flash = 1f - p(t, 700f, 820f, Std)
-                    drawRoundRect(
-                        color = Color.White.copy(alpha = flash * 0.8f),
-                        topLeft = Offset(ux(54f - blockW / 2f), uy(54f - blockH / 2f)),
-                        size = Size(blockW * unit, blockH * unit),
-                        cornerRadius = CornerRadius(4f * unit, 4f * unit)
-                    )
-                }
-            }
-            val jawStroke = Stroke(
-                width = 9f * unit, cap = StrokeCap.Round, join = StrokeJoin.Round
-            )
-            fun jaw(points: List<Offset>, color: Color) {
-                val path = Path().apply {
-                    moveTo(points[0].x, points[0].y)
-                    lineTo(points[1].x, points[1].y)
-                    lineTo(points[2].x, points[2].y)
-                }
-                drawPath(path, color.copy(alpha = jawAlpha), style = jawStroke)
-            }
-            jaw(
-                listOf(
-                    Offset(ux(36f), uy(32.5f - o) - gap),
-                    Offset(ux(54f), uy(42.5f - o) - gap),
-                    Offset(ux(72f), uy(32.5f - o) - gap)
-                ),
-                Color.White
-            )
-            jaw(
-                listOf(
-                    Offset(ux(36f), uy(75.5f + o) + gap),
-                    Offset(ux(54f), uy(65.5f + o) + gap),
-                    Offset(ux(72f), uy(75.5f + o) + gap)
-                ),
-                Color(0xFFF4FFFB)
-            )
-            if (t in 700f..1000f) {
-                val rp = p(t, 700f, 1000f, Decel)
-                drawCircle(
-                    color = Color(0xFF5EEAD4).copy(alpha = 0.6f * (1f - rp)),
-                    radius = (30f + 160f * rp) * density,
-                    center = Offset(cx, cy),
-                    style = Stroke(width = (3f - 2.5f * rp) * density)
-                )
-            }
-            if (t in 700f..960f) {
-                val sp = p(t, 700f, 960f, Decel)
-                for (side in listOf(-1f, 1f)) {
-                    for (i in 0 until 8) {
-                        val ang = Math.toRadians((i * 10 - 35).toDouble())
-                        val travel = (30 + (i * 17 % 50)) * density * sp
-                        val sx = ux(if (side < 0) 29f else 79f)
-                        val ex = sx + side * (cos(ang) * travel).toFloat()
-                        val ey = cy + (sin(ang) * travel).toFloat()
-                        drawLine(
-                            Color(0xFF5EEAD4).copy(alpha = 0.9f * (1f - sp)),
-                            Offset(ex, ey),
-                            Offset(ex + side * 10f * density * (1f - sp), ey),
-                            strokeWidth = 2f * density, cap = StrokeCap.Round
-                        )
+    val bg = Color(0xFFF5F9FF)
+    Box(
+        modifier = Modifier.fillMaxSize().background(bg),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Canvas(modifier = Modifier.size(240.dp)) {
+                val u = size.minDimension / 1024f
+                val fileIn = easeOut(seg(t, 0f, 450f))
+                val squeeze = seg(t, 1350f, 1600f)
+                val squishX = 1f - 0.07f * squeeze * (1f - seg(t, 1600f, 1850f))
+                scale(scaleX = fileIn * squishX, scaleY = fileIn, pivot = center) {
+                    // file body
+                    val body = Path().apply {
+                        moveTo(376f * u, 212f * u); lineTo(602f * u, 212f * u)
+                        lineTo(712f * u, 322f * u); lineTo(712f * u, 748f * u)
+                        quadraticBezierTo(712f * u, 812f * u, 648f * u, 812f * u)
+                        lineTo(376f * u, 812f * u)
+                        quadraticBezierTo(312f * u, 812f * u, 312f * u, 748f * u)
+                        lineTo(312f * u, 276f * u)
+                        quadraticBezierTo(312f * u, 212f * u, 376f * u, 212f * u)
+                        close()
+                    }
+                    drawPath(body, Brush.linearGradient(
+                        listOf(Color(0xFF34A4FF), Color(0xFF1A4FFF)),
+                        Offset(312f * u, 212f * u), Offset(712f * u, 812f * u)))
+                    val fold = Path().apply {
+                        moveTo(602f * u, 212f * u); lineTo(602f * u, 262f * u)
+                        quadraticBezierTo(602f * u, 322f * u, 662f * u, 322f * u)
+                        lineTo(712f * u, 322f * u); close()
+                    }
+                    drawPath(fold, Color(0xFF8FE3FF))
+                    // zipper teeth appear one by one
+                    val toothYs = listOf(
+                        468f to 252f, 512f to 282f, 468f to 312f, 512f to 342f,
+                        468f to 372f, 512f to 402f, 468f to 432f, 512f to 462f)
+                    toothYs.forEachIndexed { i, (x, y) ->
+                        val a = seg(t, 400f + i * 70f, 550f + i * 70f)
+                        if (a > 0f) drawRoundRect(
+                            Color.White.copy(alpha = a),
+                            Offset(x * u, y * u), Size(44f * u, 30f * u),
+                            CornerRadius(8f * u, 8f * u))
+                    }
+                    // slider zips down
+                    val zip = easeOut(seg(t, 450f, 1250f))
+                    val sliderY = (500f - 248f * (1f - zip)) * u
+                    if (zip > 0f) {
+                        drawRoundRect(Color.White, Offset(456f * u, sliderY),
+                            Size(112f * u, 104f * u), CornerRadius(30f * u, 30f * u))
+                        drawRoundRect(Color.White, Offset(484f * u, sliderY + 96f * u),
+                            Size(56f * u, 120f * u), CornerRadius(28f * u, 28f * u))
+                        drawCircle(Color(0xFF2A62FF), 14f * u,
+                            Offset(512f * u, sliderY + 160f * u))
                     }
                 }
+                // arrows fly in and squeeze
+                val arrowIn = easeOut(seg(t, 1150f, 1500f))
+                if (arrowIn > 0f) {
+                    val off = (1f - arrowIn) * 260f * u
+                    val cyan = Brush.linearGradient(
+                        listOf(Color(0xFF6CF2E2), Color(0xFF1CC6D8)),
+                        Offset(0f, 428f * u), Offset(0f, 596f * u))
+                    translate(left = -off) {
+                        val left = Path().apply {
+                            moveTo(140f * u, 476f * u); lineTo(262f * u, 476f * u)
+                            lineTo(262f * u, 428f * u); lineTo(372f * u, 512f * u)
+                            lineTo(262f * u, 596f * u); lineTo(262f * u, 548f * u)
+                            lineTo(140f * u, 548f * u); close()
+                        }
+                        drawPath(left, cyan)
+                        drawPath(left, cyan, style = Stroke(16f * u))
+                    }
+                    translate(left = off) {
+                        val right = Path().apply {
+                            moveTo(884f * u, 476f * u); lineTo(762f * u, 476f * u)
+                            lineTo(762f * u, 428f * u); lineTo(652f * u, 512f * u)
+                            lineTo(762f * u, 596f * u); lineTo(762f * u, 548f * u)
+                            lineTo(884f * u, 548f * u); close()
+                        }
+                        drawPath(right, cyan)
+                        drawPath(right, cyan, style = Stroke(16f * u))
+                    }
+                }
+                // ripple
+                val ripple = seg(t, 1500f, 1950f)
+                if (ripple in 0.01f..0.99f) {
+                    drawCircle(Color(0xFF1CC6D8).copy(alpha = (1f - ripple) * 0.5f),
+                        radius = (180f + 300f * ripple) * u, center = center,
+                        style = Stroke(6f * u))
+                }
             }
-        }
-        if (wordAlpha > 0f) {
+            Spacer(Modifier.height(20.dp))
             Text(
-                text = "My Compressor",
-                color = Color(0xFFEFFFF9),
-                fontSize = 20.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .graphicsLayer {
-                        alpha = wordAlpha
-                        translationY = (110f + 8f * (1f - wordAlpha)) * density
-                    }
+                "My Compressor",
+                color = Color(0xFF12306E).copy(alpha = seg(t, 1400f, 1750f)),
+                fontSize = 26.sp, fontWeight = FontWeight.Bold
             )
         }
+        Text(
+            "© Powered by: Yasin Adnan",
+            color = Color(0xFF5B6B8C).copy(alpha = seg(t, 1550f, 1900f)),
+            fontSize = 12.sp,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 36.dp)
+        )
     }
 }

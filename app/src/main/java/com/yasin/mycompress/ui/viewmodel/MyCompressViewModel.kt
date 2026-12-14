@@ -800,9 +800,13 @@ class MyCompressViewModel(
         if (_uiState.value.isAutoScanRunning) return
         viewModelScope.launch(vmErrorHandler) {
             _uiState.update { it.copy(isAutoScanRunning = true) }
-            val compressedCount = runCatching { autoCompressGateway.runImmediateScan() }
-                .getOrDefault(0)
-            _uiState.update { it.copy(isAutoScanRunning = false) }
+            val compressedCount = try {
+                kotlinx.coroutines.withTimeoutOrNull(600_000L) {
+                    runCatching { autoCompressGateway.runImmediateScan() }.getOrDefault(0)
+                } ?: 0
+            } finally {
+                _uiState.update { it.copy(isAutoScanRunning = false) }
+            }
             refreshStorageStats()
             val msg = if (compressedCount > 0) {
                 "Auto-compressed $compressedCount new file(s)."

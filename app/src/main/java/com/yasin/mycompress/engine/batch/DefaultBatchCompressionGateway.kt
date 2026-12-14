@@ -214,6 +214,7 @@ class DefaultBatchCompressionGateway(
         settings: CompressSettings
     ) {
         activeBatchJob?.cancel()
+        com.yasin.mycompress.service.CompressForegroundService.start(context)
         isPaused.value = false
         isBatchCancelledFlag = false
 
@@ -327,6 +328,7 @@ class DefaultBatchCompressionGateway(
 
                 CrashReporter.updateAction("idle")
                 publishSnapshot(BatchRunState.COMPLETED, force = true)
+                com.yasin.mycompress.service.CompressForegroundService.stop(context)
 
                 if (pendingMediaDeleteUris.isNotEmpty()) {
                     safeFileReplacer.buildMediaStoreDeleteConsentSender(pendingMediaDeleteUris)
@@ -372,6 +374,7 @@ class DefaultBatchCompressionGateway(
                     }
                 }
                 publishSnapshot(BatchRunState.COMPLETED, force = true)
+                com.yasin.mycompress.service.CompressForegroundService.stop(context)
             }
         }
     }

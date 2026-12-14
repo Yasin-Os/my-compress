@@ -990,7 +990,7 @@ private fun AutoCompressLiveStrip(folderName: String, isScanning: Boolean) {
             modifier = Modifier.size(width = 64.dp, height = 30.dp)
         ) {
             // folder body squeezing between two arrows
-            val squeeze = 0.5f + 0.5f * kotlin.math.sin(t * 6.28318f)
+            val squeeze = 0.5f + 0.5f * kotlin.math.sin(t * 6.28318f).toFloat()
             val folderW = size.width * (0.62f - 0.20f * squeeze)
             val folderH = size.height * 0.72f
             val left = (size.width - folderW) / 2f
@@ -1063,7 +1063,7 @@ private fun AutoCompressLiveStrip(folderName: String, isScanning: Boolean) {
                 val fill = if (isScanning) {
                     (t * 1.4f) % 1f
                 } else {
-                    0.25f + 0.20f * (0.5f + 0.5f * kotlin.math.sin(t * 6.28318f))
+                    0.25f + 0.20f * (0.5f + 0.5f * kotlin.math.sin(t * 6.28318f).toFloat())
                 }
                 drawRoundRect(
                     color = primary,

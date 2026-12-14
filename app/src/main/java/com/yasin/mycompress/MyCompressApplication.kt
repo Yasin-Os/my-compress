@@ -97,6 +97,7 @@ class MyCompressApplication : Application() {
     override fun onCreate() {
         CrashReporter.install(this)
         super.onCreate()
+        trashGateway.ensurePublicTrashFolder()
 
         appInitScope.launch {
             settingsGateway.prewarmThemeSnapshot()

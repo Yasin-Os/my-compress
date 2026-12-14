@@ -101,6 +101,10 @@ class DefaultAutoCompressGateway(
                     addedAtMillis = System.currentTimeMillis()
                 )
             dao.upsertWatchedFolder(folderEntity)
+            // Re-adding a folder = rescan it from scratch
+            if (existing != null && compressExistingNow) {
+                dao.deleteSeenFilesForFolder(folderEntity.id)
+            }
 
             // Enforce the "only-new-files" rule: snapshot all files already inside this folder as seen
             if (!compressExistingNow && existing == null && rootDoc != null) {
@@ -181,7 +185,9 @@ class DefaultAutoCompressGateway(
                     var folderCompressed = 0
                     var folderSaved = 0L
 
+                    var processedThisPass = 0
                     for (doc in currentDocs) {
+                        if (processedThisPass >= 40) break
                         val seenEntity = buildSeenEntity(folder.id, doc)
                         if (seenEntity.compositeKey in seenKeys) continue
                         if (isTransientInFlightFile(seenEntity.fileName, seenEntity.sizeBytes)) continue
@@ -202,11 +208,27 @@ class DefaultAutoCompressGateway(
                             continue
                         }
 
-                        val outcomeItem = batchGateway.compressSingleItemHeadless(
+                        processedThisPass++
+                        var outcomeItem = batchGateway.compressSingleItemHeadless(
                             item = item,
                             options = options,
                             settings = settings
                         )
+                        // High quality (e.g. Q95) often cannot shrink a photo.
+                        // Retry lower until it actually gets smaller.
+                        if (outcomeItem.status != FileJobStatus.DONE &&
+                            item.kind == MediaKind.IMAGE
+                        ) {
+                            for (retryQuality in listOf(82, 70, 58)) {
+                                if (retryQuality >= options.quality) continue
+                                outcomeItem = batchGateway.compressSingleItemHeadless(
+                                    item = item,
+                                    options = options.copy(quality = retryQuality),
+                                    settings = settings
+                                )
+                                if (outcomeItem.status == FileJobStatus.DONE) break
+                            }
+                        }
 
                         if (outcomeItem.status == FileJobStatus.DONE) {
                             folderCompressed++
@@ -215,9 +237,11 @@ class DefaultAutoCompressGateway(
                             totalSavedBytesInPass += outcomeItem.savedBytes
                         }
 
-                        // Record processed file so it is never re-compressed
-                        newlySeenToPersist.add(seenEntity)
-                        seenKeys.add(seenEntity.compositeKey)
+                        // Failed files stay unseen so the next scan retries them
+                        if (outcomeItem.status != FileJobStatus.FAILED) {
+                            newlySeenToPersist.add(seenEntity)
+                            seenKeys.add(seenEntity.compositeKey)
+                        }
                     }
 
                     if (newlySeenToPersist.isNotEmpty()) {

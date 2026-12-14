@@ -60,6 +60,7 @@ enum class VideoQualityPreset(
     HIGH("High", 5_600, 0.64f, "Sharp detail"),
     BALANCED("Balanced", 4_000, 0.50f, "Recommended"),
     SMALL("Small", 2_000, 0.36f, "Max space saved"),
+    TURBO("Turbo", 1_600, 0.28f, "720p · fastest"),
     CUSTOM("Custom", 4_000, 0.92f, "Custom bitrate")
 }
 

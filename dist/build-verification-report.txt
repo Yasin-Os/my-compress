@@ -1,40 +1,40 @@
-=== My Compressor v1.3.0 Build Verification ===
--rw-r--r-- 1 runner runner 3.1M Dec 14 02:11 app/build/outputs/apk/release/app-arm64-v8a-release.apk
--rw-r--r-- 1 runner runner 2.9M Dec 14 02:11 app/build/outputs/apk/release/app-armeabi-v7a-release.apk
--rw-r--r-- 1 runner runner 3.4M Dec 14 02:11 app/build/outputs/apk/release/app-x86_64-release.apk
-396465afd3139cc90b45bb654602e06e5c3ba17f47043b08f5e591ce01aba518  dist/my-compress-v1.3.0-arm64-v8a.apk
+=== My Compressor v1.4.0 Build Verification ===
+-rw-r--r-- 1 runner runner 3.1M Dec 14 02:58 app/build/outputs/apk/release/app-arm64-v8a-release.apk
+-rw-r--r-- 1 runner runner 2.9M Dec 14 02:58 app/build/outputs/apk/release/app-armeabi-v7a-release.apk
+-rw-r--r-- 1 runner runner 3.4M Dec 14 02:58 app/build/outputs/apk/release/app-x86_64-release.apk
+c7596e9ad136cffa647842dc9d0c75940c1149f0d0691a6dc6319cabc6492173  dist/my-compress-v1.4.0-arm64-v8a.apk
 
-=== APK Size Progression (v0.1 -> v0.2 -> v0.3 -> v0.4.0 -> v0.5.0 -> v0.6.0 -> v1.3.0 arm64-v8a) ===
+=== APK Size Progression (v0.1 -> v0.2 -> v0.3 -> v0.4.0 -> v0.5.0 -> v0.6.0 -> v1.4.0 arm64-v8a) ===
 v0.1 universal debug APK  : 14,695,114 B (14.01 MB)
 v0.2 arm64-v8a debug APK  : 5,195,971 B (4.96 MB)
 v0.3 arm64-v8a debug APK  : 5,245,123 B (5.00 MB)
 v0.4.0 arm64-v8a debug APK: 5,294,984 B (5.05 MB)
 v0.5.0 arm64-v8a release  : 3,095,002 B (2.95 MB)
 v0.6.0 arm64-v8a release  : 3,130,758 B (2.99 MB)
-v1.3.0 arm64-v8a release  : 3,163,526 B (3.02 MB)
+v1.4.0 arm64-v8a release  : 3,163,526 B (3.02 MB)
 Delta vs v0.6.0           : +32,768 B (+32.0 KB)
 
-=== v1.3.0 APK Entry Breakdown (Compressed in ZIP / Uncompressed) ===
-  dex           :  2,140,967 B ( 2090.8 KB) | uncomp  4,645,304 B
+=== v1.4.0 APK Entry Breakdown (Compressed in ZIP / Uncompressed) ===
+  dex           :  2,143,982 B ( 2093.7 KB) | uncomp  4,651,284 B
   native_so     :    895,096 B (  874.1 KB) | uncomp    895,096 B
   res_arsc      :     29,960 B (   29.3 KB) | uncomp     42,135 B
-  baseline_prof :      4,855 B (    4.7 KB) | uncomp      4,855 B
+  baseline_prof :      4,846 B (    4.7 KB) | uncomp      4,846 B
   meta_inf      :        268 B (    0.3 KB) | uncomp        282 B
-  other         :     41,571 B (   40.6 KB) | uncomp    122,231 B
+  other         :     41,570 B (   40.6 KB) | uncomp    122,231 B
 
-=== R8 Full-Mode DEX Comparison (v0.6.0 vs v1.3.0 Release) ===
+=== R8 Full-Mode DEX Comparison (v0.6.0 vs v1.4.0 Release) ===
   v0.6.0 total DEX   : 4,616,924 B | classes=4,742 | methods=25,745 | fields=18,210 | strings=31,055
-  v1.3.0 total DEX   : 4,645,304 B | classes=4,759 | methods=25,836 | fields=18,291 | strings=31,197
+  v1.4.0 total DEX   : 4,651,284 B | classes=4,763 | methods=25,846 | fields=18,312 | strings=31,222
 
 === Compiled ART Baseline Profile Entries ===
-  assets/dexopt/baseline.prof: zip=4,448 B, raw=4,448 B
+  assets/dexopt/baseline.prof: zip=4,439 B, raw=4,439 B
   assets/dexopt/baseline.profm: zip=407 B, raw=407 B
 
 === Compose Compiler Stability & Skippability Metrics ===
-  skippableComposables    : 248
-  restartableComposables  : 366
+  skippableComposables    : 249
+  restartableComposables  : 367
   readonlyComposables     : 0
-  totalComposables        : 366
+  totalComposables        : 367
 
 === Native .so Libraries (arm64-v8a) ===
   lib/arm64-v8a/libandroidx.graphics.path.so: zip=10,096 B (9.9 KB), raw=10,096 B (9.9 KB)
@@ -61,7 +61,7 @@ permission: com.yasin.mycompress.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
 uses-permission: name='com.yasin.mycompress.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
 
 === Identity, Self-Update Permission & Host Isolation Audit ===
-VERIFIED IDENTITY: package=com.yasin.mycompress, label='My Compressor', versionCode=13, versionName=1.3.0, debuggable=false.
+VERIFIED IDENTITY: package=com.yasin.mycompress, label='My Compressor', versionCode=14, versionName=1.4.0, debuggable=false.
 VERIFIED PERMISSIONS: INTERNET, ACCESS_NETWORK_STATE, REQUEST_INSTALL_PACKAGES present; zero unexpected/radio/ad permissions.
 VERIFIED UPDATE HOST ALLOWLIST: ['raw.githubusercontent.com'] (3 source occurrence(s)).
   app/src/main/java/com/yasin/mycompress/engine/update/AppUpdateManager.kt:29 -> https://raw.githubusercontent.com
@@ -73,36 +73,3 @@ VERIFIED UPDATE HOST ALLOWLIST: ['raw.githubusercontent.com'] (3 source occurren
   LOAD           0x000000 0x0000000000000000 0x0000000000000000 0x042b50 0x042b50 R E 0x4000
   LOAD           0x042b50 0x0000000000046b50 0x0000000000046b50 0x000890 0x000890 RW  0x4000
   LOAD           0x0433e0 0x000000000004b3e0 0x000000000004b3e0 0x000110 0x000158 RW  0x4000
-
-=== Unit Tests & Benchmark Throughput ===
-MyCompressEngineSafetyTest > liveSavingsEstimator_scalesAcrossPresetsVideoBitrateAndDuplicates PASSED
-MyCompressEngineSafetyTest > settingsPersistenceAndBackupJson_persistThemeModeAccentPaletteAndV03Preferences PASSED
-MyCompressEngineSafetyTest > dualBenchmarkMode_reportsSeparateMozJpegAndTurboMbPerSec STANDARD_OUT
-    BENCHMARK_RESULT: mozjpeg=30.81 MB/s (saved=49.6%, 536 ms) | turbo=42.79 MB/s (saved=49.6%, 386 ms)
-MyCompressEngineSafetyTest > dualBenchmarkMode_reportsSeparateMozJpegAndTurboMbPerSec PASSED
-MyCompressEngineSafetyTest > v06SettingsPersistence_persistsVideoPresetsCodecResolutionTargetPhotoSizeAndEmptyTrash PASSED
-MyCompressEngineSafetyTest > trashAutoPurge_cleansItemsAfter7Days PASSED
-MyCompressEngineSafetyTest > customThemeBuilder_persistsCustomPrimaryAndSurfaceTintAcrossDataStoreBackupAndWarmCache PASSED
-MyCompressEngineSafetyTest > crashReporterDuplicateDetectionAndCorruptInput_neverCrash PASSED
-MyCompressEngineSafetyTest > failedVerification_keepsOriginalByteIdentical PASSED
-MyCompressEngineSafetyTest > customThemeGenerator_guaranteesReadableContrastAcrossExtremeColorsInLightAndDarkModes PASSED
-MyCompressEngineSafetyTest > appRenameAndBuildIdentity_reportsMyCompressorVersion130AndPreservesPackageName PASSED
-MyCompressEngineSafetyTest > liveCompressionProgress_reportsSmoothFractionalOverallAndPerFilePercentagesWithoutJumps PASSED
-MyCompressEngineSafetyTest > updateVersionComparisonAndDismissState_onlyFlagsStrictlyNewerVersions PASSED
-MyCompressEngineSafetyTest > videoEngine_4kDownscaleAndSmallClipSourceBitrateCap_preventVideoBloat PASSED
-MyCompressEngineSafetyTest > updateApkDownload_sha256MismatchDeletesFileAndNeverStages_matchingSha256Verifies PASSED
-MyCompressEngineSafetyTest > updateGateway_whenToggleOff_makesZeroNetworkCalls PASSED
-MyCompressEngineSafetyTest > latestJsonParserAndHostAllowlist_parsesValidManifestAndRejectsDisallowedEndpoints PASSED
-MyCompressEngineSafetyTest > imageQ85Batch_reEncodesAndVerifiesWithZeroLostOriginals PASSED
-MyCompressEngineSafetyTest > hundredTwentyTwoSampleJpgsAtQ85_autoTransferIntoCompressedPhotosFolderWithZeroFailures STANDARD_OUT
-    BATCH_122_Q85_RESULT: count=122, failures=0, compressedPhotosOutputs=122, orig=30357626 B, compressed=16038242 B, ratio=0.53
-MyCompressEngineSafetyTest > hundredTwentyTwoSampleJpgsAtQ85_autoTransferIntoCompressedPhotosFolderWithZeroFailures PASSED
-MyCompressEngineSafetyTest > v07QualityResolutionAutoLink_roundTripsAllResolutionsAndScalesLiveSavingsMonotonically PASSED
-MyCompressEngineSafetyTest > lazyCollisionFileInspection_skipsDiskReadsOnUniqueSizesAndDetectsExactDuplicates STANDARD_OUT
-    INSPECT_122_BENCHMARK: files=122, elapsed=15.71 ms, zeroDiskFingerprintReads=120
-MyCompressEngineSafetyTest > lazyCollisionFileInspection_skipsDiskReadsOnUniqueSizesAndDetectsExactDuplicates PASSED
-MyCompressEngineSafetyTest > hardcodedNetworkHostsInAppSource_restrictedSolelyToRawGithubUserContent PASSED
-MyCompressEngineSafetyTest > biggerOrEqualOutput_acrossVideoPhotoAndArchive_isSkippedWithAlreadySmallAndZeroTrash PASSED
-MyCompressEngineSafetyTest > photoAndVideoPerOptionSavingsPreview_monotonicAcrossPresetsSliderResolutionCodecAndMediaSamples PASSED
-MyCompressEngineSafetyTest > zstdSingleAndTarZstd_autoTransfersToSelfCreatedCompressedArchivesFolderAndRestoresTrash PASSED
-BUILD SUCCESSFUL in 55s

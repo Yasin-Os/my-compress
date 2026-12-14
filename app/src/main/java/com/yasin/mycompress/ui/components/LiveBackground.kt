@@ -207,7 +207,7 @@ fun LiveLandingBackground(
                 center = center
             )
             drawCircle(
-                color = Color.White.copy(alpha = orb.alpha * 1.2f),
+                color = Color.White.copy(alpha = orb.alpha * 0.55f),
                 radius = radius,
                 center = center,
                 style = androidx.compose.ui.graphics.drawscope.Stroke(

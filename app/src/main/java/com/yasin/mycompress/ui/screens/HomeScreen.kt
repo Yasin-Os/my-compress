@@ -165,6 +165,16 @@ fun HomeScreen(
                 )
             }
 
+            // 5. Auto-Compress live status (is it working?)
+            item(key = "auto_status_card", contentType = "auto_status_card") {
+                AutoCompressHomeCard(
+                    watchedFolders = state.watchedFolders,
+                    isAutoScanRunning = state.isAutoScanRunning,
+                    onAddAutoFolder = onAddAutoCompressFolder,
+                    onScanAutoNow = onRunAutoScanNow
+                )
+            }
+
             // 6. Dual-Engine Speed Benchmark Card (zero-waste compact row, expands with results)
             item(key = "speed_benchmark_section", contentType = "benchmark_card") {
                 SpeedBenchmarkHomeCard(
@@ -814,11 +824,25 @@ private fun AutoCompressHomeCard(
     val activeFolders = remember(watchedFolders) {
         watchedFolders.filter { it.enabled }
     }
-    val subtitle = if (activeFolders.isEmpty()) {
-        "Watch folders for new media in background"
+    val subtitle = if (isAutoScanRunning) {
+        "Scanning now…"
+    } else if (activeFolders.isEmpty()) {
+        "OFF · tap + Folder to start auto-compress"
     } else {
         val totalAutoSaved = FormatUtils.formatCompactMb(activeFolders.sumOf { it.totalSavedBytes })
-        "${activeFolders.size} active · ${activeFolders.first().displayName} (−$totalAutoSaved)"
+        val autoCount = activeFolders.sumOf { it.autoCompressedCount }
+        val lastScan = activeFolders.mapNotNull { it.lastScanEpochMillis }.maxOrNull()
+        val lastText = if (lastScan == null) {
+            "not scanned yet"
+        } else {
+            val mins = ((System.currentTimeMillis() - lastScan) / 60000L).coerceAtLeast(0L)
+            when {
+                mins < 1L -> "scanned just now"
+                mins < 60L -> "scanned ${mins}m ago"
+                else -> "scanned ${mins / 60L}h ago"
+            }
+        }
+        "ON · ${activeFolders.size} folder(s) · $autoCount auto-compressed (−$totalAutoSaved) · $lastText"
     }
 
     Surface(

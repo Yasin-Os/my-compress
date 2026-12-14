@@ -250,6 +250,9 @@ class VideoCompressionEngine(
             .setEffects(Effects(emptyList(), videoEffects))
             .build()
 
+        // Media3 Transformer needs a Looper thread; auto-scan runs on IO
+        // and would hang forever without callbacks. Always run on Main.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
         suspendCancellableCoroutine<ExportResult> { cont ->
             var progressJob: kotlinx.coroutines.Job? = null
             val listener = object : Transformer.Listener {
@@ -304,6 +307,7 @@ class VideoCompressionEngine(
                 runCatching { transformer.cancel() }
                 runCatching { tempOutputFile.delete() }
             }
+        }
         }
     }
 

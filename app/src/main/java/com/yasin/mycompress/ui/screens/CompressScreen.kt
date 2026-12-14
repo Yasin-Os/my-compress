@@ -95,6 +95,7 @@ fun CompressScreen(
     onToggleKeepExif: (Boolean) -> Unit,
     onToggleSkipDuplicates: (Boolean) -> Unit,
     onSelectArchiveFormat: (ArchiveFormat) -> Unit,
+    onArchiveLevelChange: (Int) -> Unit = {},
     onStartBatch: () -> Unit,
     onPauseBatch: () -> Unit,
     onResumeBatch: () -> Unit,
@@ -447,6 +448,26 @@ fun CompressScreen(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            Text(
+                                text = "Document Quality",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "Level ${state.jobOptions.archiveZstdLevel}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    modifier = Modifier.width(64.dp)
+                                )
+                                Slider(
+                                    value = state.jobOptions.archiveZstdLevel.toFloat(),
+                                    onValueChange = { onArchiveLevelChange(it.toInt()) },
+                                    valueRange = 1f..19f,
+                                    steps = 17,
+                                    enabled = controlsEditable,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                             CompactSegmentedRow(
                                 options = ArchiveFormat.entries.map { it.label },
                                 selectedIndex = ArchiveFormat.entries.indexOf(state.jobOptions.archiveFormat).coerceAtLeast(0),

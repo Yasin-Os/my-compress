@@ -34,6 +34,7 @@ object AppUpdateParser {
     const val ALLOWED_PATH_PREFIX = "/Yasin-Os/my-compress-releases/"
     const val LATEST_JSON_URL =
         "https://raw.githubusercontent.com/Yasin-Os/my-compress-releases/main/latest.json"
+    const val LATEST_JSON_FALLBACK_URL = "https://my-compressor.asf.run/latest.json"
 
     private val SHA256_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
 
@@ -129,8 +130,12 @@ class DefaultAppUpdateGateway(
             }
 
             try {
-                val safeUrl = AppUpdateParser.validateAllowedUpdateUrl(AppUpdateParser.LATEST_JSON_URL)
-                val body = fetchManifestText(safeUrl)
+                val body = runCatching {
+                    fetchManifestText(
+                        AppUpdateParser.validateAllowedUpdateUrl(AppUpdateParser.LATEST_JSON_URL))
+                }.getOrElse {
+                    fetchManifestText(AppUpdateParser.LATEST_JSON_FALLBACK_URL)
+                }
                 val release = AppUpdateParser.parseLatestJson(body)
                 if (AppUpdateParser.isUpdateAvailable(installedVersionCode, release)) {
                     UpdateCheckOutcome.UpdateAvailable(release)

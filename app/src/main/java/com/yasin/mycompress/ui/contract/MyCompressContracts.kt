@@ -1020,9 +1020,7 @@ data class MyCompressUiState(
         get() {
             if (!settings.checkUpdatesEnabled) return null
             val candidate = update.availableUpdate ?: return null
-            return if (candidate.versionCode > update.installedVersionCode &&
-                candidate.versionCode > settings.dismissedUpdateVersionCode
-            ) {
+            return if (candidate.versionCode > update.installedVersionCode) {
                 candidate
             } else {
                 null

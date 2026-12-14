@@ -243,16 +243,15 @@ fun LiveLandingBackground(
 /** Full-screen confetti celebration shown after a batch finishes compressing. */
 @Composable
 fun ConfettiCelebration(modifier: Modifier = Modifier) {
-    val transition = rememberInfiniteTransition(label = "confetti")
-    val t by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 4200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "confettiT"
-    )
+    // One single run, never repeats
+    val anim = remember { androidx.compose.animation.core.Animatable(0f) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        anim.animateTo(
+            1f,
+            animationSpec = tween(durationMillis = 4200, easing = LinearEasing)
+        )
+    }
+    val t = anim.value
     val pieces = remember {
         val rnd = Random(7)
         val colors = listOf(
@@ -276,16 +275,16 @@ fun ConfettiCelebration(modifier: Modifier = Modifier) {
         pieces.forEach { piece ->
             val local = ((t - piece.delay) * piece.speed).coerceIn(0f, 1.2f)
             if (local <= 0f || local >= 1.15f) return@forEach
-            // Burst from screen center first, then rain down
+            // Spread out from the top box, then rain down
             val burst = (local / 0.22f).coerceIn(0f, 1f)
             val easeOut = 1f - (1f - burst) * (1f - burst)
-            val fallY = -0.05f + local * 1.15f
+            val fallY = 0.06f + local * 1.05f
             val y = if (burst < 1f) {
-                0.42f + (fallY - 0.42f) * easeOut * 0.35f
+                0.06f + (fallY - 0.06f) * easeOut * 0.30f
             } else {
                 fallY
             }
-            val x = 0.5f + (piece.x - 0.5f) * (0.25f + 0.75f * easeOut) +
+            val x = 0.5f + (piece.x - 0.5f) * (0.15f + 0.85f * easeOut) +
                 sin(local * 9f + piece.swayPhase) * 0.02f
             val alpha = if (local > 0.9f) (1.15f - local) / 0.25f else 1f
             val center = Offset(x * size.width, y * size.height)

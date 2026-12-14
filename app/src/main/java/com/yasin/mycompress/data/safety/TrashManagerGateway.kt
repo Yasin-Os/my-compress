@@ -82,7 +82,24 @@ class TrashManagerGateway(
             expiresAtMillis = now + RETENTION_MILLIS
         )
         dao.insertTrashEntry(entity)
+        // Visible copy in Download/Compressed/Trash (his separate trash folder)
+        runCatching { copyToPublicTrashFolder(destFile, originalName, mimeType) }
         entity
+    }
+
+
+    private fun copyToPublicTrashFolder(src: File, displayName: String, mimeType: String) {
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mimeType)
+            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                android.os.Environment.DIRECTORY_DOWNLOADS + "/Compressed/Trash")
+        }
+        val uri = context.contentResolver.insert(
+            android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
+        context.contentResolver.openOutputStream(uri)?.use { out ->
+            src.inputStream().use { it.copyTo(out) }
+        }
     }
 
     override suspend fun restoreFromTrash(trashItemId: String): Boolean = withContext(Dispatchers.IO) {

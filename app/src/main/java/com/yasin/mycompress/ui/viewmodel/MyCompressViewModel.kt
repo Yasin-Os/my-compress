@@ -117,7 +117,11 @@ class MyCompressViewModel(
             runCatching { trashGateway.purgeExpiredTrash() }
             refreshMediaSamples()
             // Catch files moved into watched folders while the app was closed
-            runCatching { autoCompressGateway.runImmediateScan() }
+            val autoCount = runCatching { autoCompressGateway.runImmediateScan() }
+                .getOrDefault(0)
+            if (autoCount > 0) {
+                _uiState.update { it.copy(autoConfettiCount = it.autoConfettiCount + 1) }
+            }
         }
     }
 
@@ -796,7 +800,7 @@ class MyCompressViewModel(
         }
     }
 
-    fun runAutoCompressScanNow() {
+    fun runAutoCompressScanNow(silent: Boolean = false) {
         if (_uiState.value.isAutoScanRunning) return
         viewModelScope.launch(vmErrorHandler) {
             _uiState.update { it.copy(isAutoScanRunning = true) }
@@ -808,12 +812,17 @@ class MyCompressViewModel(
                 _uiState.update { it.copy(isAutoScanRunning = false) }
             }
             refreshStorageStats()
+            if (compressedCount > 0) {
+                _uiState.update { it.copy(autoConfettiCount = it.autoConfettiCount + 1) }
+            }
             val msg = if (compressedCount > 0) {
                 "Auto-compressed $compressedCount new file(s)."
             } else {
                 "No new files found in watched folders."
             }
-            _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage(msg))
+            if (!silent || compressedCount > 0) {
+                _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage(msg))
+            }
         }
     }
 

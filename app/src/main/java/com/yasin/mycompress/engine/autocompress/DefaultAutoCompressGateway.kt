@@ -153,14 +153,17 @@ class DefaultAutoCompressGateway(
         Unit
     }
 
-    override suspend fun runImmediateScan(): Int = scanAllEnabledFolders()
+    override suspend fun runImmediateScan(onFileDetected: ((String) -> Unit)?): Int =
+        scanAllEnabledFolders(onFileDetected)
 
     /**
      * Scans all enabled target folders for NEW files not yet recorded in `watched_folder_seen_files`,
      * compresses each new file with the user's default settings into `<base>/MyCompress/<Category>/`,
      * backs up originals per the 7-day Trash policy, and posts a quiet summary notification.
      */
-    suspend fun scanAllEnabledFolders(): Int = withContext(Dispatchers.IO) {
+    suspend fun scanAllEnabledFolders(
+        onFileDetected: ((String) -> Unit)? = null
+    ): Int = withContext(Dispatchers.IO) {
         scanMutex.withLock {
             try {
                 val enabledFolders = dao.getEnabledWatchedFolders()
@@ -209,6 +212,8 @@ class DefaultAutoCompressGateway(
                         }
 
                         processedThisPass++
+                        // Animation starts only now: a new file was actually detected
+                        onFileDetected?.invoke(item.name)
                         var outcomeItem = batchGateway.compressSingleItemHeadless(
                             item = item,
                             options = options,
@@ -235,6 +240,28 @@ class DefaultAutoCompressGateway(
                             folderSaved += outcomeItem.savedBytes
                             totalCompressedInPass++
                             totalSavedBytesInPass += outcomeItem.savedBytes
+                        }
+
+                        // Video that did not shrink: step the preset down and retry,
+                        // same idea as the photo quality ladder above
+                        if (outcomeItem.status != FileJobStatus.DONE &&
+                            item.kind == MediaKind.VIDEO
+                        ) {
+                            val ladder = listOf(
+                                com.yasin.mycompress.ui.contract.VideoQualityPreset.BALANCED,
+                                com.yasin.mycompress.ui.contract.VideoQualityPreset.SMALL
+                            ).filter { it.maxSourceFraction < options.videoPreset.maxSourceFraction }
+                            for (retryPreset in ladder) {
+                                outcomeItem = batchGateway.compressSingleItemHeadless(
+                                    item = item,
+                                    options = options.copy(
+                                        videoPreset = retryPreset,
+                                        customVideoBitrateKbps = null
+                                    ),
+                                    settings = settings
+                                )
+                                if (outcomeItem.status == FileJobStatus.DONE) break
+                            }
                         }
 
                         // Failed files stay unseen so the next scan retries them

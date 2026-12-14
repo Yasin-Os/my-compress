@@ -340,6 +340,7 @@ fun MyCompressNavHost(
                             onToggleKeepExif = viewModel::setJobKeepExif,
                             onToggleSkipDuplicates = viewModel::setJobSkipDuplicates,
                             onSelectArchiveFormat = viewModel::setJobArchiveFormat,
+                            onArchiveLevelChange = viewModel::updateArchiveLevel,
                             onStartBatch = viewModel::startBatch,
                             onPauseBatch = viewModel::pauseBatch,
                             onResumeBatch = viewModel::resumeBatch,

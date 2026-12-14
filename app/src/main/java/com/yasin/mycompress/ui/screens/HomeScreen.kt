@@ -399,7 +399,7 @@ private fun CompactStatsHeaderCard(
                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.11f)
                 ) {
                     Text(
-                        text = "${savedTotals.totalCompressedFiles} files",
+                        text = if (savedTotals.totalCompressedFiles == 1) "1 file" else "${savedTotals.totalCompressedFiles} files",
                         style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -429,16 +429,10 @@ private fun CompactStatsHeaderCard(
                     modifier = Modifier.weight(1f)
                 )
                 StatChip(
-                    label = "Documents",
+                    label = "Docs",
                     onClick = { selectedKind = com.yasin.mycompress.ui.contract.MediaKind.ARCHIVE_CANDIDATE },
                     value = "${savedTotals.documentCount}",
                     icon = MyCompressIcons.ArchiveFile,
-                    modifier = Modifier.weight(1f)
-                )
-                StatChip(
-                    label = "Saved",
-                    value = savedStr,
-                    icon = MyCompressIcons.SqueezedFileLogo,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -605,9 +599,9 @@ private fun PrimaryActionCard(
                     .weight(1f)
                     .height(44.dp)
             ) {
-                Icon(MyCompressIcons.Folder, contentDescription = null, modifier = Modifier.size(17.dp))
+                Icon(MyCompressIcons.ArchiveFile, contentDescription = null, modifier = Modifier.size(17.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Folder")
+                Text("Files")
             }
             FilledTonalButton(
                 onClick = onAddAutoCompressFolder,
@@ -617,7 +611,7 @@ private fun PrimaryActionCard(
                     .weight(1f)
                     .height(44.dp)
             ) {
-                Icon(MyCompressIcons.ArchiveFile, contentDescription = null, modifier = Modifier.size(17.dp))
+                Icon(MyCompressIcons.Folder, contentDescription = null, modifier = Modifier.size(17.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Auto-Compress")
             }

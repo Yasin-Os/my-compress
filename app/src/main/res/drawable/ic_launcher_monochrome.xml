@@ -1,42 +1,9 @@
-<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-
-    <!-- Monochrome outline of the smooth Bezier hourglass-squeezed file for Android 13+ themed icons -->
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M38.5,26 L62,26 L74,38 C74,43.5 65.5,47.5 65.5,54 C65.5,60.5 74,65.5 74,77.5 C74,80.2 72.2,82 69.5,82 L38.5,82 C35.8,82 34,80.2 34,77.5 C34,65.5 42.5,60.5 42.5,54 C42.5,47.5 34,43.5 34,30.5 C34,27.8 35.8,26 38.5,26 Z"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:strokeWidth="3.6" />
-
-    <!-- Folded top-right corner -->
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M62,26.5 L62,34.5 C62,36.4 63.6,38 65.5,38 L73.5,38"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:strokeWidth="3.2" />
-
-    <!-- Internal pinched compression bars -->
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M43,43.5 L65,43.5 M48.5,54 L59.5,54 M43,64.5 L65,64.5"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeLineCap="round"
-        android:strokeWidth="2.8" />
-
-    <!-- Dual inward press chevrons -->
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M30,48 L36,54 L30,60 M24.5,50 L28.5,54 L24.5,58 M78,48 L72,54 L78,60 M83.5,50 L79.5,54 L83.5,58"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:strokeWidth="3.2" />
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+  <path android:pathData="M36,32.5L54,42.5L72,32.5M36,75.5L54,65.5L72,75.5"
+      android:strokeColor="#FF000000" android:strokeWidth="9"
+      android:strokeLineCap="round" android:strokeLineJoin="round"/>
+  <path android:fillColor="#FF000000"
+      android:pathData="M33,50H75A4,4 0,0 1,75 58H33A4,4 0,0 1,33 50Z"/>
 </vector>

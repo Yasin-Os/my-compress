@@ -693,16 +693,11 @@ class DefaultBatchCompressionGateway(
         onItemProgress: ((Int) -> Unit)?
     ): CompressFileItem {
         val plan = archiveEngine.buildSingleFilePlan(item.name, options.archiveFormat)
-        // Documents (PDF/DOCX/...) are internally compressed already; use max zstd
-        // strength so they actually shrink instead of hitting the no-gain gate.
+        // Respect the user's Document Quality slider exactly. Forcing level 19
+        // here made documents spin for a long time and silently ignored both
+        // the slider and the auto-compress level cap.
         val docExt = item.name.substringAfterLast('.', "").lowercase(java.util.Locale.US)
-        val effectiveZstdLevel = if (
-            docExt in DOCUMENT_EXTS && item.originalSizeBytes in 1..(100L * 1024 * 1024)
-        ) {
-            maxOf(options.archiveZstdLevel, 19)
-        } else {
-            options.archiveZstdLevel
-        }
+        val effectiveZstdLevel = options.archiveZstdLevel.coerceIn(1, 19)
         val isPdf = docExt == "pdf"
         val tempFile = safeFileReplacer.createStagingTempFile(
             if (isPdf) ".pdf" else plan.tempSuffix

@@ -1,40 +1,40 @@
-=== My Compressor v1.8.0 Build Verification ===
--rw-r--r-- 1 runner runner 3.1M Dec 14 11:10 app/build/outputs/apk/release/app-arm64-v8a-release.apk
--rw-r--r-- 1 runner runner 2.9M Dec 14 11:10 app/build/outputs/apk/release/app-armeabi-v7a-release.apk
--rw-r--r-- 1 runner runner 3.4M Dec 14 11:10 app/build/outputs/apk/release/app-x86_64-release.apk
-b1adab208b6b6f2a18b5290b94471b1bdebac16e095ad27d1d46f81f68d8d560  dist/my-compress-v1.8.0-arm64-v8a.apk
+=== My Compressor v1.9.0 Build Verification ===
+-rw-r--r-- 1 runner runner 3.1M Dec 14 11:50 app/build/outputs/apk/release/app-arm64-v8a-release.apk
+-rw-r--r-- 1 runner runner 2.9M Dec 14 11:50 app/build/outputs/apk/release/app-armeabi-v7a-release.apk
+-rw-r--r-- 1 runner runner 3.4M Dec 14 11:50 app/build/outputs/apk/release/app-x86_64-release.apk
+2bec93fedec939539d10a4da1a07e1592c4105b0a918bd2c1fb0ce4fa75dc0b7  dist/my-compress-v1.9.0-arm64-v8a.apk
 
-=== APK Size Progression (v0.1 -> v0.2 -> v0.3 -> v0.4.0 -> v0.5.0 -> v0.6.0 -> v1.8.0 arm64-v8a) ===
+=== APK Size Progression (v0.1 -> v0.2 -> v0.3 -> v0.4.0 -> v0.5.0 -> v0.6.0 -> v1.9.0 arm64-v8a) ===
 v0.1 universal debug APK  : 14,695,114 B (14.01 MB)
 v0.2 arm64-v8a debug APK  : 5,195,971 B (4.96 MB)
 v0.3 arm64-v8a debug APK  : 5,245,123 B (5.00 MB)
 v0.4.0 arm64-v8a debug APK: 5,294,984 B (5.05 MB)
 v0.5.0 arm64-v8a release  : 3,095,002 B (2.95 MB)
 v0.6.0 arm64-v8a release  : 3,130,758 B (2.99 MB)
-v1.8.0 arm64-v8a release  : 3,165,026 B (3.02 MB)
-Delta vs v0.6.0           : +34,268 B (+33.5 KB)
+v1.9.0 arm64-v8a release  : 3,161,946 B (3.02 MB)
+Delta vs v0.6.0           : +31,188 B (+30.5 KB)
 
-=== v1.8.0 APK Entry Breakdown (Compressed in ZIP / Uncompressed) ===
-  dex           :  2,144,096 B ( 2093.8 KB) | uncomp  4,644,920 B
+=== v1.9.0 APK Entry Breakdown (Compressed in ZIP / Uncompressed) ===
+  dex           :  2,142,872 B ( 2092.6 KB) | uncomp  4,643,084 B
   native_so     :    895,096 B (  874.1 KB) | uncomp    895,096 B
-  res_arsc      :     31,073 B (   30.3 KB) | uncomp     43,731 B
-  baseline_prof :      4,834 B (    4.7 KB) | uncomp      4,834 B
-  meta_inf      :        268 B (    0.3 KB) | uncomp        282 B
-  other         :     41,570 B (   40.6 KB) | uncomp    122,231 B
+  res_arsc      :     28,661 B (   28.0 KB) | uncomp     40,155 B
+  baseline_prof :      4,852 B (    4.7 KB) | uncomp      4,852 B
+  meta_inf      :        269 B (    0.3 KB) | uncomp        282 B
+  other         :     41,571 B (   40.6 KB) | uncomp    122,231 B
 
-=== R8 Full-Mode DEX Comparison (v0.6.0 vs v1.8.0 Release) ===
+=== R8 Full-Mode DEX Comparison (v0.6.0 vs v1.9.0 Release) ===
   v0.6.0 total DEX   : 4,616,924 B | classes=4,742 | methods=25,745 | fields=18,210 | strings=31,055
-  v1.8.0 total DEX   : 4,644,920 B | classes=4,740 | methods=25,766 | fields=18,238 | strings=31,207
+  v1.9.0 total DEX   : 4,643,084 B | classes=4,738 | methods=25,763 | fields=18,232 | strings=31,197
 
 === Compiled ART Baseline Profile Entries ===
-  assets/dexopt/baseline.prof: zip=4,427 B, raw=4,427 B
-  assets/dexopt/baseline.profm: zip=407 B, raw=407 B
+  assets/dexopt/baseline.prof: zip=4,448 B, raw=4,448 B
+  assets/dexopt/baseline.profm: zip=404 B, raw=404 B
 
 === Compose Compiler Stability & Skippability Metrics ===
   skippableComposables    : 250
-  restartableComposables  : 366
+  restartableComposables  : 367
   readonlyComposables     : 0
-  totalComposables        : 366
+  totalComposables        : 367
 
 === Native .so Libraries (arm64-v8a) ===
   lib/arm64-v8a/libandroidx.graphics.path.so: zip=10,096 B (9.9 KB), raw=10,096 B (9.9 KB)
@@ -61,7 +61,7 @@ permission: com.yasin.mycompress.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
 uses-permission: name='com.yasin.mycompress.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
 
 === Identity, Self-Update Permission & Host Isolation Audit ===
-VERIFIED IDENTITY: package=com.yasin.mycompress, label='My Compressor', versionCode=17, versionName=1.8.0, debuggable=false.
+VERIFIED IDENTITY: package=com.yasin.mycompress, label='My Compressor', versionCode=17, versionName=1.9.0, debuggable=false.
 VERIFIED PERMISSIONS: INTERNET, ACCESS_NETWORK_STATE, REQUEST_INSTALL_PACKAGES present; zero unexpected/radio/ad permissions.
 VERIFIED UPDATE HOST ALLOWLIST: ['raw.githubusercontent.com'] (3 source occurrence(s)).
   app/src/main/java/com/yasin/mycompress/engine/update/AppUpdateManager.kt:29 -> https://raw.githubusercontent.com

@@ -1,24 +1,24 @@
-=== APK Size Progression (v0.1 -> v0.2 -> v0.3 -> v0.4.0 -> v0.5.0 -> v0.6.0 -> v2.4.0 arm64-v8a) ===
+=== APK Size Progression (v0.1 -> v0.2 -> v0.3 -> v0.4.0 -> v0.5.0 -> v0.6.0 -> v2.5.0 arm64-v8a) ===
 v0.1 universal debug APK  : 14,695,114 B (14.01 MB)
 v0.2 arm64-v8a debug APK  : 5,195,971 B (4.96 MB)
 v0.3 arm64-v8a debug APK  : 5,245,123 B (5.00 MB)
 v0.4.0 arm64-v8a debug APK: 5,294,984 B (5.05 MB)
 v0.5.0 arm64-v8a release  : 3,095,002 B (2.95 MB)
 v0.6.0 arm64-v8a release  : 3,130,758 B (2.99 MB)
-v2.4.0 arm64-v8a release  : 3,162,046 B (3.02 MB)
-Delta vs v0.6.0           : +31,288 B (+30.6 KB)
+v2.5.0 arm64-v8a release  : 3,162,042 B (3.02 MB)
+Delta vs v0.6.0           : +31,284 B (+30.6 KB)
 
-=== v2.4.0 APK Entry Breakdown (Compressed in ZIP / Uncompressed) ===
-  dex           :  2,141,061 B ( 2090.9 KB) | uncomp  4,639,040 B
+=== v2.5.0 APK Entry Breakdown (Compressed in ZIP / Uncompressed) ===
+  dex           :  2,141,849 B ( 2091.6 KB) | uncomp  4,640,256 B
   native_so     :    895,096 B (  874.1 KB) | uncomp    895,096 B
   res_arsc      :     28,661 B (   28.0 KB) | uncomp     40,155 B
   baseline_prof :      4,840 B (    4.7 KB) | uncomp      4,840 B
-  meta_inf      :        269 B (    0.3 KB) | uncomp        282 B
-  other         :     41,671 B (   40.7 KB) | uncomp    122,783 B
+  meta_inf      :        267 B (    0.3 KB) | uncomp        282 B
+  other         :     41,670 B (   40.7 KB) | uncomp    122,783 B
 
-=== R8 Full-Mode DEX Comparison (v0.6.0 vs v2.4.0 Release) ===
+=== R8 Full-Mode DEX Comparison (v0.6.0 vs v2.5.0 Release) ===
   v0.6.0 total DEX   : 4,616,924 B | classes=4,742 | methods=25,745 | fields=18,210 | strings=31,055
-  v2.4.0 total DEX   : 4,639,040 B | classes=4,736 | methods=25,770 | fields=18,225 | strings=31,197
+  v2.5.0 total DEX   : 4,640,256 B | classes=4,736 | methods=25,770 | fields=18,229 | strings=31,199
 
 === Compiled ART Baseline Profile Entries ===
   assets/dexopt/baseline.prof: zip=4,436 B, raw=4,436 B
@@ -26,9 +26,9 @@ Delta vs v0.6.0           : +31,288 B (+30.6 KB)
 
 === Compose Compiler Stability & Skippability Metrics ===
   skippableComposables    : 243
-  restartableComposables  : 359
+  restartableComposables  : 360
   readonlyComposables     : 0
-  totalComposables        : 359
+  totalComposables        : 360
 
 === Native .so Libraries (arm64-v8a) ===
   lib/arm64-v8a/libandroidx.graphics.path.so: zip=10,096 B (9.9 KB), raw=10,096 B (9.9 KB)

@@ -222,7 +222,7 @@ class DefaultAutoCompressGateway(
                         )
                         // High quality (e.g. Q95) often cannot shrink a photo.
                         // Retry lower until it actually gets smaller.
-                        if (outcomeItem.status != FileJobStatus.DONE &&
+                        if (outcomeItem.status == FileJobStatus.SKIPPED &&
                             item.kind == MediaKind.IMAGE
                         ) {
                             for (retryQuality in listOf(82, 70, 58)) {
@@ -245,7 +245,7 @@ class DefaultAutoCompressGateway(
 
                         // Video that did not shrink: step the preset down and retry,
                         // same idea as the photo quality ladder above
-                        if (outcomeItem.status != FileJobStatus.DONE &&
+                        if (outcomeItem.status == FileJobStatus.SKIPPED &&
                             item.kind == MediaKind.VIDEO
                         ) {
                             val ladder = listOf(

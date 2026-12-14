@@ -1,26 +1,3 @@
-Downloading https://services.gradle.org/distributions/gradle-8.8-bin.zip
-.............10%.............20%.............30%.............40%.............50%.............60%..............70%.............80%.............90%.............100%
-
-Welcome to Gradle 8.8!
-
-Here are the highlights of this release:
- - Running Gradle on Java 22
- - Configurable Gradle daemon JVM
- - Improved IDE performance for large projects
-
-For more details see https://docs.gradle.org/8.8/release-notes.html
-
-Starting a Gradle Daemon (subsequent builds will be faster)
-
-> Configure project :app
-Checking the license for package NDK (Side by side) 26.1.10909125 in /usr/local/lib/android/sdk/licenses
-License for package NDK (Side by side) 26.1.10909125 accepted.
-Preparing "Install NDK (Side by side) 26.1.10909125 v.26.1.10909125".
-"Install NDK (Side by side) 26.1.10909125 v.26.1.10909125" ready.
-Installing NDK (Side by side) 26.1.10909125 in /usr/local/lib/android/sdk/ndk/26.1.10909125
-"Install NDK (Side by side) 26.1.10909125 v.26.1.10909125" complete.
-"Install NDK (Side by side) 26.1.10909125 v.26.1.10909125" finished.
-WARNING: We recommend using a newer Android Gradle plugin to use compileSdk = 35
 
 This Android Gradle plugin (8.5.2) was tested up to compileSdk = 34.
 
@@ -89,26 +66,55 @@ to this project's gradle.properties.
 > Task :app:writeReleaseAppMetadata
 > Task :app:writeReleaseSigningConfigVersions
 > Task :app:kspReleaseKotlin
-> Task :app:compileReleaseKotlin
-w: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/SettingsScreen.kt:649:25 Condition is always 'true'.
-w: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/SettingsScreen.kt:665:25 Condition is always 'true'.
 
-> Task :app:compileReleaseJavaWithJavac
-> Task :app:generateReleaseLintVitalReportModel
-> Task :app:expandReleaseArtProfileWildcards
-> Task :app:mergeReleaseGeneratedProguardFiles
-> Task :app:processReleaseJavaRes
-> Task :app:mergeReleaseJavaResource
-> Task :app:lintVitalAnalyzeRelease
-> Task :app:minifyReleaseWithR8
-> Task :app:lintVitalReportRelease
-> Task :app:lintVitalRelease
-> Task :app:compileReleaseArtProfile
-> Task :app:shrinkReleaseRes
-> Task :app:optimizeReleaseResources
-> Task :app:packageRelease
-> Task :app:createReleaseApkListingFileRedirect
-> Task :app:assembleRelease
+> Task :app:compileReleaseKotlin FAILED
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/HomeScreen.kt:971:25 Unresolved reference 'animateFloat'.
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/HomeScreen.kt:974:57 Cannot infer type for this parameter. Please specify it explicitly.
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/HomeScreen.kt:975:57 Cannot infer type for this parameter. Please specify it explicitly.
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/HomeScreen.kt:993:59 None of the following candidates is applicable:
+fun BigDecimal.times(other: BigDecimal): BigDecimal
+fun BigInteger.times(other: BigInteger): BigInteger
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/HomeScreen.kt:1000:63 Argument type mismatch: actual type is 'kotlin.Double', but 'kotlin.Float' was expected.
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/HomeScreen.kt:1001:58 Argument type mismatch: actual type is 'kotlin.Double', but 'kotlin.Float' was expected.
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/HomeScreen.kt:1006:63 Argument type mismatch: actual type is 'kotlin.Double', but 'kotlin.Float' was expected.
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/HomeScreen.kt:1007:58 Argument type mismatch: actual type is 'kotlin.Double', but 'kotlin.Float' was expected.
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/HomeScreen.kt:1016:62 Argument type mismatch: actual type is 'kotlin.Double', but 'kotlin.Float' was expected.
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/HomeScreen.kt:1017:53 Argument type mismatch: actual type is 'kotlin.Double', but 'kotlin.Float' was expected.
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/HomeScreen.kt:1020:62 Argument type mismatch: actual type is 'kotlin.Double', but 'kotlin.Float' was expected.
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/HomeScreen.kt:1021:53 Argument type mismatch: actual type is 'kotlin.Double', but 'kotlin.Float' was expected.
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/HomeScreen.kt:1024:62 Argument type mismatch: actual type is 'kotlin.Double', but 'kotlin.Float' was expected.
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/HomeScreen.kt:1025:53 Argument type mismatch: actual type is 'kotlin.Double', but 'kotlin.Float' was expected.
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/HomeScreen.kt:1028:62 Argument type mismatch: actual type is 'kotlin.Double', but 'kotlin.Float' was expected.
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/HomeScreen.kt:1029:53 Argument type mismatch: actual type is 'kotlin.Double', but 'kotlin.Float' was expected.
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/HomeScreen.kt:1032:62 Argument type mismatch: actual type is 'kotlin.Double', but 'kotlin.Float' was expected.
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/HomeScreen.kt:1033:53 Argument type mismatch: actual type is 'kotlin.Double', but 'kotlin.Float' was expected.
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/HomeScreen.kt:1036:62 Argument type mismatch: actual type is 'kotlin.Double', but 'kotlin.Float' was expected.
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/HomeScreen.kt:1037:53 Argument type mismatch: actual type is 'kotlin.Double', but 'kotlin.Float' was expected.
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/HomeScreen.kt:1064:24 None of the following candidates is applicable:
+fun BigDecimal.times(other: BigDecimal): BigDecimal
+fun BigInteger.times(other: BigInteger): BigInteger
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/HomeScreen.kt:1064:32 None of the following candidates is applicable:
+fun BigDecimal.rem(other: BigDecimal): BigDecimal
+fun BigInteger.rem(other: BigInteger): BigInteger
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/HomeScreen.kt:1066:70 None of the following candidates is applicable:
+fun BigDecimal.times(other: BigDecimal): BigDecimal
+fun BigInteger.times(other: BigInteger): BigInteger
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/HomeScreen.kt:1071:25 Argument type mismatch: actual type is 'kotlin.Double', but 'kotlin.Float' was expected.
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/HomeScreen.kt:1071:52 Argument type mismatch: actual type is 'kotlin.Float', but 'kotlin.Double' was expected.
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/HomeScreen.kt:1071:59 Argument type mismatch: actual type is 'kotlin.Float', but 'kotlin.Double' was expected.
 
-BUILD SUCCESSFUL in 5m 34s
-57 actionable tasks: 57 executed
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:compileReleaseKotlin'.
+> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.GradleCompilerRunnerWithWorkers$GradleKotlinCompilerWorkAction
+   > Compilation error. See log for more details
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+
+BUILD FAILED in 2m 44s
+42 actionable tasks: 42 executed

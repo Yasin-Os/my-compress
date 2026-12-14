@@ -1,51 +1,31 @@
-<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-
-    <!-- Deep Emerald-to-Teal diagonal canvas -->
-    <path android:pathData="M0,0h108v108h-108z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:startX="10"
-                android:startY="8"
-                android:endX="98"
-                android:endY="100"
-                android:type="linear">
-                <item android:offset="0.0" android:color="#FF042B29" />
-                <item android:offset="0.52" android:color="#FF0B5E56" />
-                <item android:offset="1.0" android:color="#FF0D8A7E" />
-            </gradient>
-        </aapt:attr>
-    </path>
-
-    <!-- Soft radial luminous bloom behind the compression waist -->
-    <path android:pathData="M54,10A44,44 0 1,1 54,98A44,44 0 1,1 54,10Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:centerX="54"
-                android:centerY="52"
-                android:gradientRadius="44"
-                android:type="radial">
-                <item android:offset="0.0" android:color="#385EEAD4" />
-                <item android:offset="0.6" android:color="#162DD4BF" />
-                <item android:offset="1.0" android:color="#000D8A7E" />
-            </gradient>
-        </aapt:attr>
-    </path>
-
-    <!-- Subtle concentric pressure-wave rings inside the adaptive safe zone -->
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M54,20A34,34 0 1,1 54,88A34,34 0 1,1 54,20Z"
-        android:strokeColor="#1E99F6E4"
-        android:strokeWidth="1.0" />
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M54,27A27,27 0 1,1 54,81A27,27 0 1,1 54,27Z"
-        android:strokeColor="#1499F6E4"
-        android:strokeWidth="0.9" />
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+  <path android:pathData="M0,0H108V108H0Z">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="linear" android:startX="0" android:startY="0" android:endX="108" android:endY="108">
+        <item android:offset="0" android:color="#FF12684D"/>
+        <item android:offset="0.5" android:color="#FF0B3D2E"/>
+        <item android:offset="1" android:color="#FF03160F"/>
+      </gradient>
+    </aapt:attr>
+  </path>
+  <path android:pathData="M8,54a46,46 0,1 0,92 0a46,46 0,1 0,-92 0Z">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="radial" android:centerX="54" android:centerY="54" android:gradientRadius="46">
+        <item android:offset="0" android:color="#8C10D98A"/>
+        <item android:offset="0.55" android:color="#2E10D98A"/>
+        <item android:offset="1" android:color="#0010D98A"/>
+      </gradient>
+    </aapt:attr>
+  </path>
+  <path android:pathData="M0,0H108V32Q56,50 0,46Z">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="linear" android:startX="30" android:startY="0" android:endX="54" android:endY="48">
+        <item android:offset="0" android:color="#24FFFFFF"/>
+        <item android:offset="1" android:color="#05FFFFFF"/>
+      </gradient>
+    </aapt:attr>
+  </path>
 </vector>

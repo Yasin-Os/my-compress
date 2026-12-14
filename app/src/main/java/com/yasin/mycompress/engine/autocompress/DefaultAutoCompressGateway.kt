@@ -164,10 +164,11 @@ class DefaultAutoCompressGateway(
     suspend fun scanAllEnabledFolders(
         onFileDetected: ((String) -> Unit)? = null
     ): Int = withContext(Dispatchers.IO) {
-        scanMutex.withLock {
+        if (!scanMutex.tryLock()) return@withContext 0
+        try {
             try {
                 val enabledFolders = dao.getEnabledWatchedFolders()
-                if (enabledFolders.isEmpty()) return@withLock 0
+                if (enabledFolders.isEmpty()) return@withContext 0
 
                 val settings = settingsGateway.settings.first()
                 val options = settings.toJobOptions()
@@ -214,7 +215,7 @@ class DefaultAutoCompressGateway(
                         processedThisPass++
                         // Animation starts only now: a new file was actually detected
                         onFileDetected?.invoke(item.name)
-                        var outcomeItem = batchGateway.compressSingleItemHeadless(
+                        var outcomeItem = compressWithWatchdog(batchGateway, 
                             item = item,
                             options = options,
                             settings = settings
@@ -226,7 +227,7 @@ class DefaultAutoCompressGateway(
                         ) {
                             for (retryQuality in listOf(82, 70, 58)) {
                                 if (retryQuality >= options.quality) continue
-                                outcomeItem = batchGateway.compressSingleItemHeadless(
+                                outcomeItem = compressWithWatchdog(batchGateway, 
                                     item = item,
                                     options = options.copy(quality = retryQuality),
                                     settings = settings
@@ -252,7 +253,7 @@ class DefaultAutoCompressGateway(
                                 com.yasin.mycompress.ui.contract.VideoQualityPreset.SMALL
                             ).filter { it.maxSourceFraction < options.videoPreset.maxSourceFraction }
                             for (retryPreset in ladder) {
-                                outcomeItem = batchGateway.compressSingleItemHeadless(
+                                outcomeItem = compressWithWatchdog(batchGateway, 
                                     item = item,
                                     options = options.copy(
                                         videoPreset = retryPreset,
@@ -300,6 +301,8 @@ class DefaultAutoCompressGateway(
             } finally {
                 CrashReporter.updateAction("idle")
             }
+        } finally {
+            scanMutex.unlock()
         }
     }
 
@@ -445,6 +448,19 @@ class DefaultAutoCompressGateway(
         totalSavedBytes = totalSavedBytes,
         lastScanEpochMillis = lastScanMillis
     )
+
+
+    private suspend fun compressWithWatchdog(
+        gateway: DefaultBatchCompressionGateway,
+        item: com.yasin.mycompress.ui.contract.CompressFileItem,
+        options: com.yasin.mycompress.ui.contract.CompressJobOptions,
+        settings: com.yasin.mycompress.ui.contract.CompressSettings
+    ): com.yasin.mycompress.ui.contract.CompressFileItem {
+        val limit = if (item.kind == MediaKind.VIDEO) 480_000L else 90_000L
+        return kotlinx.coroutines.withTimeoutOrNull(limit) {
+            gateway.compressSingleItemHeadless(item, options, settings)
+        } ?: item.copy(status = FileJobStatus.FAILED)
+    }
 
     companion object {
         const val PERIODIC_WORK_NAME = "my_compress_target_folder_periodic"

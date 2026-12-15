@@ -26,15 +26,42 @@ class TarStreamWriter(
         onChunkCheckPauseOrCancel: (() -> Unit)? = null
     ) {
         require(sizeBytes >= 0L) { "Tar entry size must be non-negative: $sizeBytes" }
+        // Zip-slip guard: drop absolute roots and every "." / ".." segment so
+        // an entry can never escape the extraction directory.
         val sanitizedName = entryName
             .replace('\\', '/')
-            .trimStart('/')
+            .split('/')
+            .filter { it.isNotEmpty() && it != "." && it != ".." }
+            .joinToString("/")
             .ifBlank { "file" }
+        val mtimeSeconds = (lastModifiedMillis / 1000L).coerceAtLeast(0L)
+
+        // Names that fit neither the 100-byte name field nor a ustar
+        // prefix/name split (e.g. a long Bengali filename: 3 bytes/char)
+        // get a GNU longname ('L') entry carrying the full UTF-8 name,
+        // instead of being silently truncated mid-character.
+        val nameBytes = sanitizedName.toByteArray(StandardCharsets.UTF_8)
+        if (nameBytes.size > 100 && ustarSplit(sanitizedName) == null) {
+            val longNameData = nameBytes + byteArrayOf(0)
+            out.write(
+                buildUstarHeader(
+                    name = "././@LongLink",
+                    size = longNameData.size.toLong(),
+                    mtimeSeconds = mtimeSeconds,
+                    typeFlag = 'L'
+                )
+            )
+            out.write(longNameData)
+            val longRemainder = longNameData.size % BLOCK_SIZE
+            if (longRemainder != 0) {
+                out.write(zeroBlock, 0, BLOCK_SIZE - longRemainder)
+            }
+        }
 
         val header = buildUstarHeader(
             name = sanitizedName,
             size = sizeBytes,
-            mtimeSeconds = (lastModifiedMillis / 1000L).coerceAtLeast(0L)
+            mtimeSeconds = mtimeSeconds
         )
         out.write(header)
 
@@ -86,20 +113,61 @@ class TarStreamWriter(
         finish()
     }
 
-    private fun buildUstarHeader(name: String, size: Long, mtimeSeconds: Long): ByteArray {
+    /** A ustar (prefix, base) split that fits 155/100 UTF-8 bytes, or null. */
+    private fun ustarSplit(name: String): Pair<String, String>? {
+        var slashIdx = name.lastIndexOf('/')
+        while (slashIdx > 0) {
+            val prefix = name.substring(0, slashIdx)
+            val base = name.substring(slashIdx + 1)
+            if (base.isNotEmpty() &&
+                base.toByteArray(StandardCharsets.UTF_8).size <= 100 &&
+                prefix.toByteArray(StandardCharsets.UTF_8).size <= 155
+            ) {
+                return prefix to base
+            }
+            slashIdx = name.lastIndexOf('/', slashIdx - 1)
+        }
+        return null
+    }
+
+    /** Longest prefix of [name] fitting [maxBytes] UTF-8 bytes, never splitting a character. */
+    private fun truncateUtf8(name: String, maxBytes: Int): ByteArray {
+        val bytes = name.toByteArray(StandardCharsets.UTF_8)
+        if (bytes.size <= maxBytes) return bytes
+        var end = maxBytes
+        // Back off over UTF-8 continuation bytes (10xxxxxx).
+        while (end > 0 && (bytes[end].toInt() and 0xC0) == 0x80) {
+            end--
+        }
+        return bytes.copyOf(end)
+    }
+
+    private fun buildUstarHeader(
+        name: String,
+        size: Long,
+        mtimeSeconds: Long,
+        typeFlag: Char = '0'
+    ): ByteArray {
         val header = ByteArray(BLOCK_SIZE)
         val nameBytes = name.toByteArray(StandardCharsets.UTF_8)
 
         if (nameBytes.size <= 100) {
             System.arraycopy(nameBytes, 0, header, 0, nameBytes.size)
         } else {
-            val slashIdx = name.lastIndexOf('/')
-            val prefix = if (slashIdx > 0) name.substring(0, slashIdx) else ""
-            val base = if (slashIdx > 0) name.substring(slashIdx + 1) else name
-            val prefixBytes = prefix.toByteArray(StandardCharsets.UTF_8)
-            val baseBytes = base.toByteArray(StandardCharsets.UTF_8)
-            System.arraycopy(baseBytes, 0, header, 0, minOf(100, baseBytes.size))
-            System.arraycopy(prefixBytes, 0, header, 345, minOf(155, prefixBytes.size))
+            val split = ustarSplit(name)
+            if (split != null) {
+                val (prefix, base) = split
+                val prefixBytes = prefix.toByteArray(StandardCharsets.UTF_8)
+                val baseBytes = base.toByteArray(StandardCharsets.UTF_8)
+                System.arraycopy(baseBytes, 0, header, 0, baseBytes.size)
+                System.arraycopy(prefixBytes, 0, header, 345, prefixBytes.size)
+            } else {
+                // Full name is in the preceding GNU longname entry; this
+                // field is only a fallback for readers without longname
+                // support, truncated on a character boundary.
+                val truncated = truncateUtf8(name, 100)
+                System.arraycopy(truncated, 0, header, 0, truncated.size)
+            }
         }
 
         writeOctal(header, 100, 8, 0b110_100_100L) // mode 0644
@@ -113,8 +181,8 @@ class TarStreamWriter(
             header[i] = ' '.code.toByte()
         }
 
-        // Regular file flag '0'
-        header[156] = '0'.code.toByte()
+        // Type flag: '0' regular file, 'L' GNU longname
+        header[156] = typeFlag.code.toByte()
 
         // POSIX ustar magic & version
         val magic = "ustar\u0000".toByteArray(StandardCharsets.US_ASCII)

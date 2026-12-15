@@ -46,7 +46,10 @@ import com.yasin.mycompress.ui.contract.VerifiedApkOutcome
 import com.yasin.mycompress.ui.contract.VideoCodec
 import com.yasin.mycompress.ui.contract.VideoQualityPreset
 import com.yasin.mycompress.ui.contract.WatchedFolderItem
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -60,6 +63,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.security.MessageDigest
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -108,10 +112,24 @@ class MyCompressViewModel(
     private var hasEvaluatedLaunchUpdateCheck = false
     private var lastStorageRefreshElapsedMs: Long = 0L
 
+    // Synchronous in-flight guards: assigned before the coroutine body runs, so a
+    // double-tap can never start a second check/download/batch/benchmark/scan.
+    private var updateCheckJob: Job? = null
+    private var updateDownloadJob: Job? = null
+    private var batchStartJob: Job? = null
+    private var benchmarkJob: Job? = null
+    private var autoScanJob: Job? = null
+
+    // Locally persisted settings awaiting their DataStore echo, and the slider-
+    // preview window during which a stale settings emission must not snap the
+    // preview back. Entries expire so a suppressed echo can never wedge updates.
+    private val pendingLocalSettings = ArrayDeque<Pair<Long, CompressSettings>>()
+    private var settingsPreviewUntilMs: Long = 0L
+
     init {
         observeGateways()
         refreshStorageStats(force = true)
-        viewModelScope.launch(vmErrorHandler) {
+        autoScanJob = viewModelScope.launch(vmErrorHandler) {
             // Defer expired-trash disk cleanup & MediaStore sampling until after the ~1s launch splash finishes
             kotlinx.coroutines.delay(1_300L)
             runCatching { trashGateway.purgeExpiredTrash() }
@@ -132,73 +150,118 @@ class MyCompressViewModel(
         }
     }
 
-    private fun observeGateways() {
+    /**
+     * Collects [flow] forever, restarting with backoff if collection throws, so
+     * one transient failure (DB/DataStore hiccup) cannot permanently freeze
+     * settings/totals/trash updates. Normal completion (unwired empty flows)
+     * stops the loop instead of busy-recollecting.
+     */
+    private fun <T> launchCollector(flow: Flow<T>, onEach: suspend (T) -> Unit) {
         viewModelScope.launch(vmErrorHandler) {
-            storageGateway.savedTotals.collect { totals ->
-                _uiState.update { if (it.savedTotals == totals) it else it.copy(savedTotals = totals) }
-            }
-        }
-        viewModelScope.launch(vmErrorHandler) {
-            storageGateway.recentHistory.collect { history ->
-                _uiState.update { if (it.recentHistory == history) it else it.copy(recentHistory = history) }
-            }
-        }
-        viewModelScope.launch(vmErrorHandler) {
-            settingsGateway.settings.collect { settings ->
-                _uiState.update { current ->
-                    val updatedJobOptions = if (!hasInitializedJobFromSettings &&
-                        current.batchState == BatchRunState.IDLE
-                    ) {
-                        hasInitializedJobFromSettings = true
-                        settings.toJobOptions()
-                    } else {
-                        current.jobOptions
+            var backoffMs = 1_000L
+            while (true) {
+                try {
+                    flow.collect { value ->
+                        backoffMs = 1_000L
+                        onEach(value)
                     }
-                    if (current.settings == settings && current.jobOptions == updatedJobOptions) {
-                        current
-                    } else {
-                        current.copy(settings = settings, jobOptions = updatedJobOptions)
-                    }
+                    break
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (err: Throwable) {
+                    CrashReporter.recordNonFatal("collector", err)
+                    delay(backoffMs)
+                    backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
                 }
+            }
+        }
+    }
+
+    private fun observeGateways() {
+        launchCollector(storageGateway.savedTotals) { totals ->
+            _uiState.update { if (it.savedTotals == totals) it else it.copy(savedTotals = totals) }
+        }
+        launchCollector(storageGateway.recentHistory) { history ->
+            _uiState.update { if (it.recentHistory == history) it else it.copy(recentHistory = history) }
+        }
+        launchCollector(settingsGateway.settings) { settings ->
+            // A stale emission must not overwrite a newer local edit or an
+            // in-progress slider preview (which is not persisted yet).
+            val nowMs = clockMillis()
+            while (pendingLocalSettings.isNotEmpty() &&
+                nowMs - pendingLocalSettings.first().first > 5_000L
+            ) {
+                pendingLocalSettings.removeFirst()
+            }
+            val pendingIndex = pendingLocalSettings.indexOfFirst { it.second == settings }
+            val effectiveSettings = when {
+                pendingIndex >= 0 -> {
+                    repeat(pendingIndex + 1) { pendingLocalSettings.removeFirst() }
+                    if (pendingLocalSettings.isEmpty()) settings else _uiState.value.settings
+                }
+                pendingLocalSettings.isNotEmpty() -> _uiState.value.settings
+                nowMs < settingsPreviewUntilMs -> {
+                    val preview = _uiState.value.settings
+                    settings.copy(
+                        accentPalette = preview.accentPalette,
+                        customPrimaryArgb = preview.customPrimaryArgb,
+                        useCustomSurfaceTint = preview.useCustomSurfaceTint,
+                        defaultPreset = preview.defaultPreset,
+                        customQuality = preview.customQuality,
+                        defaultMaxResolution = preview.defaultMaxResolution,
+                        videoPreset = preview.videoPreset,
+                        videoCustomBitrateKbps = preview.videoCustomBitrateKbps,
+                        customVideoBitrateKbps = preview.customVideoBitrateKbps,
+                        videoMaxResolution = preview.videoMaxResolution
+                    )
+                }
+                else -> settings
+            }
+            _uiState.update { current ->
+                val updatedJobOptions = if (!hasInitializedJobFromSettings &&
+                    current.batchState == BatchRunState.IDLE
+                ) {
+                    hasInitializedJobFromSettings = true
+                    effectiveSettings.toJobOptions()
+                } else {
+                    current.jobOptions
+                }
+                if (current.settings == effectiveSettings && current.jobOptions == updatedJobOptions) {
+                    current
+                } else {
+                    current.copy(settings = effectiveSettings, jobOptions = updatedJobOptions)
+                }
+            }
 
                 // Wait for persisted DataStore settings before evaluating launch auto-check so
                 // if the user turned "Check for updates" OFF, zero network packets are ever sent.
-                if (!hasEvaluatedLaunchUpdateCheck) {
-                    hasEvaluatedLaunchUpdateCheck = true
-                    maybeRunSilentLaunchUpdateCheck(settings)
-                }
+            if (!hasEvaluatedLaunchUpdateCheck) {
+                hasEvaluatedLaunchUpdateCheck = true
+                maybeRunSilentLaunchUpdateCheck(settings)
             }
         }
-        viewModelScope.launch(vmErrorHandler) {
-            batchGateway.batchProgress.collect { snapshot ->
-                _uiState.update { current ->
-                    current.copy(
-                        batchState = snapshot.runState,
-                        files = snapshot.files,
-                        completedCount = snapshot.completedCount,
-                        totalActionableCount = snapshot.totalActionableCount,
-                        batchSavedBytes = snapshot.batchSavedBytes
-                    )
-                }
-                if (snapshot.runState == BatchRunState.COMPLETED) {
-                    refreshStorageStats()
-                }
+        launchCollector(batchGateway.batchProgress) { snapshot ->
+            _uiState.update { current ->
+                current.copy(
+                    batchState = snapshot.runState,
+                    files = snapshot.files,
+                    completedCount = snapshot.completedCount,
+                    totalActionableCount = snapshot.totalActionableCount,
+                    batchSavedBytes = snapshot.batchSavedBytes
+                )
+            }
+            if (snapshot.runState == BatchRunState.COMPLETED) {
+                refreshStorageStats()
             }
         }
-        viewModelScope.launch(vmErrorHandler) {
-            batchGateway.deleteConsentRequests.collect { intentSender ->
-                _uiEvents.tryEmit(MyCompressUiEvent.RequestSystemDeleteConsent(intentSender))
-            }
+        launchCollector(batchGateway.deleteConsentRequests) { intentSender ->
+            _uiEvents.tryEmit(MyCompressUiEvent.RequestSystemDeleteConsent(intentSender))
         }
-        viewModelScope.launch(vmErrorHandler) {
-            trashGateway.trashItems.collect { items ->
-                _uiState.update { it.copy(trashItems = items) }
-            }
+        launchCollector(trashGateway.trashItems) { items ->
+            _uiState.update { it.copy(trashItems = items) }
         }
-        viewModelScope.launch(vmErrorHandler) {
-            autoCompressGateway.watchedFolders.collect { folders ->
-                _uiState.update { it.copy(watchedFolders = folders) }
-            }
+        launchCollector(autoCompressGateway.watchedFolders) { folders ->
+            _uiState.update { it.copy(watchedFolders = folders) }
         }
     }
 
@@ -231,6 +294,10 @@ class MyCompressViewModel(
     fun updateCheckUpdatesEnabled(enabled: Boolean) {
         persistSettings { it.copy(checkUpdatesEnabled = enabled) }
         if (!enabled) {
+            // Actually stop in-flight work, not just its UI state, so no
+            // download continues and no install prompt appears afterwards.
+            updateCheckJob?.cancel()
+            updateDownloadJob?.cancel()
             _uiState.update { state ->
                 state.copy(
                     update = state.update.copy(
@@ -252,13 +319,35 @@ class MyCompressViewModel(
         performUpdateCheck(manual = true)
     }
 
+    /** Re-hashes a cached APK; a name/existence check alone is never trusted. */
+    private suspend fun isCachedApkVerified(file: File, expectedSha256: String): Boolean =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (!file.isFile || file.length() <= 1024L) return@runCatching false
+                val digest = MessageDigest.getInstance("SHA-256")
+                file.inputStream().buffered().use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        if (read > 0) digest.update(buffer, 0, read)
+                    }
+                }
+                digest.digest().joinToString("") { "%02x".format(it) }
+                    .equals(expectedSha256.trim(), ignoreCase = true)
+            }.getOrElse { err ->
+                if (err is CancellationException) throw err
+                false
+            }
+        }
+
     private fun performUpdateCheck(manual: Boolean) {
         val snapshot = _uiState.value
         if (!snapshot.settings.checkUpdatesEnabled) return
-        if (snapshot.update.isChecking) return
+        if (snapshot.update.isChecking || updateCheckJob?.isActive == true) return
+        _uiState.update { it.copy(update = it.update.copy(isChecking = true)) }
 
-        viewModelScope.launch(vmErrorHandler) {
-            _uiState.update { it.copy(update = it.update.copy(isChecking = true)) }
+        updateCheckJob = viewModelScope.launch(vmErrorHandler) {
 
             val now = clockMillis()
             val outcome = runCatching {
@@ -266,6 +355,7 @@ class MyCompressViewModel(
                     checkUpdatesEnabled = _uiState.value.settings.checkUpdatesEnabled
                 )
             }.getOrElse { err ->
+                if (err is CancellationException) throw err
                 UpdateCheckOutcome.Failed(err.message ?: "Error")
             }
 
@@ -282,11 +372,17 @@ class MyCompressViewModel(
 
             when (outcome) {
                 is UpdateCheckOutcome.UpdateAvailable -> {
+                    val keepReady = _uiState.value.update.downloadState
+                        as? UpdateDownloadState.ReadyToInstall
+                    val cachedVerified = keepReady != null &&
+                        keepReady.versionName == outcome.release.versionName &&
+                        isCachedApkVerified(File(keepReady.apkFilePath), outcome.release.sha256)
+                    if (keepReady != null && !cachedVerified) {
+                        runCatching { File(keepReady.apkFilePath).delete() }
+                    }
                     _uiState.update { state ->
-                        val keepReady = state.update.downloadState as? UpdateDownloadState.ReadyToInstall
-                        val nextDownloadState = if (keepReady != null &&
-                            keepReady.versionName == outcome.release.versionName &&
-                            File(keepReady.apkFilePath).exists()
+                        val nextDownloadState = if (cachedVerified && keepReady != null &&
+                            state.settings.checkUpdatesEnabled
                         ) {
                             keepReady
                         } else {
@@ -339,11 +435,20 @@ class MyCompressViewModel(
                     }
                 }
             }
+        }.also { job ->
+            job.invokeOnCompletion { cause ->
+                if (cause is CancellationException) {
+                    _uiState.update { it.copy(update = it.update.copy(isChecking = false)) }
+                }
+            }
         }
     }
 
     fun dismissAvailableUpdate() {
         val versionCode = _uiState.value.update.availableUpdate?.versionCode ?: return
+        // "Later" must stop an in-flight download too, or the install prompt
+        // would still appear after the user dismissed the update.
+        updateDownloadJob?.cancel()
         persistSettings { it.copy(dismissedUpdateVersionCode = versionCode) }
         _uiState.update { state ->
             state.copy(update = state.update.copy(downloadState = UpdateDownloadState.Idle))
@@ -356,16 +461,42 @@ class MyCompressViewModel(
         val release = snapshot.update.availableUpdate ?: return
         val currentDownload = snapshot.update.downloadState
         if (currentDownload is UpdateDownloadState.Downloading) return
+        if (updateDownloadJob?.isActive == true) return
 
         if (currentDownload is UpdateDownloadState.ReadyToInstall &&
-            currentDownload.versionName == release.versionName &&
-            File(currentDownload.apkFilePath).exists()
+            currentDownload.versionName == release.versionName
         ) {
-            _uiEvents.tryEmit(MyCompressUiEvent.InstallVerifiedUpdateApk(currentDownload.apkFilePath))
+            // Never install a cached APK on name alone: re-verify its SHA-256
+            // against the manifest first; on mismatch delete and re-download.
+            updateDownloadJob = viewModelScope.launch(vmErrorHandler) {
+                val cached = File(currentDownload.apkFilePath)
+                if (isCachedApkVerified(cached, release.sha256)) {
+                    if (_uiState.value.settings.checkUpdatesEnabled &&
+                        _uiState.value.settings.dismissedUpdateVersionCode < release.versionCode
+                    ) {
+                        _uiEvents.tryEmit(
+                            MyCompressUiEvent.InstallVerifiedUpdateApk(currentDownload.apkFilePath)
+                        )
+                    }
+                } else {
+                    runCatching { cached.delete() }
+                    _uiState.update { state ->
+                        state.copy(update = state.update.copy(
+                            downloadState = UpdateDownloadState.Idle))
+                    }
+                    updateDownloadJob = null
+                    beginUpdateDownload(release)
+                }
+            }
             return
         }
 
-        viewModelScope.launch(vmErrorHandler) {
+        beginUpdateDownload(release)
+    }
+
+    private fun beginUpdateDownload(release: UpdateReleaseInfo) {
+        if (updateDownloadJob?.isActive == true) return
+        updateDownloadJob = viewModelScope.launch(vmErrorHandler) {
             _uiState.update { state ->
                 state.copy(
                     update = state.update.copy(
@@ -383,15 +514,19 @@ class MyCompressViewModel(
                 checkUpdatesEnabled = _uiState.value.settings.checkUpdatesEnabled,
                 onProgress = { prog ->
                     _uiState.update { state ->
-                        state.copy(
-                            update = state.update.copy(
-                                downloadState = UpdateDownloadState.Downloading(
-                                    progressFraction = prog.fraction,
-                                    downloadedBytes = prog.downloadedBytes,
-                                    totalBytes = prog.totalBytes
+                        if (state.update.downloadState !is UpdateDownloadState.Downloading) {
+                            state
+                        } else {
+                            state.copy(
+                                update = state.update.copy(
+                                    downloadState = UpdateDownloadState.Downloading(
+                                        progressFraction = prog.fraction,
+                                        downloadedBytes = prog.downloadedBytes,
+                                        totalBytes = prog.totalBytes
+                                    )
                                 )
                             )
-                        )
+                        }
                     }
                 }
             )
@@ -399,6 +534,17 @@ class MyCompressViewModel(
             when (result) {
                 is VerifiedApkOutcome.Verified -> {
                     val path = result.apkFile.absolutePath
+                    val stillWanted = _uiState.value.settings.checkUpdatesEnabled &&
+                        _uiState.value.settings.dismissedUpdateVersionCode < release.versionCode &&
+                        _uiState.value.update.availableUpdate?.versionCode == release.versionCode
+                    if (!stillWanted) {
+                        // Turned off / dismissed while downloading: no prompt.
+                        _uiState.update { state ->
+                            state.copy(update = state.update.copy(
+                                downloadState = UpdateDownloadState.Idle))
+                        }
+                        return@launch
+                    }
                     _uiState.update { state ->
                         state.copy(
                             update = state.update.copy(
@@ -431,6 +577,19 @@ class MyCompressViewModel(
                         )
                     }
                     _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage(result.reason))
+                }
+            }
+        }.also { job ->
+            job.invokeOnCompletion { cause ->
+                if (cause is CancellationException) {
+                    _uiState.update { state ->
+                        if (state.update.downloadState is UpdateDownloadState.Downloading) {
+                            state.copy(update = state.update.copy(
+                                downloadState = UpdateDownloadState.Idle))
+                        } else {
+                            state
+                        }
+                    }
                 }
             }
         }
@@ -688,6 +847,10 @@ class MyCompressViewModel(
     fun startBatch() {
         val snapshot = _uiState.value
         if (snapshot.files.isEmpty()) return
+        if (batchStartJob?.isActive == true ||
+            snapshot.batchState == BatchRunState.RUNNING ||
+            snapshot.batchState == BatchRunState.PAUSED
+        ) return
         val actionable = countActionableItems(snapshot.files, snapshot.jobOptions.skipDuplicates)
         if (actionable == 0) {
             _uiEvents.tryEmit(
@@ -695,8 +858,8 @@ class MyCompressViewModel(
             )
             return
         }
-        viewModelScope.launch(vmErrorHandler) {
-            _uiState.update { it.copy(batchState = BatchRunState.RUNNING, totalActionableCount = actionable) }
+        _uiState.update { it.copy(batchState = BatchRunState.RUNNING, totalActionableCount = actionable) }
+        batchStartJob = viewModelScope.launch(vmErrorHandler) {
             runCatching {
                 batchGateway.startBatch(
                     items = snapshot.files,
@@ -802,8 +965,8 @@ class MyCompressViewModel(
     }
 
     fun runAutoCompressScanNow(silent: Boolean = false) {
-        if (_uiState.value.isAutoScanRunning) return
-        viewModelScope.launch(vmErrorHandler) {
+        if (_uiState.value.isAutoScanRunning || autoScanJob?.isActive == true) return
+        autoScanJob = viewModelScope.launch(vmErrorHandler) {
             // Manual Scan tap gets instant feedback; silent (resume) scan stays
             // invisible until a new file is actually detected
             if (!silent) {
@@ -866,6 +1029,7 @@ class MyCompressViewModel(
      * so dragging Hue/Saturation/Value sliders previews across the whole app at locked 60fps.
      */
     fun previewCustomPrimaryColor(argb: Int) {
+        settingsPreviewUntilMs = clockMillis() + 1_500L
         val opaque = (0xFF shl 24) or (argb and 0x00FFFFFF)
         _uiState.update { state ->
             if (state.settings.accentPalette == AccentPalette.CUSTOM &&
@@ -941,6 +1105,7 @@ class MyCompressViewModel(
      * auto-attaching the linked resolution tier.
      */
     fun previewDefaultCustomQuality(quality: Int) {
+        settingsPreviewUntilMs = clockMillis() + 1_500L
         val clamped = quality.coerceIn(10, 100)
         val linkedRes = QualityResolutionLink.resolutionForPhotoQuality(clamped)
         _uiState.update { state ->
@@ -1006,6 +1171,7 @@ class MyCompressViewModel(
      * auto-attaching the linked video resolution tier.
      */
     fun previewVideoCustomBitrateKbps(bitrateKbps: Int) {
+        settingsPreviewUntilMs = clockMillis() + 1_500L
         val clamped = bitrateKbps.coerceIn(500, 16_000)
         val linkedRes = QualityResolutionLink.resolutionForVideoBitrateKbps(clamped)
         _uiState.update { state ->
@@ -1128,6 +1294,8 @@ class MyCompressViewModel(
                 settingsGateway.importBackupJson(json)
             }
             if (ok) {
+                pendingLocalSettings.clear()
+                settingsPreviewUntilMs = 0L
                 val s = _uiState.value.settings
                 autoCompressGateway.syncWorkSchedule(s.autoChargingOnly, s.autoIdleOnly)
             }
@@ -1141,6 +1309,11 @@ class MyCompressViewModel(
 
     private fun persistSettings(transform: (CompressSettings) -> CompressSettings) {
         val updated = transform(_uiState.value.settings)
+        settingsPreviewUntilMs = maxOf(settingsPreviewUntilMs, clockMillis() + 1_500L)
+        if (updated != _uiState.value.settings) {
+            pendingLocalSettings.addLast(clockMillis() to updated)
+            while (pendingLocalSettings.size > 16) pendingLocalSettings.removeFirst()
+        }
         _uiState.update { state ->
             val syncJob = if (state.batchState == BatchRunState.IDLE) {
                 updated.toJobOptions()
@@ -1205,18 +1378,18 @@ class MyCompressViewModel(
 
     fun runBenchmark() {
         val current = _uiState.value
-        if (current.benchmark.isRunning) return
+        if (current.benchmark.isRunning || benchmarkJob?.isActive == true) return
         val quality = current.settings.effectiveQuality
-        viewModelScope.launch(vmErrorHandler) {
-            _uiState.update {
-                it.copy(
-                    benchmark = BenchmarkState(
-                        isRunning = true,
-                        lastResult = it.benchmark.lastResult,
-                        message = "Testing MozJPEG & Turbo on 10 photos…"
-                    )
+        _uiState.update {
+            it.copy(
+                benchmark = BenchmarkState(
+                    isRunning = true,
+                    lastResult = it.benchmark.lastResult,
+                    message = "Testing MozJPEG & Turbo on 10 photos…"
                 )
-            }
+            )
+        }
+        benchmarkJob = viewModelScope.launch(vmErrorHandler) {
             runCatching { benchmarkGateway.runDualEngineBenchmark(quality = quality) }
                 .onSuccess { res ->
                     val mozPct = (res.mozJpegSavingRatio * 100f).roundToInt()

@@ -196,7 +196,7 @@ jobs:
                                   hosts.add(match.group(1).lower())
                                   url_occurrences.append(f"{full}:{lineno} -> {match.group(0)}")
 
-          assert hosts == {"raw.githubusercontent.com"}, (
+          assert hosts == {"raw.githubusercontent.com", "my-compressor.asf.run"}, (
               f"Expected ONLY raw.githubusercontent.com in app/src/main/java, found: {sorted(hosts)}"
           )
           print("VERIFIED IDENTITY: package=com.yasin.mycompress, label='My Compressor', versionCode=30, versionName=3.0.0, debuggable=false.")

@@ -177,8 +177,19 @@ class SafeFileReplacer(
         var outputCommitted = false
         suspend fun rollbackOrphanBackup() {
             val id = backupEntryId ?: return
-            backupEntryId = null
-            runCatching { trashManager.deleteTrashItem(id) }
+            // P1-29: do not swallow CancellationException. The id is only
+            // cleared after the delete completes, so if this rollback is
+            // cancelled the outer NonCancellable rollback retries it instead
+            // of leaving an orphan Trash backup behind.
+            try {
+                trashManager.deleteTrashItem(id)
+                backupEntryId = null
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                backupEntryId = null
+                CrashReporter.recordNonFatal("rollbackOrphanBackup", t)
+            }
         }
         try {
             if (!UriSafetyGuard.isSafeUserSelectedUri(context, sourceUri)) {

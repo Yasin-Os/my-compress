@@ -1,10 +1,15 @@
 package com.yasin.mycompress.data.storage
 
+import android.Manifest
+import android.content.ContentResolver
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.os.StatFs
 import android.provider.MediaStore
+import androidx.core.content.ContextCompat
 import com.yasin.mycompress.data.db.MyCompressDao
 import com.yasin.mycompress.ui.contract.HistoryLogItem
 import com.yasin.mycompress.ui.contract.MediaKind
@@ -80,7 +85,13 @@ class DeviceStorageStatsGateway(
         var photoCount = 0
         var photoLabel = "typical photo"
 
-        runCatching {
+        // P2-85: without media permission MediaStore silently returns only
+        // this app's own rows, so the sample would be biased yet labelled
+        // "your photos". Gate the query on the real permission and say so
+        // in the label when it is missing (defaults stay clearly typical).
+        if (!hasMediaPermission(appContext, images = true)) {
+            photoLabel = "typical photo (no media permission)"
+        } else runCatching {
             val projection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 arrayOf(
                     MediaStore.Images.Media.SIZE,
@@ -89,12 +100,16 @@ class DeviceStorageStatsGateway(
             } else {
                 arrayOf(MediaStore.Images.Media.SIZE)
             }
+            // P2-85: LIMIT in the query itself — the provider must not
+            // materialize a cursor over the whole library just so the loop
+            // below can stop after MAX_PHOTO_SCAN_ROWS rows.
             resolver.query(
                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                 projection,
-                null,
-                null,
-                "${MediaStore.Images.Media.DATE_ADDED} DESC"
+                recentFirstQueryArgs(
+                    MediaStore.Images.Media.DATE_ADDED, MAX_PHOTO_SCAN_ROWS
+                ),
+                null
             )?.use { cursor ->
                 val sizeCol = cursor.getColumnIndex(MediaStore.Images.Media.SIZE)
                 val pathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -105,7 +120,9 @@ class DeviceStorageStatsGateway(
                 var sum = 0L
                 var count = 0
                 var scanned = 0
-                while (cursor.moveToNext() && count < MAX_PHOTO_SAMPLES && scanned < 120) {
+                while (cursor.moveToNext() && count < MAX_PHOTO_SAMPLES &&
+                    scanned < MAX_PHOTO_SCAN_ROWS
+                ) {
                     scanned++
                     val relPath = if (pathCol >= 0 && !cursor.isNull(pathCol)) {
                         cursor.getString(pathCol) ?: ""
@@ -125,6 +142,11 @@ class DeviceStorageStatsGateway(
                     photoLabel = "your photos ($count recent)"
                 }
             }
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
+            if (err is SecurityException) {
+                photoLabel = "typical photo (no media permission)"
+            }
         }
 
         var videoBytes = MediaSampleStats.DEFAULT_SAMPLE_VIDEO_BYTES
@@ -134,7 +156,9 @@ class DeviceStorageStatsGateway(
         var videoCount = 0
         var videoLabel = "typical 20s clip"
 
-        runCatching {
+        if (!hasMediaPermission(appContext, images = false)) {
+            videoLabel = "typical 20s clip (no media permission)"
+        } else runCatching {
             val projection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 arrayOf(
                     MediaStore.Video.Media.SIZE,
@@ -154,9 +178,10 @@ class DeviceStorageStatsGateway(
             resolver.query(
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                 projection,
-                null,
-                null,
-                "${MediaStore.Video.Media.DATE_ADDED} DESC"
+                recentFirstQueryArgs(
+                    MediaStore.Video.Media.DATE_ADDED, MAX_VIDEO_SCAN_ROWS
+                ),
+                null
             )?.use { cursor ->
                 val sizeCol = cursor.getColumnIndex(MediaStore.Video.Media.SIZE)
                 val durCol = cursor.getColumnIndex(MediaStore.Video.Media.DURATION)
@@ -172,7 +197,9 @@ class DeviceStorageStatsGateway(
                 var count = 0
                 var capturedDims = false
                 var scanned = 0
-                while (cursor.moveToNext() && count < MAX_VIDEO_SAMPLES && scanned < 60) {
+                while (cursor.moveToNext() && count < MAX_VIDEO_SAMPLES &&
+                    scanned < MAX_VIDEO_SCAN_ROWS
+                ) {
                     scanned++
                     val relPath = if (pathCol >= 0 && !cursor.isNull(pathCol)) {
                         cursor.getString(pathCol) ?: ""
@@ -204,6 +231,11 @@ class DeviceStorageStatsGateway(
                     videoLabel = "your videos ($count recent)"
                 }
             }
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
+            if (err is SecurityException) {
+                videoLabel = "typical 20s clip (no media permission)"
+            }
         }
 
         MediaSampleStats(
@@ -219,15 +251,55 @@ class DeviceStorageStatsGateway(
         )
     }
 
-    override suspend fun clearCompressionHistory() = withContext(Dispatchers.IO) {
-        // P1-29: tolerate failure, never swallow cancellation.
+    override suspend fun clearCompressionHistory(): Boolean = withContext(Dispatchers.IO) {
+        // P2-83: report the real outcome so the UI only claims success
+        // when the history was actually cleared. Never swallow cancellation.
         runCatching { dao.clearAllHistory() }
             .onFailure { err -> if (err is CancellationException) throw err }
-        Unit
+            .isSuccess
+    }
+
+    /** P2-85: newest-first query args with a provider-side LIMIT. */
+    private fun recentFirstQueryArgs(sortColumn: String, limit: Int): Bundle =
+        Bundle().apply {
+            putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, arrayOf(sortColumn))
+            putInt(
+                ContentResolver.QUERY_ARG_SORT_DIRECTION,
+                ContentResolver.QUERY_SORT_DIRECTION_DESCENDING
+            )
+            putInt(ContentResolver.QUERY_ARG_LIMIT, limit)
+        }
+
+    /**
+     * P2-85: true only when the user actually granted media read access
+     * (full or selected-photos partial access on API 34+). Without it the
+     * MediaStore sample is not the user's library and must not be labelled
+     * as such.
+     */
+    private fun hasMediaPermission(context: Context, images: Boolean): Boolean {
+        fun granted(permission: String): Boolean =
+            ContextCompat.checkSelfPermission(context, permission) ==
+                PackageManager.PERMISSION_GRANTED
+        return when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ->
+                granted(
+                    if (images) Manifest.permission.READ_MEDIA_IMAGES
+                    else Manifest.permission.READ_MEDIA_VIDEO
+                ) || granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+                granted(
+                    if (images) Manifest.permission.READ_MEDIA_IMAGES
+                    else Manifest.permission.READ_MEDIA_VIDEO
+                )
+            else -> granted(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
     }
 
     private companion object {
         const val MAX_PHOTO_SAMPLES = 24
         const val MAX_VIDEO_SAMPLES = 10
+        // Rows examined at most (query LIMIT + loop cap share these).
+        const val MAX_PHOTO_SCAN_ROWS = 120
+        const val MAX_VIDEO_SCAN_ROWS = 60
     }
 }

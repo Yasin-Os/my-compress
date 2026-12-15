@@ -2,6 +2,7 @@ package com.yasin.mycompress.engine.batch
 
 import android.Manifest
 import android.app.NotificationChannel
+import android.app.RecoverableSecurityException
 import android.app.NotificationManager
 import android.content.Context
 import android.content.IntentSender
@@ -20,9 +21,11 @@ import com.yasin.mycompress.data.safety.SafeFileReplacer
 import com.yasin.mycompress.data.safety.UriSafetyGuard
 import com.yasin.mycompress.diagnostics.CrashReporter
 import com.yasin.mycompress.engine.archive.ArchiveCompressionEngine
+import com.yasin.mycompress.engine.archive.PdfCompressResult
 import com.yasin.mycompress.engine.archive.PdfCompressor
 import com.yasin.mycompress.engine.image.ImageCompressionEngine
 import com.yasin.mycompress.engine.video.VideoCompressionEngine
+import com.yasin.mycompress.engine.video.VideoEncodeResult
 import com.yasin.mycompress.ui.contract.BatchCompressionGateway
 import com.yasin.mycompress.ui.contract.BatchProgressSnapshot
 import com.yasin.mycompress.ui.contract.BatchRunState
@@ -44,6 +47,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -51,7 +55,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -94,7 +100,12 @@ class DefaultBatchCompressionGateway(
     private val _batchProgress = MutableStateFlow(BatchProgressSnapshot())
     override val batchProgress: Flow<BatchProgressSnapshot> = _batchProgress.asStateFlow()
 
+    // P1-23: replay=1 so a consent surfaced on launch (before the UI
+    // collector subscribes) is still delivered to the first collector
+    // instead of being dropped. The replay cache is reset when the system
+    // consent result comes back, so an answered request is not re-shown.
     private val _deleteConsentRequests = MutableSharedFlow<IntentSender>(
+        replay = 1,
         extraBufferCapacity = 4,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
@@ -118,11 +129,140 @@ class DefaultBatchCompressionGateway(
 
     /**
      * P1-23: originals whose deletion still needs user consent, retained
-     * across batches so a dropped consent event does not silently lose them.
-     * Cleared when the system consent result comes back.
+     * across batches AND persisted to SharedPreferences, so consent is not
+     * lost when notifications are off, the process dies, or the device is on
+     * an older Android version. A URI is only ever added here after its
+     * verified smaller output has been committed (and the Trash backup made
+     * first under that policy), so re-asking later never weakens
+     * delete-safety. Entries are removed when the system consent result for
+     * them comes back, or when the original no longer exists.
      */
     private val retainedDeleteConsentUris: MutableSet<Uri> =
         Collections.newSetFromMap(ConcurrentHashMap<Uri, Boolean>())
+
+    /** Guards [retainedDeleteConsentUris] persistence + [shownDeleteConsentSets]. */
+    private val deleteConsentLock = Any()
+    private var deleteConsentLoaded = false
+
+    /**
+     * URI sets of consent dialogs already emitted, in emission order. The
+     * result callback carries no identity, so results are matched FIFO and
+     * only the answered set is cleared — originals that needed consent
+     * while a dialog was up are not silently forgotten.
+     */
+    private val shownDeleteConsentSets = ArrayDeque<Set<Uri>>()
+
+    /** P1-23: every consent notification gets its own ID (see below). */
+    private val nextDeleteConsentNotificationId =
+        AtomicInteger(NOTIFICATION_ID_DELETE_CONSENT + 1000)
+
+    init {
+        // Load persisted consent off the constructing thread; every other
+        // entry point also ensures the load under the same lock, so a scan
+        // racing this load cannot overwrite the persisted set.
+        engineScope.launch(Dispatchers.IO) {
+            synchronized(deleteConsentLock) { ensureDeleteConsentLoadedLocked() }
+        }
+    }
+
+    private fun ensureDeleteConsentLoadedLocked() {
+        if (deleteConsentLoaded) return
+        deleteConsentLoaded = true
+        val persisted = runCatching {
+            context.getSharedPreferences(DELETE_CONSENT_PREFS_NAME, Context.MODE_PRIVATE)
+                .getStringSet(DELETE_CONSENT_PREFS_KEY, emptySet())
+        }.getOrNull().orEmpty()
+        for (uriString in persisted) {
+            runCatching { Uri.parse(uriString) }.getOrNull()
+                ?.let { retainedDeleteConsentUris.add(it) }
+        }
+    }
+
+    /** Caller must hold [deleteConsentLock]. commit(): consent must survive
+     *  an immediate process death, apply() might not. */
+    private fun writePersistedDeleteConsentLocked() {
+        val written = runCatching {
+            context.getSharedPreferences(DELETE_CONSENT_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putStringSet(
+                    DELETE_CONSENT_PREFS_KEY,
+                    retainedDeleteConsentUris.map { it.toString() }.toSet()
+                )
+                .commit()
+        }.getOrDefault(false)
+        if (!written) {
+            CrashReporter.recordNonFatal(
+                "persistDeleteConsent",
+                IllegalStateException("SharedPreferences commit failed")
+            )
+        }
+    }
+
+    private fun persistDeleteConsentUris(uris: Collection<Uri>) {
+        if (uris.isEmpty()) return
+        synchronized(deleteConsentLock) {
+            ensureDeleteConsentLoadedLocked()
+            retainedDeleteConsentUris.addAll(uris)
+            // Bound the persisted set; consent for the oldest originals is
+            // dropped rather than growing preferences without limit.
+            while (retainedDeleteConsentUris.size > MAX_PERSISTED_DELETE_CONSENT_URIS) {
+                val iterator = retainedDeleteConsentUris.iterator()
+                if (!iterator.hasNext()) break
+                iterator.next()
+                iterator.remove()
+            }
+            writePersistedDeleteConsentLocked()
+        }
+    }
+
+    private fun removeDeleteConsentUris(uris: Collection<Uri>) {
+        if (uris.isEmpty()) return
+        synchronized(deleteConsentLock) {
+            ensureDeleteConsentLoadedLocked()
+            if (retainedDeleteConsentUris.removeAll(uris.toSet())) {
+                writePersistedDeleteConsentLocked()
+            }
+        }
+    }
+
+    private fun retainedDeleteConsentSnapshot(): List<Uri> =
+        synchronized(deleteConsentLock) {
+            ensureDeleteConsentLoadedLocked()
+            retainedDeleteConsentUris.toList()
+        }
+
+    /**
+     * Drops persisted consent for originals that no longer exist (deleted
+     * via the notification's dialog, by the user, or by another app), so a
+     * later launch does not ask to delete files that are already gone.
+     * Returns the still-existing retained URIs. Any query failure counts as
+     * "still exists" — keeping consent is the safe side.
+     */
+    private fun pruneGoneDeleteConsentUris(): List<Uri> {
+        val snapshot = retainedDeleteConsentSnapshot()
+        if (snapshot.isEmpty()) return snapshot
+        val gone = snapshot.filter { uri ->
+            val cursor = runCatching {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null
+                )
+            }.getOrNull() ?: return@filter false
+            cursor.use { !it.moveToFirst() }
+        }
+        if (gone.isNotEmpty()) removeDeleteConsentUris(gone)
+        return snapshot - gone.toSet()
+    }
+
+    private fun emitDeleteConsentRequest(sender: IntentSender, uris: Collection<Uri>) {
+        synchronized(deleteConsentLock) {
+            shownDeleteConsentSets.addLast(uris.toSet())
+        }
+        _deleteConsentRequests.tryEmit(sender)
+    }
 
     // NOTE: there is deliberately no global "batch cancelled" flag. A flag set
     // by cancelBatch() was only reset at manual-batch start, so every later
@@ -394,8 +534,14 @@ class DefaultBatchCompressionGateway(
                 com.yasin.mycompress.service.CompressForegroundService.stop(context)
 
                 if (pendingMediaDeleteUris.isNotEmpty()) {
-                    safeFileReplacer.buildMediaStoreDeleteConsentSender(pendingMediaDeleteUris)
-                        ?.let { sender -> _deleteConsentRequests.tryEmit(sender) }
+                    // Ask for every retained original (this batch's plus any
+                    // persisted from earlier runs) in one dialog. The URIs
+                    // stay persisted until the result comes back, so a
+                    // dropped dialog/process death no longer loses them
+                    // (P1-23); they are re-surfaced on the next launch.
+                    val consentUris = pruneGoneDeleteConsentUris()
+                    safeFileReplacer.buildMediaStoreDeleteConsentSender(consentUris)
+                        ?.let { sender -> emitDeleteConsentRequest(sender, consentUris) }
                 }
 
                 if (settings.notificationsEnabled && completedCounter.get() > 0) {
@@ -646,26 +792,107 @@ class DefaultBatchCompressionGateway(
 
     override suspend fun onSystemDeleteConsentResult(granted: Boolean) {
         // Android 11+ MediaStore.createDeleteRequest automatically deletes
-        // approved URIs on grant. Either way the retained request is settled:
-        // granted = deleted by the system, denied = user chose to keep them.
-        retainedDeleteConsentUris.clear()
+        // approved URIs on grant. Either way the answered request is
+        // settled: granted = deleted by the system, denied = user chose to
+        // keep them. Only the answered set is cleared (P1-23): originals
+        // that needed consent while the dialog was up stay persisted and are
+        // surfaced next instead of being silently forgotten.
+        val (answered, moreDialogsQueued) = synchronized(deleteConsentLock) {
+            ensureDeleteConsentLoadedLocked()
+            val set = if (shownDeleteConsentSets.isEmpty()) {
+                null
+            } else {
+                shownDeleteConsentSets.removeFirst()
+            }
+            set to shownDeleteConsentSets.isNotEmpty()
+        }
+        withContext(Dispatchers.IO) {
+            if (answered != null) {
+                removeDeleteConsentUris(answered)
+            } else {
+                // Result with no tracked dialog (legacy path): settle all.
+                removeDeleteConsentUris(retainedDeleteConsentSnapshot())
+            }
+        }
+        // An answered request must not replay to the next collector.
+        _deleteConsentRequests.resetReplayCache()
+        if (!moreDialogsQueued) {
+            surfacePendingDeleteConsent()
+        }
+    }
+
+    /**
+     * P1-23: re-surface persisted delete consent on app launch, through the
+     * existing [deleteConsentRequests] flow. Covers notifications being
+     * off, the notification being dismissed, process death, and Android 10
+     * (where the one-shot RecoverableSecurityException sender cannot be
+     * persisted, so the delete is re-attempted to obtain a fresh sender —
+     * it either succeeds with existing permission or throws the consent
+     * exception again; the verified smaller output and any Trash backup
+     * were already committed before the URI was persisted).
+     */
+    override suspend fun surfacePendingDeleteConsent() {
+        withContext(Dispatchers.IO) {
+            try {
+                val consentUris = pruneGoneDeleteConsentUris()
+                if (consentUris.isEmpty()) return@withContext
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val sender =
+                        safeFileReplacer.buildMediaStoreDeleteConsentSender(consentUris)
+                    if (sender != null) {
+                        emitDeleteConsentRequest(sender, consentUris)
+                    }
+                    // No sender (unresolvable URIs): keep them persisted and
+                    // retry on a later launch rather than dropping consent.
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    for (uri in consentUris) {
+                        try {
+                            if (context.contentResolver.delete(uri, null, null) > 0) {
+                                removeDeleteConsentUris(listOf(uri))
+                            }
+                        } catch (recoverable: RecoverableSecurityException) {
+                            emitDeleteConsentRequest(
+                                recoverable.userAction.actionIntent.intentSender,
+                                listOf(uri)
+                            )
+                            // Remaining URIs surface after this result.
+                            return@withContext
+                        } catch (err: Exception) {
+                            CrashReporter.recordNonFatal("surfaceDeleteConsent", err)
+                        }
+                    }
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Throwable) {
+                CrashReporter.recordNonFatal("surfacePendingDeleteConsent", err)
+            }
+        }
     }
 
     /**
      * P1-23: delete-consent prompt for background (auto-scan) work, where no
      * UI collector exists for [deleteConsentRequests]. Tapping the
-     * notification opens the system delete dialog directly.
+     * notification opens the system delete dialog directly. The URIs are
+     * persisted FIRST, so consent survives notifications being off, the
+     * notification being dismissed, or process death, and is re-surfaced on
+     * the next app launch. Each notification gets a unique ID so a later
+     * scan's prompt cannot overwrite an earlier unanswered one.
      */
     fun postDeleteConsentNotification(uris: Collection<Uri>) {
         if (uris.isEmpty()) return
+        persistDeleteConsentUris(uris)
+        val consentUris = pruneGoneDeleteConsentUris()
+        if (consentUris.isEmpty()) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) {
             return
         }
-        val consentIntent = safeFileReplacer.buildMediaStoreDeleteConsentPendingIntent(uris)
-            ?: return
+        val consentIntent =
+            safeFileReplacer.buildMediaStoreDeleteConsentPendingIntent(consentUris)
+                ?: return
         runCatching {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val channel = NotificationChannel(
@@ -678,12 +905,12 @@ class DefaultBatchCompressionGateway(
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle("Approval needed to delete originals")
                 .setContentText(
-                    "Tap to approve deleting ${uris.size} original file(s) after auto-compress"
+                    "Tap to approve deleting ${consentUris.size} original file(s) after auto-compress"
                 )
                 .setContentIntent(consentIntent)
                 .setAutoCancel(true)
                 .build()
-            nm.notify(NOTIFICATION_ID_DELETE_CONSENT, notification)
+            nm.notify(nextDeleteConsentNotificationId.incrementAndGet(), notification)
         }.onFailure { err -> CrashReporter.recordNonFatal("postDeleteConsentNotification", err) }
     }
 
@@ -807,12 +1034,13 @@ class DefaultBatchCompressionGateway(
         val tempFile = safeFileReplacer.createStagingTempFile(".mp4")
         return try {
             val encodeResult = try {
-                videoEngine.compressToTempFile(
+                encodeVideoRespectingPause(
+                    item = item,
                     sourceUri = sourceUri,
-                    sourceSizeBytes = item.originalSizeBytes,
                     options = options,
-                    tempOutputFile = tempFile,
-                    onProgressPercent = onVideoProgress
+                    tempFile = tempFile,
+                    onVideoProgress = onVideoProgress,
+                    respectPause = respectPause
                 )
             } catch (c: CancellationException) {
                 throw c
@@ -828,8 +1056,6 @@ class DefaultBatchCompressionGateway(
 
             onVideoProgress?.invoke(96)
             currentCoroutineContext().ensureActive()
-            // Video encode itself cannot be paused without engine support;
-            // at minimum the commit (and original delete) waits for resume.
             if (respectPause) awaitIfPaused()
             val outcome = safeFileReplacer.verifyAndCommit(
                 sourceUri = sourceUri,
@@ -859,6 +1085,79 @@ class DefaultBatchCompressionGateway(
             )
         } finally {
             runCatching { tempFile.delete() }
+        }
+    }
+
+    /**
+     * P1-37: Media3 Transformer has no pause API, so a manual-batch pause
+     * mid-encode cancels the Transformer (via the encode job's cancellation
+     * handler, which also deletes the partial temp file) and the encode is
+     * restarted from scratch on resume. The original is never touched until
+     * a complete encode commits, so restart is delete-safe; the cost is the
+     * already-encoded portion. Auto-scan (respectPause=false) and batch
+     * cancel/watchdog timeout propagate as CancellationException unchanged.
+     */
+    private suspend fun encodeVideoRespectingPause(
+        item: CompressFileItem,
+        sourceUri: Uri,
+        options: CompressJobOptions,
+        tempFile: File,
+        onVideoProgress: ((Int) -> Unit)?,
+        respectPause: Boolean
+    ): VideoEncodeResult {
+        while (true) {
+            if (respectPause) awaitIfPaused()
+            currentCoroutineContext().ensureActive()
+            // Set only by the pause watcher, so a pause-then-quick-resume
+            // (isPaused already false again when the cancellation lands)
+            // still restarts instead of looking like a batch cancel.
+            val cancelledForPause = java.util.concurrent.atomic.AtomicBoolean(false)
+            try {
+                return supervisorScope {
+                    val encodeJob = async {
+                        videoEngine.compressToTempFile(
+                            sourceUri = sourceUri,
+                            sourceSizeBytes = item.originalSizeBytes,
+                            options = options,
+                            tempOutputFile = tempFile,
+                            onProgressPercent = onVideoProgress
+                        )
+                    }
+                    val pauseWatcher = if (respectPause) {
+                        launch {
+                            isPaused.first { it }
+                            // Debounce a pause/resume double-tap so a
+                            // momentary pause does not throw away the encode.
+                            delay(PAUSE_DEBOUNCE_MS)
+                            if (isPaused.value) {
+                                cancelledForPause.set(true)
+                                encodeJob.cancel()
+                            }
+                        }
+                    } else {
+                        null
+                    }
+                    try {
+                        encodeJob.await()
+                    } finally {
+                        pauseWatcher?.cancel()
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                // Only a pause-cancelled manual batch restarts the encode.
+                // Batch cancel/watchdog/caller cancellation must propagate.
+                if (!cancelledForPause.get() ||
+                    !currentCoroutineContext().isActive
+                ) {
+                    throw cancelled
+                }
+                // Partial output was deleted by the Transformer's
+                // cancellation handler; make sure no stale temp remains
+                // before the restart writes the same path. (That handler's
+                // delete is posted to the main looper ahead of any restart
+                // work, so it cannot delete the restarted encode.)
+                runCatching { tempFile.delete() }
+            }
         }
     }
 
@@ -903,7 +1202,7 @@ class DefaultBatchCompressionGateway(
         return try {
             val engineLabel = try {
                 if (isPdf) {
-                    val ok = PdfCompressor.compressPdfToTempFile(
+                    val pdfResult = PdfCompressor.compressPdfToTempFile(
                         context = context,
                         sourceUri = sourceUri,
                         tempOutputFile = tempFile,
@@ -915,8 +1214,17 @@ class DefaultBatchCompressionGateway(
                             throwIfItemCancelled()
                         }
                     )
-                    if (!ok) error("PDF render failed")
-                    "PDF Recompress"
+                    when (pdfResult) {
+                        PdfCompressResult.SUCCESS -> "PDF Recompress"
+                        // Clear, specific note instead of a generic
+                        // archive failure; original is untouched.
+                        PdfCompressResult.PASSWORD_PROTECTED -> return item.copy(
+                            status = FileJobStatus.FAILED,
+                            statusNote = "Password-protected PDF · Original kept",
+                            progressPercent = 0
+                        )
+                        PdfCompressResult.FAILED -> error("PDF render failed")
+                    }
                 } else archiveEngine.compressSingleToTempFile(
                     sourceUri = sourceUri,
                     originalName = item.name,
@@ -996,11 +1304,29 @@ class DefaultBatchCompressionGateway(
             is CommitOutcome.Committed -> {
                 outcome.pendingDeleteConsentUri?.let { uri ->
                     pendingMediaDeleteUris?.add(uri)
-                    retainedDeleteConsentUris.add(uri)
+                    // P1-23: persist immediately, not only in memory, so the
+                    // consent request survives process death/notifications
+                    // being off and is re-surfaced on the next launch.
+                    persistDeleteConsentUris(listOf(uri))
                 }
-                outcome.recoveryIntentSender?.let { _deleteConsentRequests.tryEmit(it) }
+                outcome.recoveryIntentSender?.let { sender ->
+                    // Android 10's one-shot sender cannot be persisted, but
+                    // the original's URI can: on the next launch the delete
+                    // is re-attempted to obtain a fresh sender (P1-23).
+                    val sourceUri = runCatching { Uri.parse(item.uriString) }.getOrNull()
+                    if (sourceUri != null) {
+                        persistDeleteConsentUris(listOf(sourceUri))
+                        emitDeleteConsentRequest(sender, listOf(sourceUri))
+                    } else {
+                        _deleteConsentRequests.tryEmit(sender)
+                    }
+                }
 
                 val saved = (item.originalSizeBytes - outcome.outputSizeBytes).coerceAtLeast(0L)
+                // P1-25: if the original could not be deleted and no consent
+                // flow exists, a duplicate remains and no space was saved —
+                // history/totals must not count it. The output is kept.
+                val countedSavedBytes = if (outcome.originalDeleteFailed) 0L else saved
                 runCatching {
                     dao.insertHistory(
                         CompressionHistoryEntity(
@@ -1012,7 +1338,7 @@ class DefaultBatchCompressionGateway(
                             engineUsed = engineLabel,
                             originalBytes = item.originalSizeBytes,
                             compressedBytes = outcome.outputSizeBytes,
-                            savedBytes = saved,
+                            savedBytes = countedSavedBytes,
                             completedAtMillis = System.currentTimeMillis()
                         )
                     )
@@ -1025,13 +1351,21 @@ class DefaultBatchCompressionGateway(
                     outcome.pendingDeleteConsentUri != null ||
                         outcome.recoveryIntentSender != null ->
                         "Original delete needs your approval"
-                    outcome.originalDeleteFailed -> "Original could not be deleted"
+                    outcome.originalDeleteFailed ->
+                        "Original could not be deleted · No space saved yet"
                     else -> null
                 }
                 val detail = listOfNotNull(engineLabel, resolutionNote, deleteNote)
                     .joinToString(" · ")
                 item.copy(
-                    status = FileJobStatus.DONE,
+                    // P1-25: not a clean DONE — savedBytes (derived from
+                    // status) stays 0 and batch/auto totals exclude it,
+                    // while compressed size/output remain available.
+                    status = if (outcome.originalDeleteFailed) {
+                        FileJobStatus.DONE_ORIGINAL_KEPT
+                    } else {
+                        FileJobStatus.DONE
+                    },
                     compressedSizeBytes = outcome.outputSizeBytes,
                     outputUriString = outcome.outputUri.toString(),
                     statusNote = detail,
@@ -1333,11 +1667,15 @@ class DefaultBatchCompressionGateway(
 
     companion object {
         private const val UI_THROTTLE_MS = 50L
+        private const val PAUSE_DEBOUNCE_MS = 250L
         private const val FINGERPRINT_WINDOW_BYTES = 64 * 1024
         const val NOTIFICATION_CHANNEL_ID = "my_compress_quiet_done"
         const val NOTIFICATION_ID_BATCH = 1001
         const val NOTIFICATION_ID_AUTO = 1002
         const val NOTIFICATION_ID_DELETE_CONSENT = 1003
+        private const val DELETE_CONSENT_PREFS_NAME = "pending_delete_consent"
+        private const val DELETE_CONSENT_PREFS_KEY = "uris"
+        private const val MAX_PERSISTED_DELETE_CONSENT_URIS = 500
 
         private val HEX_DIGITS = "0123456789abcdef".toCharArray()
         private val fingerprintBufferPool = ThreadLocal<ByteArray>()

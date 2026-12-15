@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import com.yasin.mycompress.MyCompressApplication
 import com.yasin.mycompress.diagnostics.CrashReporter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -33,6 +34,9 @@ class AutoCompressBootReceiver : BroadcastReceiver() {
                     chargingOnly = settings.autoChargingOnly,
                     idleOnly = settings.autoIdleOnly
                 )
+            } catch (c: CancellationException) {
+                // P1-29: propagate cancellation (finally still finishes).
+                throw c
             } catch (t: Throwable) {
                 CrashReporter.recordNonFatal("AutoCompressBootReceiver", t)
             } finally {

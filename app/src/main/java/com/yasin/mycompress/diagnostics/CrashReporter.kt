@@ -137,7 +137,7 @@ object CrashReporter {
         throwable.printStackTrace(PrintWriter(sw))
 
         val report = buildString {
-            appendLine("=== My Compressor v2.9.0 Diagnostic Log ===")
+            appendLine("=== My Compressor v3.0.0 Diagnostic Log ===")
             appendLine("Type       : $kind")
             appendLine("Time       : $humanTime")
             appendLine("Device     : ${Build.MANUFACTURER} ${Build.MODEL} (SDK ${Build.VERSION.SDK_INT})")

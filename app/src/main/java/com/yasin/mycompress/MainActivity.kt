@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -59,6 +60,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private var pendingInstallApkPath: String? = null
+
+    // Last onResume refresh/scan, for throttling (P1-74). 0 = never ran.
+    private var lastResumeWorkElapsedMs: Long = 0L
 
     private val unknownSourcesSettingsLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -144,7 +148,20 @@ class MainActivity : ComponentActivity() {
             viewModel.importSettingsBackup {
                 runCatching {
                     contentResolver.openInputStream(srcUri)?.use { input ->
-                        input.readBytes().toString(Charsets.UTF_8)
+                        // Bounded read (P1-73): a settings backup is a few KB;
+                        // never load an arbitrary picked file fully into RAM.
+                        val limit = MAX_SETTINGS_BACKUP_BYTES
+                        val buffer = ByteArray(8 * 1024)
+                        val out = java.io.ByteArrayOutputStream()
+                        var total = 0
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            total += read
+                            if (total > limit) return@use null
+                            out.write(buffer, 0, read)
+                        }
+                        out.toString(Charsets.UTF_8.name())
                     }
                 }.getOrNull()
             }
@@ -163,6 +180,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Install path survives rotation/process death while the user is in
+        // the "install unknown apps" settings screen (P1-73).
+        pendingInstallApkPath =
+            savedInstanceState?.getString(KEY_PENDING_INSTALL_APK_PATH)
         enableEdgeToEdge()
 
         setContent {
@@ -297,15 +318,30 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(KEY_PENDING_INSTALL_APK_PATH, pendingInstallApkPath)
+    }
+
     override fun onResume() {
         super.onResume()
-        viewModel.refreshStorageStats()
-        viewModel.runAutoCompressScanNow(silent = true)
-        lifecycleScope.launch {
-            val ignored = withContext(Dispatchers.Default) {
-                BatteryOptimizationHelper.isIgnoringBatteryOptimizations(this@MainActivity)
+        // Throttle resume work (P1-74): returning from a picker/settings a
+        // moment later must not re-scan every watched folder + refresh stats.
+        // First resume always runs; after that at most once a minute. The
+        // pending-install check below still runs on every resume.
+        val nowElapsedMs = SystemClock.elapsedRealtime()
+        if (lastResumeWorkElapsedMs == 0L ||
+            nowElapsedMs - lastResumeWorkElapsedMs >= RESUME_WORK_THROTTLE_MS
+        ) {
+            lastResumeWorkElapsedMs = nowElapsedMs
+            viewModel.refreshStorageStats()
+            viewModel.runAutoCompressScanNow(silent = true)
+            lifecycleScope.launch {
+                val ignored = withContext(Dispatchers.Default) {
+                    BatteryOptimizationHelper.isIgnoringBatteryOptimizations(this@MainActivity)
+                }
+                viewModel.updateBatteryOptimizationStatus(ignored)
             }
-            viewModel.updateBatteryOptimizationStatus(ignored)
         }
         val pending = pendingInstallApkPath
         if (pending != null && canInstallPackagesCompat()) {
@@ -465,7 +501,7 @@ class MainActivity : ComponentActivity() {
         runCatching {
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "My Compressor v2.8.0 Diagnostic Crash Log")
+                putExtra(Intent.EXTRA_SUBJECT, "My Compressor v2.9.0 Diagnostic Crash Log")
                 putExtra(Intent.EXTRA_TEXT, logText)
             }
             startActivity(Intent.createChooser(intent, "Share crash log"))
@@ -576,5 +612,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private companion object {
+        const val KEY_PENDING_INSTALL_APK_PATH = "pendingInstallApkPath"
+        const val MAX_SETTINGS_BACKUP_BYTES = 1024 * 1024
+        const val RESUME_WORK_THROTTLE_MS = 60_000L
     }
 }

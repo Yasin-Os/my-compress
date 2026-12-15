@@ -52,13 +52,23 @@ class ImageCompressionEngine(
     ): ImageEncodePlan {
         val lowerName = originalName.lowercase()
         val lowerMime = sourceMimeType.lowercase()
-        val isPng = lowerMime == "image/png" || lowerName.endsWith(".png")
-        val isWebp = lowerMime == "image/webp" || lowerName.endsWith(".webp")
-        val isGif = lowerMime == "image/gif" || lowerName.endsWith(".gif")
+        // P2-89: a specific image MIME type (provider/magic-derived at
+        // inspect time) is authoritative over the file-name extension —
+        // JPEG bytes named ".png" must not get the PNG plan and vice
+        // versa. Extension checks only apply when the MIME type does not
+        // already identify the image format.
+        val mimeIdentifiesFormat = lowerMime in KNOWN_IMAGE_MIMES
+        val isPng = lowerMime == "image/png" ||
+            (!mimeIdentifiesFormat && lowerName.endsWith(".png"))
+        val isWebp = lowerMime == "image/webp" ||
+            (!mimeIdentifiesFormat && lowerName.endsWith(".webp"))
+        val isGif = lowerMime == "image/gif" ||
+            (!mimeIdentifiesFormat && lowerName.endsWith(".gif"))
         // Formats that can carry transparency (or depth/aux data) must not be
         // flattened to JPEG, which silently drops the alpha channel.
         val isAlphaCapableOther = lowerMime in ALPHA_CAPABLE_MIMES ||
-            ALPHA_CAPABLE_EXTENSIONS.any { lowerName.endsWith(it) }
+            (!mimeIdentifiesFormat &&
+                ALPHA_CAPABLE_EXTENSIONS.any { lowerName.endsWith(it) })
         val hasTargetSize = (options.targetPhotoSizeKb ?: 0) > 0
         // Lossless WebP ignores both the quality slider and the target-KB cap,
         // so it is only chosen at near-max quality with no size target.
@@ -100,13 +110,14 @@ class ImageCompressionEngine(
                 }
             )
             isPng -> ImageEncodePlan(
-                targetDisplayName = originalName,
+                // Normalize a lying extension (PNG bytes named ".jpg").
+                targetDisplayName = replaceExtension(originalName, ".png"),
                 targetMimeType = "image/png",
                 tempSuffix = ".png",
                 format = TargetImageFormat.PNG
             )
             isWebp -> ImageEncodePlan(
-                targetDisplayName = originalName,
+                targetDisplayName = replaceExtension(originalName, ".webp"),
                 targetMimeType = "image/webp",
                 tempSuffix = ".webp",
                 format = webpFormat
@@ -674,6 +685,11 @@ class ImageCompressionEngine(
             "image/heic", "image/heif", "image/avif",
             "image/bmp", "image/x-ms-bmp", "image/tiff"
         )
+        // P2-89: MIME types that already identify the image format, making
+        // the file-name extension irrelevant for plan selection.
+        val KNOWN_IMAGE_MIMES = setOf(
+            "image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"
+        ) + ALPHA_CAPABLE_MIMES
         val ALPHA_CAPABLE_EXTENSIONS = listOf(
             ".heic", ".heif", ".avif", ".bmp", ".tif", ".tiff"
         )

@@ -1,6 +1,3 @@
-Downloading https://services.gradle.org/distributions/gradle-8.8-bin.zip
-.............10%.............20%.............30%.............40%.............50%.............60%..............70%.............80%.............90%.............100%
-
 Welcome to Gradle 8.8!
 
 Here are the highlights of this release:
@@ -12,21 +9,106 @@ For more details see https://docs.gradle.org/8.8/release-notes.html
 
 Starting a Gradle Daemon (subsequent builds will be faster)
 
+> Configure project :app
+Checking the license for package NDK (Side by side) 26.1.10909125 in /usr/local/lib/android/sdk/licenses
+License for package NDK (Side by side) 26.1.10909125 accepted.
+Preparing "Install NDK (Side by side) 26.1.10909125 v.26.1.10909125".
+"Install NDK (Side by side) 26.1.10909125 v.26.1.10909125" ready.
+Installing NDK (Side by side) 26.1.10909125 in /usr/local/lib/android/sdk/ndk/26.1.10909125
+"Install NDK (Side by side) 26.1.10909125 v.26.1.10909125" complete.
+"Install NDK (Side by side) 26.1.10909125 v.26.1.10909125" finished.
+WARNING: We recommend using a newer Android Gradle plugin to use compileSdk = 35
+
+This Android Gradle plugin (8.5.2) was tested up to compileSdk = 34.
+
+You are strongly encouraged to update your project to use a newer
+Android Gradle plugin that has been tested with compileSdk = 35.
+
+If you are already using the latest version of the Android Gradle plugin,
+you may need to wait until a newer version with support for compileSdk = 35 is available.
+
+For more information refer to the compatibility table:
+https://d.android.com/r/tools/api-level-support
+
+To suppress this warning, add/update
+    android.suppressUnsupportedCompileSdk=35
+to this project's gradle.properties.
+
+> Task :app:buildKotlinToolingMetadata
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preReleaseBuild UP-TO-DATE
+> Task :app:generateReleaseBuildConfig
+> Task :app:generateReleaseResValues
+> Task :app:checkReleaseAarMetadata
+> Task :app:mapReleaseSourceSetPaths
+> Task :app:generateReleaseResources
+> Task :app:packageReleaseResources
+> Task :app:mergeReleaseResources
+> Task :app:createReleaseCompatibleScreenManifests
+> Task :app:extractDeepLinksRelease
+> Task :app:parseReleaseLocalResources
+
+> Task :app:processReleaseMainManifest
+/home/runner/work/my-compress/my-compress/app/src/main/AndroidManifest.xml:35:5-77 Warning:
+	Element uses-permission#android.permission.POST_NOTIFICATIONS at AndroidManifest.xml:35:5-77 duplicated with element declared at AndroidManifest.xml:9:5-77
+/home/runner/work/my-compress/my-compress/app/src/main/AndroidManifest.xml:14:5-96 Warning:
+	uses-permission#android.permission.ACCESS_WIFI_STATE was tagged at AndroidManifest.xml:14 to remove other declarations but no other declaration present
+/home/runner/work/my-compress/my-compress/app/src/main/AndroidManifest.xml:15:5-99 Warning:
+	uses-permission#com.google.android.gms.permission.AD_ID was tagged at AndroidManifest.xml:15 to remove other declarations but no other declaration present
+
+> Task :app:processReleaseManifest
+> Task :app:javaPreCompileRelease
+> Task :app:extractProguardFiles
+> Task :app:configureCMakeRelWithDebInfo[arm64-v8a]
+> Task :app:buildCMakeRelWithDebInfo[arm64-v8a]
+> Task :app:configureCMakeRelWithDebInfo[armeabi-v7a]
+> Task :app:buildCMakeRelWithDebInfo[armeabi-v7a]
+> Task :app:configureCMakeRelWithDebInfo[x86_64]
+> Task :app:buildCMakeRelWithDebInfo[x86_64]
+> Task :app:mergeReleaseJniLibFolders
+> Task :app:processReleaseManifestForPackage
+> Task :app:mergeReleaseNativeLibs
+> Task :app:stripReleaseDebugSymbols
+> Task :app:checkReleaseDuplicateClasses
+> Task :app:mergeReleaseArtProfile
+> Task :app:mergeReleaseStartupProfile
+> Task :app:mergeReleaseShaders
+> Task :app:compileReleaseShaders NO-SOURCE
+> Task :app:generateReleaseAssets UP-TO-DATE
+> Task :app:extractReleaseNativeSymbolTables
+> Task :app:processReleaseResources
+> Task :app:mergeReleaseAssets
+> Task :app:mergeReleaseNativeDebugMetadata
+> Task :app:compressReleaseAssets
+> Task :app:extractReleaseVersionControlInfo
+> Task :app:collectReleaseDependencies
+> Task :app:sdkReleaseDependencyData
+> Task :app:validateSigningRelease
+> Task :app:writeReleaseAppMetadata
+> Task :app:writeReleaseSigningConfigVersions
+> Task :app:kspReleaseKotlin
+
+> Task :app:compileReleaseKotlin FAILED
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/navigation/MyCompressNavHost.kt:476:9 Unresolved reference 'AlertDialog'.
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/navigation/MyCompressNavHost.kt:479:17 @Composable invocations can only happen from the context of a @Composable function
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/navigation/MyCompressNavHost.kt:480:81 Unresolved reference 'SystemUpdate'.
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/navigation/MyCompressNavHost.kt:487:17 @Composable invocations can only happen from the context of a @Composable function
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/navigation/MyCompressNavHost.kt:493:20 Unresolved reference 'Column'.
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/navigation/MyCompressNavHost.kt:494:17 Unresolved reference 'Column'.
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/navigation/MyCompressNavHost.kt:495:21 @Composable invocations can only happen from the context of a @Composable function
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/navigation/MyCompressNavHost.kt:501:25 Unresolved reference 'Spacer'.
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/navigation/MyCompressNavHost.kt:502:25 @Composable invocations can only happen from the context of a @Composable function
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/navigation/MyCompressNavHost.kt:511:17 @Composable invocations can only happen from the context of a @Composable function
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/navigation/MyCompressNavHost.kt:513:72 @Composable invocations can only happen from the context of a @Composable function
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/navigation/MyCompressNavHost.kt:520:17 @Composable invocations can only happen from the context of a @Composable function
+
 FAILURE: Build failed with an exception.
 
-* Where:
-Build file '/home/runner/work/my-compress/my-compress/build.gradle.kts' line: 1
-
 * What went wrong:
-Plugin [id: 'com.google.devtools.ksp', version: '2.0.21-1.0.28', apply: false] was not found in any of the following sources:
-
-- Gradle Core Plugins (plugin is not in 'org.gradle' namespace)
-- Included Builds (No included builds contain this plugin)
-- Plugin Repositories (could not resolve plugin artifact 'com.google.devtools.ksp:com.google.devtools.ksp.gradle.plugin:2.0.21-1.0.28')
-  Searched in the following repositories:
-    Google
-    MavenRepo
-    Gradle Central Plugin Repository
+Execution failed for task ':app:compileReleaseKotlin'.
+> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.GradleCompilerRunnerWithWorkers$GradleKotlinCompilerWorkAction
+   > Compilation error. See log for more details
 
 * Try:
 > Run with --stacktrace option to get the stack trace.
@@ -34,4 +116,5 @@ Plugin [id: 'com.google.devtools.ksp', version: '2.0.21-1.0.28', apply: false] w
 > Run with --scan to get full insights.
 > Get more help at https://help.gradle.org.
 
-BUILD FAILED in 31s
+BUILD FAILED in 2m 3s
+42 actionable tasks: 42 executed

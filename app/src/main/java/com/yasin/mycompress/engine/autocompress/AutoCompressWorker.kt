@@ -29,7 +29,14 @@ class AutoCompressWorker(
             CrashReporter.recordNonFatal("AutoCompressWorker", t)
             // Keep the fast trigger alive for the next new file even when
             // this run failed; the 15-minute periodic work is the backstop.
-            runCatching { reArmContentTrigger(app) }
+            // P1-29: never swallow cancellation of the worker itself.
+            try {
+                reArmContentTrigger(app)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (reArmError: Throwable) {
+                CrashReporter.recordNonFatal("AutoCompressWorker.reArm", reArmError)
+            }
             if (runAttemptCount < MAX_ATTEMPTS - 1) Result.retry() else Result.failure()
         }
     }

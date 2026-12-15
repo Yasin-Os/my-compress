@@ -3,6 +3,7 @@ package com.yasin.mycompress.data.safety
 import android.app.RecoverableSecurityException
 import android.content.ContentValues
 import android.content.Context
+import android.app.PendingIntent
 import android.content.IntentSender
 import android.net.Uri
 import android.os.Build
@@ -16,6 +17,7 @@ import com.yasin.mycompress.ui.contract.OriginalsPolicy
 import com.yasin.mycompress.ui.contract.OutputCategory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
@@ -94,7 +96,10 @@ sealed interface CommitOutcome {
         val outputUri: Uri,
         val outputSizeBytes: Long,
         val pendingDeleteConsentUri: Uri? = null,
-        val recoveryIntentSender: IntentSender? = null
+        val recoveryIntentSender: IntentSender? = null,
+        /** Output committed, but the original could not be deleted and no
+         *  consent flow exists for it: a duplicate remains (P1-25). */
+        val originalDeleteFailed: Boolean = false
     ) : CommitOutcome
 
     data class SkippedNoGain(val reason: String) : CommitOutcome
@@ -164,6 +169,17 @@ class SafeFileReplacer(
         originalsPolicy: OriginalsPolicy,
         verifyTempOutput: suspend (File) -> Boolean
     ): CommitOutcome = withContext(Dispatchers.IO) {
+        // P1-24: if the output transfer fails after the Trash backup was made,
+        // the backup is an orphan (original still exists untouched) and must
+        // be rolled back. Once the output is committed the backup is the
+        // safety copy and is never rolled back.
+        var backupEntryId: String? = null
+        var outputCommitted = false
+        suspend fun rollbackOrphanBackup() {
+            val id = backupEntryId ?: return
+            backupEntryId = null
+            runCatching { trashManager.deleteTrashItem(id) }
+        }
         try {
             if (!UriSafetyGuard.isSafeUserSelectedUri(context, sourceUri)) {
                 return@withContext CommitOutcome.FailedVerification("Blocked restricted path")
@@ -203,25 +219,32 @@ class SafeFileReplacer(
                 return@withContext CommitOutcome.SkippedNoGain("Already small · Original kept")
             }
 
-            val verified = runCatching { verifyTempOutput(tempFile) }.getOrDefault(false)
+            val verified = try {
+                verifyTempOutput(tempFile)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                CrashReporter.recordNonFatal("verifyTempOutput", t)
+                false
+            }
             if (!verified) {
                 return@withContext CommitOutcome.FailedVerification("Failed decode/checksum verification")
             }
 
             // Step 1: If 7-day Trash policy is selected, back up untouched original FIRST.
             if (originalsPolicy == OriginalsPolicy.MOVE_TO_TRASH_7_DAYS) {
-                val backupAttempt = runCatching {
-                    trashManager.moveOriginalToTrash(
+                try {
+                    backupEntryId = trashManager.moveOriginalToTrash(
                         sourceUri = sourceUri,
                         parentTreeUri = parentTreeUri,
                         originalName = originalName,
                         mimeType = sourceMimeType,
                         expectedSizeBytes = effectiveOriginalBytes
-                    )
-                }
-                if (backupAttempt.isFailure) {
-                    val err = backupAttempt.exceptionOrNull()
-                    if (err != null) CrashReporter.recordNonFatal("TrashBackup", err)
+                    ).id
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (err: Throwable) {
+                    CrashReporter.recordNonFatal("TrashBackup", err)
                     return@withContext CommitOutcome.FailedVerification("Could not back up original to Trash")
                 }
             }
@@ -236,18 +259,28 @@ class SafeFileReplacer(
                 mimeType = targetMimeType,
                 tempFile = tempFile,
                 expectedBytes = outputBytes
-            ) ?: return@withContext CommitOutcome.FailedVerification(
-                "Could not transfer to $ROOT_FOLDER_NAME/${outputCategory.folderName}"
             )
+            if (committedUri == null) {
+                rollbackOrphanBackup()
+                return@withContext CommitOutcome.FailedVerification(
+                    "Could not transfer to $ROOT_FOLDER_NAME/${outputCategory.folderName}"
+                )
+            }
+            outputCommitted = true
 
             // Step 3: Remove original ONLY if policy is Trash or Delete-after-verify.
             var pendingMediaDeleteUri: Uri? = null
             var recoverySender: IntentSender? = null
+            var originalDeleteFailed = false
             if (originalsPolicy != OriginalsPolicy.KEEP_ORIGINAL && committedUri != sourceUri) {
                 val deleteAttempt = tryDeleteOriginal(sourceUri)
                 if (!deleteAttempt.deleted) {
                     pendingMediaDeleteUri = deleteAttempt.requiresMediaStoreDeleteRequestUri
                     recoverySender = deleteAttempt.recoverableSender
+                    // No consent route either: the duplicate stays. Say so
+                    // instead of reporting a clean DONE (P1-25).
+                    originalDeleteFailed =
+                        pendingMediaDeleteUri == null && recoverySender == null
                 }
             }
 
@@ -255,11 +288,16 @@ class SafeFileReplacer(
                 outputUri = committedUri,
                 outputSizeBytes = outputBytes,
                 pendingDeleteConsentUri = pendingMediaDeleteUri,
-                recoveryIntentSender = recoverySender
+                recoveryIntentSender = recoverySender,
+                originalDeleteFailed = originalDeleteFailed
             )
         } catch (cancelled: CancellationException) {
+            if (!outputCommitted) {
+                withContext(NonCancellable) { rollbackOrphanBackup() }
+            }
             throw cancelled
         } catch (t: Throwable) {
+            if (!outputCommitted) rollbackOrphanBackup()
             CrashReporter.recordNonFatal("SafeFileReplacer.verifyAndCommit", t)
             CommitOutcome.FailedVerification("Commit error (${t.javaClass.simpleName})")
         } finally {
@@ -309,14 +347,23 @@ class SafeFileReplacer(
         }.getOrDefault(0L)
     }
 
-    fun buildMediaStoreDeleteConsentSender(uris: Collection<Uri>): IntentSender? {
+    fun buildMediaStoreDeleteConsentSender(uris: Collection<Uri>): IntentSender? =
+        buildMediaStoreDeleteConsentPendingIntent(uris)?.intentSender
+
+    /**
+     * Same consent request as [buildMediaStoreDeleteConsentSender], as a
+     * PendingIntent so it can be a notification's content intent: auto-scan
+     * runs in the background where no UI collector exists to show the dialog,
+     * and the request used to be silently dropped (P1-23).
+     */
+    fun buildMediaStoreDeleteConsentPendingIntent(uris: Collection<Uri>): PendingIntent? {
         if (uris.isEmpty() || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val resolvedMediaUris = uris.mapNotNull { rawUri ->
             resolveMediaStoreUriForDelete(rawUri)
         }.distinct()
         if (resolvedMediaUris.isEmpty()) return null
         return runCatching {
-            MediaStore.createDeleteRequest(context.contentResolver, resolvedMediaUris).intentSender
+            MediaStore.createDeleteRequest(context.contentResolver, resolvedMediaUris)
         }.onFailure { err ->
             CrashReporter.recordNonFatal("createDeleteRequest", err)
         }.getOrNull()
@@ -350,19 +397,7 @@ class SafeFileReplacer(
             val categoryDir = File(File(srcFile.parentFile, ROOT_FOLDER_NAME), outputCategory.folderName).apply {
                 mkdirs()
             }
-            val destFile = resolveUniqueLocalFile(categoryDir, displayName)
-            return runCatching {
-                FileInputStream(tempFile).use { input ->
-                    FileOutputStream(destFile).use { output ->
-                        val copied = input.copyTo(output, STREAM_BUFFER_BYTES)
-                        runCatching { output.fd.sync() }
-                        if (copied == expectedBytes) Uri.fromFile(destFile) else {
-                            destFile.delete()
-                            null
-                        }
-                    }
-                }
-            }.getOrNull()
+            return writeToLocalCategoryDir(categoryDir, displayName, tempFile, expectedBytes)
         }
 
         // 2. User-chosen custom SAF Base Folder -> auto-creates <base>/Compressed/<Category>/
@@ -380,27 +415,9 @@ class SafeFileReplacer(
 
         // 3. Default self-created destination: Internal Storage > Download > Compressed > <Category> (Android 10–15+)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val mediaStoreUri = runCatching {
-                val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                val relativeDir = "${Environment.DIRECTORY_DOWNLOADS}/$ROOT_FOLDER_NAME/${outputCategory.folderName}"
-                val values = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
-                    put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir)
-                    put(MediaStore.MediaColumns.IS_PENDING, 1)
-                }
-                val inserted = context.contentResolver.insert(collection, values) ?: return@runCatching null
-                val written = context.contentResolver.openOutputStream(inserted, "wt")?.use { out ->
-                    FileInputStream(tempFile).use { input -> input.copyTo(out, STREAM_BUFFER_BYTES) }
-                } ?: -1L
-                if (written != expectedBytes) {
-                    context.contentResolver.delete(inserted, null, null)
-                    return@runCatching null
-                }
-                val publish = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-                context.contentResolver.update(inserted, publish, null, null)
-                inserted
-            }.getOrNull()
+            val mediaStoreUri = writeToMediaStoreDownloads(
+                outputCategory, displayName, mimeType, tempFile, expectedBytes
+            )
             if (mediaStoreUri != null) return mediaStoreUri
         }
 
@@ -419,24 +436,12 @@ class SafeFileReplacer(
 
         // 5. Legacy Android 8.0–9 (API 26–28) public Download/Compressed/<Category>/ fallback
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            return runCatching {
-                @Suppress("DEPRECATION")
-                val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                val categoryDir = File(File(downloads, ROOT_FOLDER_NAME), outputCategory.folderName).apply {
-                    mkdirs()
-                }
-                val destFile = resolveUniqueLocalFile(categoryDir, displayName)
-                FileInputStream(tempFile).use { input ->
-                    FileOutputStream(destFile).use { output ->
-                        val copied = input.copyTo(output, STREAM_BUFFER_BYTES)
-                        runCatching { output.fd.sync() }
-                        if (copied == expectedBytes) Uri.fromFile(destFile) else {
-                            destFile.delete()
-                            null
-                        }
-                    }
-                }
-            }.getOrNull()
+            @Suppress("DEPRECATION")
+            val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val categoryDir = File(File(downloads, ROOT_FOLDER_NAME), outputCategory.folderName).apply {
+                mkdirs()
+            }
+            return writeToLocalCategoryDir(categoryDir, displayName, tempFile, expectedBytes)
         }
 
         return null
@@ -450,21 +455,23 @@ class SafeFileReplacer(
         tempFile: File,
         expectedBytes: Long
     ): Uri? {
-        return runCatching {
-            val baseTree = DocumentFile.fromTreeUri(context, baseTreeUri) ?: return@runCatching null
+        var createdDoc: DocumentFile? = null
+        return try {
+            val baseTree = DocumentFile.fromTreeUri(context, baseTreeUri) ?: return null
             val rootDir = if (baseTree.name.equals(ROOT_FOLDER_NAME, ignoreCase = true)) {
                 baseTree
             } else {
                 baseTree.findFile(ROOT_FOLDER_NAME)?.takeIf { it.isDirectory }
                     ?: baseTree.createDirectory(ROOT_FOLDER_NAME)
-                    ?: return@runCatching null
+                    ?: return null
             }
             val categoryDir = rootDir.findFile(outputCategory.folderName)?.takeIf { it.isDirectory }
                 ?: rootDir.createDirectory(outputCategory.folderName)
-                ?: return@runCatching null
+                ?: return null
 
             val uniqueName = resolveUniqueSafName(categoryDir, displayName)
-            val doc = categoryDir.createFile(mimeType, uniqueName) ?: return@runCatching null
+            val doc = categoryDir.createFile(mimeType, uniqueName) ?: return null
+            createdDoc = doc
             val written = context.contentResolver.openOutputStream(doc.uri, "wt")?.use { out ->
                 FileInputStream(tempFile).use { input -> input.copyTo(out, STREAM_BUFFER_BYTES) }
             } ?: -1L
@@ -474,19 +481,105 @@ class SafeFileReplacer(
                 doc.delete()
                 null
             }
-        }.getOrNull()
+        } catch (t: Throwable) {
+            // A mid-copy failure must not leave a partial copy behind for the
+            // next fallback location to duplicate (P1-26).
+            runCatching { createdDoc?.delete() }
+            null
+        }
     }
 
+    private fun writeToMediaStoreDownloads(
+        outputCategory: OutputCategory,
+        displayName: String,
+        mimeType: String,
+        tempFile: File,
+        expectedBytes: Long
+    ): Uri? {
+        var inserted: Uri? = null
+        return try {
+            val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val relativeDir = "${Environment.DIRECTORY_DOWNLOADS}/$ROOT_FOLDER_NAME/${outputCategory.folderName}"
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            inserted = context.contentResolver.insert(collection, values) ?: return null
+            val written = context.contentResolver.openOutputStream(inserted, "wt")?.use { out ->
+                FileInputStream(tempFile).use { input -> input.copyTo(out, STREAM_BUFFER_BYTES) }
+            } ?: -1L
+            if (written != expectedBytes) {
+                context.contentResolver.delete(inserted, null, null)
+                return null
+            }
+            // P1-25: an unchecked publish update could leave the output
+            // IS_PENDING forever — invisible, looking "lost" after the
+            // original is deleted. Verify; on failure remove the row and let
+            // the SAF fallback write a visible copy instead (original is
+            // still untouched at this point).
+            val publish = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+            var published = context.contentResolver.update(inserted, publish, null, null)
+            if (published <= 0) {
+                published = context.contentResolver.update(inserted, publish, null, null)
+            }
+            if (published <= 0) {
+                context.contentResolver.delete(inserted, null, null)
+                return null
+            }
+            inserted
+        } catch (t: Throwable) {
+            inserted?.let { runCatching { context.contentResolver.delete(it, null, null) } }
+            null
+        }
+    }
+
+    private fun writeToLocalCategoryDir(
+        categoryDir: File,
+        displayName: String,
+        tempFile: File,
+        expectedBytes: Long
+    ): Uri? {
+        var destFile: File? = null
+        return try {
+            val dest = resolveUniqueLocalFile(categoryDir, displayName)
+            destFile = dest
+            FileInputStream(tempFile).use { input ->
+                FileOutputStream(dest).use { output ->
+                    val copied = input.copyTo(output, STREAM_BUFFER_BYTES)
+                    runCatching { output.fd.sync() }
+                    if (copied == expectedBytes) Uri.fromFile(dest) else {
+                        dest.delete()
+                        null
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            runCatching { destFile?.delete() }
+            null
+        }
+    }
+
+    /**
+     * Claims a unique destination by creating it atomically: two concurrent
+     * commits with the same display name can no longer pick the same path
+     * and truncate each other's output (P1-27). The caller overwrites the
+     * empty claimed file and deletes it on any failure.
+     */
     private fun resolveUniqueLocalFile(dir: File, desiredName: String): File {
-        var candidate = File(dir, desiredName)
-        if (!candidate.exists()) return candidate
+        val first = File(dir, desiredName)
+        if (first.createNewFile()) return first
         val (stem, ext) = splitNameAndExt(desiredName)
         var counter = 1
-        while (candidate.exists() && counter < 10_000) {
-            candidate = File(dir, "${stem}_$counter$ext")
+        while (counter < 10_000) {
+            val candidate = File(dir, "${stem}_$counter$ext")
+            if (candidate.createNewFile()) return candidate
             counter++
         }
-        return candidate
+        val fallback = File(dir, "${stem}_${System.currentTimeMillis()}$ext")
+        fallback.createNewFile()
+        return fallback
     }
 
     private fun resolveUniqueSafName(dir: DocumentFile, desiredName: String): String {

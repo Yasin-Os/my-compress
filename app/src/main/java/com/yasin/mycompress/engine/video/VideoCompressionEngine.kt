@@ -150,20 +150,27 @@ class VideoCompressionEngine(
             isHevc = true
         )
 
-        val audioBitrateBps = audioReserveBps(probed, options.removeVideoAudio)
+        val audioReserve = audioReserveBps(probed, options.removeVideoAudio)
         if (options.preferHevcHardware) {
-            val hevcAttempt = runCatching {
-                runMedia3Export(
-                    sourceUri = sourceUri,
-                    tempOutputFile = tempOutputFile,
-                    videoMimeType = MimeTypes.VIDEO_H265,
-                    targetHeightPx = if (targetH < probed.displayHeight) targetH else null,
-                    targetBitrateBps = hevcBitrateBps,
-                    audioBitrateBps = audioBitrateBps,
-                    removeAudio = options.removeVideoAudio,
-                    timeoutMs = encodeTimeoutMs(probed.durationMillis),
-                    onProgressPercent = onProgressPercent
-                )
+            val hevcAttempt = encodeWithBudgetRetry(
+                sourceUri = sourceUri,
+                tempOutputFile = tempOutputFile,
+                videoMimeType = MimeTypes.VIDEO_H265,
+                targetHeightPx = if (targetH < probed.displayHeight) targetH else null,
+                initialVideoBitrateBps = hevcBitrateBps,
+                audioReserveBps = audioReserve,
+                removeAudio = options.removeVideoAudio,
+                sourceSizeBytes = sourceSizeBytes,
+                durationMillis = probed.durationMillis,
+                timeoutMs = encodeTimeoutMs(probed.durationMillis),
+                onProgressPercent = onProgressPercent
+            )
+            // P1-29/P1-37: cancellation (batch cancel, watchdog, or a
+            // pause-cancel) must propagate immediately — never fall through
+            // to the AVC encode or report a cancelled encode as usable.
+            if (hevcAttempt.exceptionOrNull() is CancellationException) {
+                tempOutputFile.delete()
+                throw hevcAttempt.exceptionOrNull()!!
             }
             // A "successful" HEVC export can still be corrupt or larger than
             // the source; only accept it after the same verification the
@@ -183,10 +190,6 @@ class VideoCompressionEngine(
                     durationMillis = probed.durationMillis
                 )
             }
-            if (hevcAttempt.exceptionOrNull() is CancellationException) {
-                tempOutputFile.delete()
-                throw hevcAttempt.exceptionOrNull()!!
-            }
         }
 
         // Direct H.264/AVC selection or automatic fallback when HEVC hardware encode is unavailable
@@ -198,17 +201,19 @@ class VideoCompressionEngine(
             options = options,
             isHevc = false
         )
-        runMedia3Export(
+        encodeWithBudgetRetry(
             sourceUri = sourceUri,
             tempOutputFile = tempOutputFile,
             videoMimeType = MimeTypes.VIDEO_H264,
             targetHeightPx = if (targetH < probed.displayHeight) targetH else null,
-            targetBitrateBps = avcBitrateBps,
-            audioBitrateBps = audioBitrateBps,
+            initialVideoBitrateBps = avcBitrateBps,
+            audioReserveBps = audioReserve,
             removeAudio = options.removeVideoAudio,
+            sourceSizeBytes = sourceSizeBytes,
+            durationMillis = probed.durationMillis,
             timeoutMs = encodeTimeoutMs(probed.durationMillis),
             onProgressPercent = onProgressPercent
-        )
+        ).getOrThrow()
 
         val suffix = if (options.removeVideoAudio) " (Muted)" else ""
         return VideoEncodeResult(
@@ -318,13 +323,119 @@ class VideoCompressionEngine(
     private fun encodeTimeoutMs(durationMillis: Long): Long =
         (durationMillis.coerceAtLeast(0L) * 4L).coerceIn(180_000L, 7_200_000L)
 
+    /**
+     * One encode, plus a single lower-bitrate retry when the result busts
+     * its size budget. This Media3 version has no audio-encoder-settings
+     * API, so the AAC track encodes at the platform default bitrate and
+     * can exceed the [audioReserveBps] the video bitrate was budgeted
+     * around, pushing the total file over the planned size (or even over
+     * the original). The excess is measured from the actual output and
+     * taken out of the video bitrate for the retry. The first encode is
+     * kept aside and restored unless the retry is valid and smaller (or
+     * the first was invalid), so a failed/worse retry never loses a
+     * usable result. Cancellation always propagates.
+     */
+    private suspend fun encodeWithBudgetRetry(
+        sourceUri: Uri,
+        tempOutputFile: File,
+        videoMimeType: String,
+        targetHeightPx: Int?,
+        initialVideoBitrateBps: Int,
+        audioReserveBps: Int,
+        removeAudio: Boolean,
+        sourceSizeBytes: Long,
+        durationMillis: Long,
+        timeoutMs: Long,
+        onProgressPercent: ((Int) -> Unit)?
+    ): Result<Unit> {
+        tempOutputFile.delete()
+        val first = runCatching {
+            runMedia3Export(
+                sourceUri = sourceUri,
+                tempOutputFile = tempOutputFile,
+                videoMimeType = videoMimeType,
+                targetHeightPx = targetHeightPx,
+                targetBitrateBps = initialVideoBitrateBps,
+                removeAudio = removeAudio,
+                timeoutMs = timeoutMs,
+                onProgressPercent = onProgressPercent
+            )
+        }
+        if (first.exceptionOrNull() is CancellationException) {
+            tempOutputFile.delete()
+            throw first.exceptionOrNull()!!
+        }
+        if (first.isFailure) return first
+
+        val firstBytes = tempOutputFile.length()
+        if (firstBytes <= 256L || durationMillis <= 0L) return first
+        val plannedBytes = (initialVideoBitrateBps.toLong() + audioReserveBps.toLong()) *
+            durationMillis / 8_000L
+        // 12% (min 64 KB) of container/encoder variance is not an overrun.
+        val budgetBytes = maxOf(plannedBytes * 112L / 100L, plannedBytes + 65_536L)
+        val overBudget = firstBytes > budgetBytes ||
+            (sourceSizeBytes > 0L && firstBytes >= sourceSizeBytes)
+        if (!overBudget) return first
+
+        val excessBps = (firstBytes - plannedBytes) * 8_000L / durationMillis
+        val retryBitrateBps = if (excessBps > 0L) {
+            // Remove the measured overrun from the video track, with at
+            // least a 5% cut so the retry is meaningfully smaller.
+            minOf(
+                initialVideoBitrateBps.toLong() - excessBps,
+                initialVideoBitrateBps.toLong() * 95L / 100L
+            )
+        } else {
+            // Planned size itself was at/over the original: cut 15%.
+            initialVideoBitrateBps.toLong() * 85L / 100L
+        }.coerceAtLeast(64_000L)
+        if (retryBitrateBps >= initialVideoBitrateBps.toLong()) return first
+
+        val backupFile = File(tempOutputFile.parentFile, tempOutputFile.name + ".pre-retry")
+        backupFile.delete()
+        if (!tempOutputFile.renameTo(backupFile)) return first
+
+        val retry = runCatching {
+            runMedia3Export(
+                sourceUri = sourceUri,
+                tempOutputFile = tempOutputFile,
+                videoMimeType = videoMimeType,
+                targetHeightPx = targetHeightPx,
+                targetBitrateBps = retryBitrateBps.toInt(),
+                removeAudio = removeAudio,
+                timeoutMs = timeoutMs,
+                onProgressPercent = onProgressPercent
+            )
+        }
+        if (retry.exceptionOrNull() is CancellationException) {
+            backupFile.delete()
+            tempOutputFile.delete()
+            throw retry.exceptionOrNull()!!
+        }
+        val retryBytes = if (retry.isSuccess) tempOutputFile.length() else 0L
+        val retryValid = retry.isSuccess && retryBytes > 256L &&
+            verifyEncodedVideo(tempOutputFile, durationMillis)
+        val keepRetry = retryValid &&
+            (retryBytes < firstBytes || !verifyEncodedVideo(backupFile, durationMillis))
+        if (keepRetry) {
+            backupFile.delete()
+        } else {
+            tempOutputFile.delete()
+            if (!backupFile.renameTo(tempOutputFile)) {
+                runCatching { backupFile.copyTo(tempOutputFile, overwrite = true) }
+                backupFile.delete()
+            }
+        }
+        // Success either way: the temp file now holds the better encode.
+        return first
+    }
+
     private suspend fun runMedia3Export(
         sourceUri: Uri,
         tempOutputFile: File,
         videoMimeType: String,
         targetHeightPx: Int?,
         targetBitrateBps: Int,
-        audioBitrateBps: Int,
         removeAudio: Boolean,
         timeoutMs: Long,
         onProgressPercent: ((Int) -> Unit)?
@@ -472,9 +583,11 @@ class VideoCompressionEngine(
         options: CompressJobOptions,
         isHevc: Boolean
     ): Int {
-        // Reserve audio stream budget unless audio is stripped so total MP4
-        // stays under source bitrate; the AAC encoder is capped at exactly
-        // this reserve in runMedia3Export.
+        // Reserve audio stream budget unless audio is stripped so the
+        // planned total MP4 stays under the source bitrate. This Media3
+        // version cannot cap the AAC encoder itself, so
+        // encodeWithBudgetRetry measures the actual output and retries
+        // with a lower video bitrate if the audio overran the reserve.
         val audioReserve = audioReserveBps(probed, options.removeVideoAudio)
         val sourceVideoBudgetBps = (probed.sourceBitrateBps - audioReserve).coerceAtLeast(64_000)
 
@@ -517,7 +630,7 @@ class VideoCompressionEngine(
         return minOf(resolutionScaled, sourceCapped).coerceIn(64_000, 45_000_000)
     }
 
-    /** Audio budget reserved from (and enforced on) the AAC encoder. */
+    /** Audio budget reserved for the AAC track in the planned total size. */
     private fun audioReserveBps(probed: ProbedVideoInfo, removeAudio: Boolean): Int =
         if (removeAudio) 0 else minOf(96_000, probed.sourceBitrateBps / 4)
             .coerceAtLeast(16_000)

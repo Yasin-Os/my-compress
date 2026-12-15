@@ -79,14 +79,25 @@ class ImageCompressionEngine(
                 format = TargetImageFormat.UNSUPPORTED,
                 unsupportedReason = "Animated GIF cannot be re-encoded without losing animation"
             )
-            // A target-KB cap can never be met by lossless PNG, so an explicit
-            // size target converts PNG to (alpha-preserving) lossy WebP even
-            // when the PNG-to-WebP toggle is off.
-            isPng && (options.convertPngToWebp || hasTargetSize) -> ImageEncodePlan(
+            // Lossless PNG ignores the quality slider entirely, so any
+            // quality below 100 (like an explicit target-KB cap, which
+            // lossless PNG can never meet) converts PNG to
+            // (alpha-preserving) lossy WebP at that quality, even when the
+            // PNG-to-WebP toggle is off. Only quality 100 with no target
+            // keeps true lossless PNG below.
+            isPng && (options.convertPngToWebp || hasTargetSize ||
+                options.quality < 100) -> ImageEncodePlan(
                 targetDisplayName = replaceExtension(originalName, ".webp"),
                 targetMimeType = "image/webp",
                 tempSuffix = ".webp",
-                format = webpFormat
+                // webpFormat is LOSSLESS at quality >= 98 with no target,
+                // which would again ignore the slider at 98-99; a sub-100
+                // quality must stay lossy so the slider always has effect.
+                format = if (options.quality < 100) {
+                    TargetImageFormat.WEBP_LOSSY
+                } else {
+                    webpFormat
+                }
             )
             isPng -> ImageEncodePlan(
                 targetDisplayName = originalName,

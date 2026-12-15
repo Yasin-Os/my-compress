@@ -464,9 +464,75 @@ fun MyCompressNavHost(
         }
     }
 
-    // MyCloud SlimTopUpdateBar: 44dp pill at top, no big popup
+
+    // MyCloud UpdateAvailableDialog (exact): new version = dialog,
+    // downloading/ready = SlimTopUpdateBar below.
+    val dialogUpdate = slimUpdate
+    if (dialogUpdate != null &&
+        updateDownloadState !is com.yasin.mycompress.ui.contract.UpdateDownloadState.Downloading &&
+        updateDownloadState !is com.yasin.mycompress.ui.contract.UpdateDownloadState.ReadyToInstall
+    ) {
+        val notes = dialogUpdate.notes.trim().take(400)
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissAvailableUpdate() },
+            icon = {
+                Icon(
+                    imageVector = androidx.compose.material.icons.Icons.Default.SystemUpdate,
+                    contentDescription = null,
+                    tint = Color(0xFF2CE0FF),
+                    modifier = Modifier.size(28.dp)
+                )
+            },
+            title = {
+                Text(
+                    text = "Update v${dialogUpdate.versionName} available",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column {
+                    Text(
+                        text = "Your version: ${com.yasin.mycompress.BuildConfig.VERSION_NAME}  \u2192  ${dialogUpdate.versionName}",
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 13.sp
+                    )
+                    if (notes.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = notes,
+                            color = Color.White.copy(alpha = 0.75f),
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { viewModel.startUpdateDownloadAndInstall() },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF2CE0FF))
+                ) {
+                    Text(text = "Update", color = Color(0xFF070B14), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissAvailableUpdate() }) {
+                    Text(text = "Later", color = Color.White.copy(alpha = 0.8f))
+                }
+            },
+            containerColor = Color(0xFF141824),
+            titleContentColor = Color.White,
+            textContentColor = Color.White
+        )
+    }
+
+    // MyCloud SlimTopUpdateBar: 44dp pill, downloading/ready only
     val visibleSlimUpdate = slimUpdate
-    if (visibleSlimUpdate != null) {
+    if (visibleSlimUpdate != null &&
+        (updateDownloadState is com.yasin.mycompress.ui.contract.UpdateDownloadState.Downloading ||
+            updateDownloadState is com.yasin.mycompress.ui.contract.UpdateDownloadState.ReadyToInstall)
+    ) {
         val dl = updateDownloadState
         Box(modifier = Modifier.fillMaxSize()) {
             androidx.compose.material3.Surface(

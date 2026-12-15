@@ -90,6 +90,7 @@ import com.yasin.mycompress.ui.components.AppCardDefaults
 import com.yasin.mycompress.ui.components.CompactSegmentedRow
 import com.yasin.mycompress.ui.components.ConfirmDestructiveDialog
 import com.yasin.mycompress.ui.components.FormatUtils
+import com.yasin.mycompress.ui.components.rememberDebouncedInt
 import com.yasin.mycompress.ui.components.TrashBottomSheet
 import com.yasin.mycompress.ui.contract.AppThemeMode
 import com.yasin.mycompress.ui.contract.ArchiveFormat
@@ -1102,10 +1103,18 @@ private fun CompactPhotosSettingsCard(
         mutableStateOf(settings.targetPhotoSizeKb != null)
     }
 
+    // Debounced estimate input (P1-68): title/slider stay live, the
+    // estimate recomputes once the drag settles.
+    val estimateQuality = rememberDebouncedInt(liveQuality)
+    val estimateResolution = if (estimateQuality == settings.effectiveQuality) {
+        settings.defaultMaxResolution
+    } else {
+        QualityResolutionLink.resolutionForPhotoQuality(estimateQuality)
+    }
     val liveEstimate = remember(
         samples.samplePhotoBytes,
-        liveQuality,
-        liveResolution,
+        estimateQuality,
+        estimateResolution,
         settings.turboModeEnabled,
         settings.targetPhotoSizeKb,
         settings.calibratedMozJpegSavingRatioQ82,
@@ -1113,8 +1122,8 @@ private fun CompactPhotosSettingsCard(
     ) {
         SavingsEstimator.estimatePhotoSample(
             samplePhotoBytes = samples.samplePhotoBytes,
-            quality = liveQuality,
-            maxResolution = liveResolution,
+            quality = estimateQuality,
+            maxResolution = estimateResolution,
             turboModeEnabled = settings.turboModeEnabled,
             targetPhotoSizeKb = settings.targetPhotoSizeKb,
             settings = settings
@@ -1266,13 +1275,19 @@ private fun CompactVideosSettingsCard(
         QualityResolutionLink.resolutionForVideoBitrateKbps(liveKbps)
     }
 
+    val estimateKbps = rememberDebouncedInt(liveKbps)
+    val estimateResolution = if (estimateKbps == seedKbps) {
+        settings.videoMaxResolution
+    } else {
+        QualityResolutionLink.resolutionForVideoBitrateKbps(estimateKbps)
+    }
     val liveVideoEstimate = remember(
         samples.sampleVideoBytes,
         samples.sampleVideoDurationMillis,
         samples.sampleVideoWidth,
         samples.sampleVideoHeight,
-        liveKbps,
-        liveResolution,
+        estimateKbps,
+        estimateResolution,
         settings.preferHevcHardware,
         settings.removeVideoAudio
     ) {
@@ -1282,8 +1297,8 @@ private fun CompactVideosSettingsCard(
             srcWidth = samples.sampleVideoWidth,
             srcHeight = samples.sampleVideoHeight,
             videoPreset = VideoQualityPreset.CUSTOM,
-            customVideoBitrateKbps = liveKbps,
-            videoMaxResolution = liveResolution,
+            customVideoBitrateKbps = estimateKbps,
+            videoMaxResolution = estimateResolution,
             preferHevcHardware = settings.preferHevcHardware,
             removeVideoAudio = settings.removeVideoAudio
         )
@@ -1341,8 +1356,8 @@ private fun CompactVideosSettingsCard(
         val h265Est = remember(
             samples.sampleVideoBytes,
             samples.sampleVideoDurationMillis,
-            liveKbps,
-            liveResolution,
+            estimateKbps,
+            estimateResolution,
             settings.removeVideoAudio
         ) {
             SavingsEstimator.estimateVideoSample(
@@ -1351,8 +1366,8 @@ private fun CompactVideosSettingsCard(
                 srcWidth = samples.sampleVideoWidth,
                 srcHeight = samples.sampleVideoHeight,
                 videoPreset = VideoQualityPreset.CUSTOM,
-                customVideoBitrateKbps = liveKbps,
-                videoMaxResolution = liveResolution,
+                customVideoBitrateKbps = estimateKbps,
+                videoMaxResolution = estimateResolution,
                 preferHevcHardware = true,
                 removeVideoAudio = settings.removeVideoAudio
             )
@@ -1360,8 +1375,8 @@ private fun CompactVideosSettingsCard(
         val h264Est = remember(
             samples.sampleVideoBytes,
             samples.sampleVideoDurationMillis,
-            liveKbps,
-            liveResolution,
+            estimateKbps,
+            estimateResolution,
             settings.removeVideoAudio
         ) {
             SavingsEstimator.estimateVideoSample(
@@ -1370,8 +1385,8 @@ private fun CompactVideosSettingsCard(
                 srcWidth = samples.sampleVideoWidth,
                 srcHeight = samples.sampleVideoHeight,
                 videoPreset = VideoQualityPreset.CUSTOM,
-                customVideoBitrateKbps = liveKbps,
-                videoMaxResolution = liveResolution,
+                customVideoBitrateKbps = estimateKbps,
+                videoMaxResolution = estimateResolution,
                 preferHevcHardware = false,
                 removeVideoAudio = settings.removeVideoAudio
             )
@@ -1384,8 +1399,8 @@ private fun CompactVideosSettingsCard(
         ) {
             CompactSegmentedRow(
                 options = listOf(
-                    "H.265 (−${h265Est.savedPercent}%)",
-                    "H.264 (−${h264Est.savedPercent}%)"
+                    "H.265 (≈ −${h265Est.savedPercent}%)",
+                    "H.264 (≈ −${h264Est.savedPercent}%)"
                 ),
                 selectedIndex = if (settings.preferHevcHardware) 0 else 1,
                 onSelect = { idx ->
@@ -1423,7 +1438,7 @@ private fun LiveEstimateBanner(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "~${FormatUtils.formatBytes(estimate.beforeBytes)} → ~${FormatUtils.formatBytes(estimate.afterBytes)} $unitName",
+                    text = "≈ ${FormatUtils.formatBytes(estimate.beforeBytes)} → ≈ ${FormatUtils.formatBytes(estimate.afterBytes)} $unitName",
                     style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -1444,7 +1459,7 @@ private fun LiveEstimateBanner(
                 color = MaterialTheme.colorScheme.primary
             ) {
                 Text(
-                    text = "−${estimate.savedPercent}%",
+                    text = "≈ −${estimate.savedPercent}%",
                     style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onPrimary,
@@ -1481,7 +1496,7 @@ private fun CompactArchivesSettingsCard(
 
     CompactSettingsCard(
         title = "Documents · Zstd L$liveLevel",
-        subtitle = "Lossless ${settings.archiveFormat.label} · slider level applies",
+        subtitle = "Lossless ${settings.archiveFormat.label} · max L13, auto L10",
         icon = MyCompressIcons.ArchiveFile
     ) {
         Row(
@@ -1525,7 +1540,7 @@ private fun CompactArchivesSettingsCard(
             }
         )
         Text(
-            text = "Text & logs save ~$estPct% at this level. Note: PDF pages are rebuilt as images — selectable text and links are lost.",
+            text = "Text & logs save ≈ $estPct% at this level (large/auto files use the caps above). Note: PDF pages are rebuilt as images — selectable text and links are lost.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

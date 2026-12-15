@@ -40,8 +40,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -100,10 +102,18 @@ class DefaultBatchCompressionGateway(
 
     private val isPaused = MutableStateFlow(false)
     private val stateMutex = Mutex()
+    // Serializes startBatch so a double-tap cannot launch two batches, and so
+    // cancelAndJoin of the previous batch finishes before the next one starts.
+    private val startMutex = Mutex()
+    @Volatile
     private var activeBatchJob: Job? = null
 
-    @Volatile
-    private var isBatchCancelledFlag = false
+    // NOTE: there is deliberately no global "batch cancelled" flag. A flag set
+    // by cancelBatch() was only reset at manual-batch start, so every later
+    // auto-compress document/PDF threw CancellationException forever.
+    // Cancellation is scoped to the coroutine Job instead (see
+    // compressArchiveItem): cancelling a batch cancels only that batch's job,
+    // and headless/auto single-item work starts with a fresh, active job.
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val inspectWorkerDispatcher = Dispatchers.IO.limitedParallelism(6)
@@ -212,11 +222,22 @@ class DefaultBatchCompressionGateway(
         items: List<CompressFileItem>,
         options: CompressJobOptions,
         settings: CompressSettings
+    ) = startMutex.withLock {
+        startBatchLocked(items, options, settings)
+    }
+
+    private suspend fun startBatchLocked(
+        items: List<CompressFileItem>,
+        options: CompressJobOptions,
+        settings: CompressSettings
     ) {
-        activeBatchJob?.cancel()
+        // Join the previous batch before starting a new one: cancel() alone
+        // let the old job keep running (and commit/delete files) alongside
+        // the new batch.
+        activeBatchJob?.cancelAndJoin()
+        activeBatchJob = null
         com.yasin.mycompress.service.CompressForegroundService.start(context)
         isPaused.value = false
-        isBatchCancelledFlag = false
 
         val workingMap = ConcurrentHashMap<String, CompressFileItem>(items.size)
         val orderedIds = items.map { item ->
@@ -344,7 +365,6 @@ class DefaultBatchCompressionGateway(
                     )
                 }
             } catch (cancelled: CancellationException) {
-                isBatchCancelledFlag = true
                 CrashReporter.updateAction("idle")
                 safeFileReplacer.cleanupAllStagingFiles()
                 for (id in orderedIds) {
@@ -358,6 +378,7 @@ class DefaultBatchCompressionGateway(
                     }
                 }
                 publishSnapshot(BatchRunState.CANCELLED, force = true)
+                com.yasin.mycompress.service.CompressForegroundService.stop(context)
                 throw cancelled
             } catch (unexpected: Throwable) {
                 CrashReporter.recordNonFatal("BatchLaunch", unexpected)
@@ -390,6 +411,10 @@ class DefaultBatchCompressionGateway(
         pendingMediaDeleteUris: MutableList<Uri>? = null,
         onVideoProgress: ((Int) -> Unit)? = null
     ): CompressFileItem {
+        // No shared cancel state to reset here: this entry (manual batch item
+        // or headless auto-compress) is governed only by its own coroutine
+        // job, so a previously cancelled batch cannot poison it.
+        currentCoroutineContext().ensureActive()
         CrashReporter.updateAction(
             action = "compress_${item.kind.name.lowercase(Locale.US)}",
             fileType = item.mimeType,
@@ -522,10 +547,17 @@ class DefaultBatchCompressionGateway(
     }
 
     override suspend fun cancelBatch() {
-        isBatchCancelledFlag = true
         isPaused.value = false
-        activeBatchJob?.cancel()
-        activeBatchJob = null
+        // Join, don't just cancel-and-forget: nulling the job while it was
+        // still unwinding let a following startBatch run alongside it, and
+        // the foreground service was never stopped on this path.
+        val job = activeBatchJob
+        job?.cancelAndJoin()
+        // Only clear/stop if a newer batch has not already taken over.
+        if (activeBatchJob === job) {
+            activeBatchJob = null
+            com.yasin.mycompress.service.CompressForegroundService.stop(context)
+        }
         safeFileReplacer.cleanupAllStagingFiles()
     }
 
@@ -590,6 +622,9 @@ class DefaultBatchCompressionGateway(
             }
 
             onItemProgress?.invoke(96)
+            // A cancelled/timed-out job must not commit (and delete the
+            // original) after its caller has already reported failure.
+            currentCoroutineContext().ensureActive()
             val outcome = safeFileReplacer.verifyAndCommit(
                 sourceUri = sourceUri,
                 parentTreeUri = parentTreeUri,
@@ -653,6 +688,7 @@ class DefaultBatchCompressionGateway(
             }
 
             onVideoProgress?.invoke(96)
+            currentCoroutineContext().ensureActive()
             val outcome = safeFileReplacer.verifyAndCommit(
                 sourceUri = sourceUri,
                 parentTreeUri = parentTreeUri,
@@ -666,7 +702,9 @@ class DefaultBatchCompressionGateway(
                 tempFile = tempFile,
                 requireSmallerThanOriginal = true,
                 originalsPolicy = settings.originalsPolicy,
-                verifyTempOutput = { candidate -> videoEngine.verifyEncodedVideo(candidate) }
+                verifyTempOutput = { candidate ->
+                    videoEngine.verifyEncodedVideo(candidate, encodeResult.durationMillis)
+                }
             )
 
             mapOutcomeToItem(
@@ -702,6 +740,23 @@ class DefaultBatchCompressionGateway(
         val tempFile = safeFileReplacer.createStagingTempFile(
             if (isPdf) ".pdf" else plan.tempSuffix
         )
+        // Scope cancellation to THIS item's job: batch cancel, auto-compress
+        // watchdog timeout, and caller cancellation all cancel this job,
+        // while a previously cancelled batch cannot affect a later auto run
+        // (the old global flag + stale activeBatchJob check did exactly that).
+        val itemJob = currentCoroutineContext()[Job]
+        fun throwIfItemCancelled() {
+            if (itemJob?.isActive == false) {
+                throw CancellationException("Compression cancelled")
+            }
+        }
+        // Exact source page count so PDF verification can require a match
+        // (rasterized output must never silently lose pages).
+        val sourcePdfPageCount = if (isPdf) {
+            PdfCompressor.probePageCount(context, sourceUri)
+        } else {
+            -1
+        }
         return try {
             val engineLabel = try {
                 if (isPdf) {
@@ -711,11 +766,7 @@ class DefaultBatchCompressionGateway(
                         tempOutputFile = tempFile,
                         jpegQuality = settings.effectiveQuality.coerceIn(55, 85),
                         onProgressPercent = onItemProgress,
-                        onChunkCheck = {
-                            if (isBatchCancelledFlag || activeBatchJob?.isCancelled == true) {
-                                throw CancellationException("Batch cancelled")
-                            }
-                        }
+                        onChunkCheck = { throwIfItemCancelled() }
                     )
                     if (!ok) error("PDF render failed")
                     "PDF Recompress"
@@ -727,16 +778,15 @@ class DefaultBatchCompressionGateway(
                     format = options.archiveFormat,
                     tempOutputFile = tempFile,
                     onChunkCheck = {
-                        if (isBatchCancelledFlag || activeBatchJob?.isCancelled == true) {
-                            throw CancellationException("Batch cancelled")
-                        }
-                        while (isPaused.value && !isBatchCancelledFlag) {
+                        throwIfItemCancelled()
+                        while (isPaused.value && itemJob?.isActive != false) {
                             try {
                                 Thread.sleep(50L)
                             } catch (_: InterruptedException) {
                                 throw CancellationException("Interrupted while paused")
                             }
                         }
+                        throwIfItemCancelled()
                     },
                     onProgressPercent = onItemProgress
                 )
@@ -753,6 +803,7 @@ class DefaultBatchCompressionGateway(
             }
 
             onItemProgress?.invoke(96)
+            currentCoroutineContext().ensureActive()
             val outcome = safeFileReplacer.verifyAndCommit(
                 sourceUri = sourceUri,
                 parentTreeUri = parentTreeUri,
@@ -767,7 +818,7 @@ class DefaultBatchCompressionGateway(
                 requireSmallerThanOriginal = true,
                 originalsPolicy = settings.originalsPolicy,
                 verifyTempOutput = { candidate ->
-                    if (isPdf) PdfCompressor.verifyPdf(candidate)
+                    if (isPdf) PdfCompressor.verifyPdf(candidate, sourcePdfPageCount)
                     else archiveEngine.verifyArchiveTempFile(
                         archiveFile = candidate,
                         format = options.archiveFormat,

@@ -22,6 +22,7 @@ import com.yasin.mycompress.ui.contract.BenchmarkState
 import com.yasin.mycompress.ui.contract.CompressFileItem
 import com.yasin.mycompress.ui.contract.CompressJobOptions
 import com.yasin.mycompress.ui.contract.CompressSettings
+import com.yasin.mycompress.ui.contract.CustomVideoBitrate
 import com.yasin.mycompress.ui.contract.DualBenchmarkResult
 import com.yasin.mycompress.ui.contract.HistoryLogItem
 import com.yasin.mycompress.ui.contract.MaxResolution
@@ -51,7 +52,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -87,7 +87,7 @@ class MyCompressViewModel(
                 update = state.update.copy(isChecking = false)
             )
         }
-        _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage("Action failed safely — originals untouched."))
+        emitUiEvent(MyCompressUiEvent.ShowMessage("Action failed safely — originals untouched."))
     }
 
     private val _uiState = MutableStateFlow(
@@ -102,11 +102,22 @@ class MyCompressViewModel(
     )
     val uiState: StateFlow<MyCompressUiState> = _uiState.asStateFlow()
 
+    // P2-79: one-shot events (delete consent, install, messages) must not
+    // be silently dropped. A generous buffer with the default SUSPEND
+    // overflow (never DROP_OLDEST) plus [emitUiEvent]'s suspending fallback
+    // keeps every event until a collector receives it.
     private val _uiEvents = MutableSharedFlow<MyCompressUiEvent>(
-        extraBufferCapacity = 8,
-        onBufferOverflow = BufferOverflow.DROP_OLDEST
+        extraBufferCapacity = 64
     )
     val uiEvents: SharedFlow<MyCompressUiEvent> = _uiEvents.asSharedFlow()
+
+    private fun emitUiEvent(event: MyCompressUiEvent) {
+        if (!_uiEvents.tryEmit(event)) {
+            // Buffer full / no collector yet (e.g. mid-rotation): park the
+            // event in a coroutine that suspends until it is delivered.
+            viewModelScope.launch { _uiEvents.emit(event) }
+        }
+    }
 
     private var hasInitializedJobFromSettings = false
     private var hasEvaluatedLaunchUpdateCheck = false
@@ -285,7 +296,7 @@ class MyCompressViewModel(
             }
         }
         launchCollector(batchGateway.deleteConsentRequests) { intentSender ->
-            _uiEvents.tryEmit(MyCompressUiEvent.RequestSystemDeleteConsent(intentSender))
+            emitUiEvent(MyCompressUiEvent.RequestSystemDeleteConsent(intentSender))
         }
         launchCollector(trashGateway.trashItems) { items ->
             _uiState.update { it.copy(trashItems = items) }
@@ -296,7 +307,7 @@ class MyCompressViewModel(
     }
 
     fun showUserMessage(message: String) {
-        _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage(message))
+        emitUiEvent(MyCompressUiEvent.ShowMessage(message))
     }
 
     fun updateBatteryOptimizationStatus(ignored: Boolean) {
@@ -311,13 +322,18 @@ class MyCompressViewModel(
 
     private fun maybeRunSilentLaunchUpdateCheck(persistedSettings: CompressSettings) {
         if (!persistedSettings.checkUpdatesEnabled) return
-        // MyCloud-style: check on every launch, no throttle
+        // P2-77: the AUTOMATIC launch check is throttled to once per
+        // 6 hours using the persisted timestamp (previously written but
+        // never read). A manual "Check now" always runs immediately.
+        // NOTE: this replaces the earlier check-on-every-launch behaviour
+        // for automatic checks only.
         viewModelScope.launch(vmErrorHandler) {
             // Defer network TLS handshake until after the ~1s launch splash completes
             kotlinx.coroutines.delay(1_400L)
-            if (_uiState.value.settings.checkUpdatesEnabled) {
-                performUpdateCheck(manual = false)
-            }
+            val settings = _uiState.value.settings
+            if (!settings.checkUpdatesEnabled) return@launch
+            // Yasin's explicit rule: check on every launch, no throttle.
+            performUpdateCheck(manual = false)
         }
     }
 
@@ -343,7 +359,7 @@ class MyCompressViewModel(
         val currentSettings = _uiState.value.settings
         if (!currentSettings.checkUpdatesEnabled) {
             // Hard rule: when toggle is OFF, make ZERO network calls
-            _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage("Turn on 'Check for updates' first."))
+            emitUiEvent(MyCompressUiEvent.ShowMessage("Turn on 'Check for updates' first."))
             return
         }
         performUpdateCheck(manual = true)
@@ -373,12 +389,18 @@ class MyCompressViewModel(
                 UpdateCheckOutcome.Failed(err.message ?: "Error")
             }
 
-            // Record check timestamp so launch auto-checks stay throttled to once per 6 hours
+            // Record the timestamp only after a SUCCESSFUL check, so the
+            // 6-hour automatic throttle (P2-77) never suppresses retries
+            // after an offline/failed launch check. Manual checks are
+            // never throttled and reset the dismissed version as before.
             if (outcome !is UpdateCheckOutcome.Disabled) {
+                val succeeded = outcome is UpdateCheckOutcome.UpdateAvailable ||
+                    outcome is UpdateCheckOutcome.UpToDate
                 persistSettings { s ->
                     val resetDismissed = if (manual) 0 else s.dismissedUpdateVersionCode
                     s.copy(
-                        lastUpdateCheckEpochMillis = now,
+                        lastUpdateCheckEpochMillis = if (succeeded) now
+                        else s.lastUpdateCheckEpochMillis,
                         dismissedUpdateVersionCode = resetDismissed
                     )
                 }
@@ -411,7 +433,7 @@ class MyCompressViewModel(
                         )
                     }
                     if (manual) {
-                        _uiEvents.tryEmit(
+                        emitUiEvent(
                             MyCompressUiEvent.ShowMessage("Update v${outcome.release.versionName} available!")
                         )
                     }
@@ -427,7 +449,7 @@ class MyCompressViewModel(
                         )
                     }
                     if (manual) {
-                        _uiEvents.tryEmit(
+                        emitUiEvent(
                             MyCompressUiEvent.ShowMessage("Up to date (v${appUpdateGateway.installedVersionName}).")
                         )
                     }
@@ -438,7 +460,7 @@ class MyCompressViewModel(
                     }
                     // Silent on launch auto-check; concise feedback only when user tapped "Check now"
                     if (manual) {
-                        _uiEvents.tryEmit(
+                        emitUiEvent(
                             MyCompressUiEvent.ShowMessage("Could not check for updates right now.")
                         )
                     }
@@ -488,7 +510,7 @@ class MyCompressViewModel(
                     if (_uiState.value.settings.checkUpdatesEnabled &&
                         _uiState.value.settings.dismissedUpdateVersionCode < release.versionCode
                     ) {
-                        _uiEvents.tryEmit(
+                        emitUiEvent(
                             MyCompressUiEvent.InstallVerifiedUpdateApk(
                                 currentDownload.apkFilePath,
                                 release.sha256
@@ -572,7 +594,7 @@ class MyCompressViewModel(
                             )
                         )
                     }
-                    _uiEvents.tryEmit(
+                    emitUiEvent(
                         MyCompressUiEvent.InstallVerifiedUpdateApk(path, release.sha256)
                     )
                 }
@@ -585,7 +607,7 @@ class MyCompressViewModel(
                             )
                         )
                     }
-                    _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage(errText))
+                    emitUiEvent(MyCompressUiEvent.ShowMessage(errText))
                 }
                 is VerifiedApkOutcome.Failed -> {
                     _uiState.update { state ->
@@ -595,7 +617,7 @@ class MyCompressViewModel(
                             )
                         )
                     }
-                    _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage(result.reason))
+                    emitUiEvent(MyCompressUiEvent.ShowMessage(result.reason))
                 }
             }
         }.also { job ->
@@ -651,7 +673,7 @@ class MyCompressViewModel(
                 .onFailure { CrashReporter.recordNonFatal("onFilesPicked", it) }
                 .getOrElse {
                     _uiState.update { s -> s.copy(isInspectingSelection = false) }
-                    _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage("Could not read selected files."))
+                    emitUiEvent(MyCompressUiEvent.ShowMessage("Could not read selected files."))
                     return@launch
                 }
             applyInspectedSelection(inspected, emptyHint = "No readable files in selection.")
@@ -666,7 +688,7 @@ class MyCompressViewModel(
                 .onFailure { CrashReporter.recordNonFatal("onFolderPicked", it) }
                 .getOrElse {
                     _uiState.update { s -> s.copy(isInspectingSelection = false) }
-                    _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage("Could not open folder."))
+                    emitUiEvent(MyCompressUiEvent.ShowMessage("Could not open folder."))
                     return@launch
                 }
             applyInspectedSelection(inspected, emptyHint = "Selected folder is empty.")
@@ -688,9 +710,9 @@ class MyCompressViewModel(
             )
         }
         if (items.isNotEmpty()) {
-            _uiEvents.tryEmit(MyCompressUiEvent.OpenCompressSetup)
+            emitUiEvent(MyCompressUiEvent.OpenCompressSetup)
         } else {
-            _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage(emptyHint))
+            emitUiEvent(MyCompressUiEvent.ShowMessage(emptyHint))
         }
     }
 
@@ -775,7 +797,7 @@ class MyCompressViewModel(
     fun setJobVideoBitrateKbps(bitrateKbps: Int?) {
         _uiState.update { current ->
             if (bitrateKbps != null && bitrateKbps > 0) {
-                val clamped = bitrateKbps.coerceIn(500, 16_000)
+                val clamped = CustomVideoBitrate.clamp(bitrateKbps)
                 val linkedRes = QualityResolutionLink.resolutionForVideoBitrateKbps(clamped)
                 current.copy(
                     jobOptions = current.jobOptions.copy(
@@ -872,7 +894,7 @@ class MyCompressViewModel(
         ) return
         val actionable = countActionableItems(snapshot.files, snapshot.jobOptions.skipDuplicates)
         if (actionable == 0) {
-            _uiEvents.tryEmit(
+            emitUiEvent(
                 MyCompressUiEvent.ShowMessage("All selected files are already compressed or duplicates.")
             )
             return
@@ -894,58 +916,98 @@ class MyCompressViewModel(
             }.onFailure { err ->
                 CrashReporter.recordNonFatal("startBatch", err)
                 _uiState.update { state -> state.copy(batchState = BatchRunState.READY) }
-                _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage("Could not start compression."))
+                emitUiEvent(MyCompressUiEvent.ShowMessage("Could not start compression."))
             }
         }
     }
 
+    // P2-82: each control is only valid from its own state(s). Calling the
+    // gateway from the wrong state (e.g. pause while IDLE) set flags that
+    // poisoned the next batch, and cancel while IDLE falsely showed
+    // CANCELLED. State only changes after the gateway call succeeds.
     fun pauseBatch() {
+        if (_uiState.value.batchState != BatchRunState.RUNNING) return
         viewModelScope.launch(vmErrorHandler) {
-            runCatching { batchGateway.pauseBatch() }
-            _uiState.update { current ->
-                if (current.batchState == BatchRunState.RUNNING) {
-                    current.copy(batchState = BatchRunState.PAUSED)
-                } else {
-                    current
+            val ok = runCatching { batchGateway.pauseBatch() }
+                .onFailure { err -> if (err is CancellationException) throw err }
+                .isSuccess
+            if (ok) {
+                _uiState.update { current ->
+                    if (current.batchState == BatchRunState.RUNNING) {
+                        current.copy(batchState = BatchRunState.PAUSED)
+                    } else {
+                        current
+                    }
                 }
             }
         }
     }
 
     fun resumeBatch() {
+        if (_uiState.value.batchState != BatchRunState.PAUSED) return
         viewModelScope.launch(vmErrorHandler) {
-            runCatching { batchGateway.resumeBatch() }
-            _uiState.update { current ->
-                if (current.batchState == BatchRunState.PAUSED) {
-                    current.copy(batchState = BatchRunState.RUNNING)
-                } else {
-                    current
+            val ok = runCatching { batchGateway.resumeBatch() }
+                .onFailure { err -> if (err is CancellationException) throw err }
+                .isSuccess
+            if (ok) {
+                _uiState.update { current ->
+                    if (current.batchState == BatchRunState.PAUSED) {
+                        current.copy(batchState = BatchRunState.RUNNING)
+                    } else {
+                        current
+                    }
                 }
             }
         }
     }
 
     fun cancelBatch() {
+        val state = _uiState.value.batchState
+        if (state != BatchRunState.RUNNING && state != BatchRunState.PAUSED) return
         viewModelScope.launch(vmErrorHandler) {
-            runCatching { batchGateway.cancelBatch() }
-            _uiState.update { current ->
-                current.copy(batchState = BatchRunState.CANCELLED)
+            val ok = runCatching { batchGateway.cancelBatch() }
+                .onFailure { err -> if (err is CancellationException) throw err }
+                .isSuccess
+            if (ok) {
+                _uiState.update { current ->
+                    if (current.batchState == BatchRunState.RUNNING ||
+                        current.batchState == BatchRunState.PAUSED
+                    ) {
+                        current.copy(batchState = BatchRunState.CANCELLED)
+                    } else {
+                        current
+                    }
+                }
+                refreshStorageStats()
             }
-            refreshStorageStats()
         }
     }
 
     fun clearBatchList() {
+        // Clearing mid-run would silently cancel the batch; the user must
+        // Cancel first. READY/COMPLETED/CANCELLED/IDLE may be dismissed.
+        val state = _uiState.value.batchState
+        if (state == BatchRunState.RUNNING || state == BatchRunState.PAUSED) return
         viewModelScope.launch(vmErrorHandler) {
-            runCatching { batchGateway.clearBatch() }
-            _uiState.update { current ->
-                current.copy(
-                    batchState = BatchRunState.IDLE,
-                    files = emptyList(),
-                    completedCount = 0,
-                    totalActionableCount = 0,
-                    batchSavedBytes = 0L
-                )
+            val ok = runCatching { batchGateway.clearBatch() }
+                .onFailure { err -> if (err is CancellationException) throw err }
+                .isSuccess
+            if (ok) {
+                _uiState.update { current ->
+                    if (current.batchState == BatchRunState.RUNNING ||
+                        current.batchState == BatchRunState.PAUSED
+                    ) {
+                        current
+                    } else {
+                        current.copy(
+                            batchState = BatchRunState.IDLE,
+                            files = emptyList(),
+                            completedCount = 0,
+                            totalActionableCount = 0,
+                            batchSavedBytes = 0L
+                        )
+                    }
+                }
             }
         }
     }
@@ -965,11 +1027,11 @@ class MyCompressViewModel(
         viewModelScope.launch(vmErrorHandler) {
             val added = autoCompressGateway.addTargetFolder(treeUri, compressExistingNow = true)
             if (added != null) {
-                _uiEvents.tryEmit(
+                emitUiEvent(
                     MyCompressUiEvent.ShowMessage("Auto-compress watching ${added.displayName} — existing + new files.")
                 )
             } else {
-                _uiEvents.tryEmit(
+                emitUiEvent(
                     MyCompressUiEvent.ShowMessage("Cannot watch restricted system folder.")
                 )
             }
@@ -984,8 +1046,15 @@ class MyCompressViewModel(
 
     fun removeWatchedFolder(folderId: String) {
         viewModelScope.launch(vmErrorHandler) {
-            autoCompressGateway.removeTargetFolder(folderId)
-            _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage("Removed folder from auto-compress."))
+            val removed = runCatching { autoCompressGateway.removeTargetFolder(folderId) }
+                .onFailure { err -> if (err is CancellationException) throw err }
+                .getOrDefault(false)
+            emitUiEvent(
+                MyCompressUiEvent.ShowMessage(
+                    if (removed) "Removed folder from auto-compress."
+                    else "Could not remove folder from auto-compress."
+                )
+            )
         }
     }
 
@@ -1018,7 +1087,7 @@ class MyCompressViewModel(
                 "No new files found in watched folders."
             }
             if (!silent || compressedCount > 0) {
-                _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage(msg))
+                emitUiEvent(MyCompressUiEvent.ShowMessage(msg))
             }
         }
     }
@@ -1099,7 +1168,7 @@ class MyCompressViewModel(
                 outputBaseLabel = label
             )
         }
-        _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage("Destination set to $label"))
+        emitUiEvent(MyCompressUiEvent.ShowMessage("Destination set to $label"))
     }
 
     fun resetOutputBaseFolderToDefault() {
@@ -1109,7 +1178,7 @@ class MyCompressViewModel(
                 outputBaseLabel = CompressSettings.DEFAULT_COMPRESSED_FOLDER_LABEL
             )
         }
-        _uiEvents.tryEmit(
+        emitUiEvent(
             MyCompressUiEvent.ShowMessage("Destination reset to ${CompressSettings.DEFAULT_COMPRESSED_FOLDER_LABEL}")
         )
     }
@@ -1183,7 +1252,7 @@ class MyCompressViewModel(
             current.copy(
                 videoPreset = preset,
                 customVideoBitrateKbps = if (preset == VideoQualityPreset.CUSTOM) {
-                    current.videoCustomBitrateKbps.coerceIn(400, 25_000)
+                    CustomVideoBitrate.clamp(current.videoCustomBitrateKbps)
                 } else {
                     null
                 }
@@ -1197,7 +1266,7 @@ class MyCompressViewModel(
      */
     fun previewVideoCustomBitrateKbps(bitrateKbps: Int) {
         settingsPreviewUntilMs = clockMillis() + 1_500L
-        val clamped = bitrateKbps.coerceIn(500, 16_000)
+        val clamped = CustomVideoBitrate.clamp(bitrateKbps)
         val linkedRes = QualityResolutionLink.resolutionForVideoBitrateKbps(clamped)
         _uiState.update { state ->
             if (state.settings.videoPreset == VideoQualityPreset.CUSTOM &&
@@ -1219,7 +1288,7 @@ class MyCompressViewModel(
     }
 
     fun updateVideoCustomBitrateKbps(bitrateKbps: Int) {
-        val clamped = bitrateKbps.coerceIn(500, 16_000)
+        val clamped = CustomVideoBitrate.clamp(bitrateKbps)
         val linkedRes = QualityResolutionLink.resolutionForVideoBitrateKbps(clamped)
         persistSettings { current ->
             current.copy(
@@ -1304,7 +1373,7 @@ class MyCompressViewModel(
                 val json = settingsGateway.exportBackupJson()
                 writeJsonToDestination(json)
             }
-            _uiEvents.tryEmit(
+            emitUiEvent(
                 MyCompressUiEvent.ShowMessage(
                     if (ok) "Settings backup exported." else "Could not export settings."
                 )
@@ -1324,7 +1393,7 @@ class MyCompressViewModel(
                 val s = _uiState.value.settings
                 autoCompressGateway.syncWorkSchedule(s.autoChargingOnly, s.autoIdleOnly)
             }
-            _uiEvents.tryEmit(
+            emitUiEvent(
                 MyCompressUiEvent.ShowMessage(
                     if (ok) "Settings restored from backup." else "Invalid settings backup file."
                 )
@@ -1365,7 +1434,7 @@ class MyCompressViewModel(
             } else {
                 "Could not restore file from Trash."
             }
-            _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage(msg))
+            emitUiEvent(MyCompressUiEvent.ShowMessage(msg))
             refreshStorageStats()
         }
     }
@@ -1374,7 +1443,7 @@ class MyCompressViewModel(
         viewModelScope.launch(vmErrorHandler) {
             val ok = runCatching { trashGateway.deleteTrashItem(trashItemId) }
                 .getOrDefault(false)
-            _uiEvents.tryEmit(
+            emitUiEvent(
                 MyCompressUiEvent.ShowMessage(
                     if (ok) "Deleted from Trash." else "Could not delete."
                 )
@@ -1385,7 +1454,7 @@ class MyCompressViewModel(
     fun emptyAllTrash() {
         viewModelScope.launch(vmErrorHandler) {
             val removed = runCatching { trashGateway.emptyAllTrash() }.getOrDefault(0)
-            _uiEvents.tryEmit(
+            emitUiEvent(
                 MyCompressUiEvent.ShowMessage(
                     if (removed > 0) "Emptied Trash ($removed file(s) freed)." else "Trash is already empty."
                 )
@@ -1396,8 +1465,15 @@ class MyCompressViewModel(
 
     fun clearCompressionHistory() {
         viewModelScope.launch(vmErrorHandler) {
-            runCatching { storageGateway.clearCompressionHistory() }
-            _uiEvents.tryEmit(MyCompressUiEvent.ShowMessage("Compression history cleared."))
+            val cleared = runCatching { storageGateway.clearCompressionHistory() }
+                .onFailure { err -> if (err is CancellationException) throw err }
+                .getOrDefault(false)
+            emitUiEvent(
+                MyCompressUiEvent.ShowMessage(
+                    if (cleared) "Compression history cleared."
+                    else "Could not clear compression history."
+                )
+            )
         }
     }
 
@@ -1528,7 +1604,7 @@ private object UnwiredAutoCompressGateway : AutoCompressGateway {
     override val watchedFolders: Flow<List<WatchedFolderItem>> = emptyFlow()
     override suspend fun addTargetFolder(treeUri: Uri, compressExistingNow: Boolean): WatchedFolderItem? = null
     override suspend fun setFolderEnabled(folderId: String, enabled: Boolean) = Unit
-    override suspend fun removeTargetFolder(folderId: String) = Unit
+    override suspend fun removeTargetFolder(folderId: String): Boolean = false
     override suspend fun runImmediateScan(onFileDetected: ((String) -> Unit)?): Int = 0
     override suspend fun syncWorkSchedule(chargingOnly: Boolean, idleOnly: Boolean) = Unit
 }

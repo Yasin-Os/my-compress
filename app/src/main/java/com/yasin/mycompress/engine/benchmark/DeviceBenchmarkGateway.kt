@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import com.yasin.mycompress.diagnostics.CrashReporter
 import com.yasin.mycompress.engine.image.ImageCompressionEngine
+import com.yasin.mycompress.engine.image.MozJpegNative
 import com.yasin.mycompress.ui.contract.BenchmarkGateway
 import com.yasin.mycompress.ui.contract.CompressJobOptions
 import com.yasin.mycompress.ui.contract.DualBenchmarkResult
@@ -43,6 +44,12 @@ class DeviceBenchmarkGateway(
         withContext(Dispatchers.Default) {
             val benchDir = File(context.cacheDir, "benchmark_${UUID.randomUUID()}").apply { mkdirs() }
             try {
+                // Without the native library the "MozJPEG" pass would silently
+                // run Turbo and report its numbers as MozJPEG. Fail honestly
+                // (the caller shows "benchmark could not complete") instead.
+                check(MozJpegNative.isNativeLoaded) {
+                    "MozJPEG native library unavailable; benchmark cannot measure it"
+                }
                 val safeQ = quality.coerceIn(10, 100)
                 val sampleFiles = (0 until SAMPLE_COUNT).map { idx ->
                     val srcFile = File(benchDir, "sample_$idx.jpg")
@@ -130,6 +137,14 @@ class DeviceBenchmarkGateway(
                         check(imageEngine.verifyEncodedImage(outTemp)) {
                             "Benchmark output failed decode verification ($prefix #$idx)"
                         }
+                        // The pass must have run the engine it claims: a
+                        // MozJPEG failure now falls back to Turbo in the
+                        // image engine, and that must not be timed/reported
+                        // as MozJPEG (or vice versa).
+                        val expectedLabel = if (turboMode) "Turbo" else "MozJPEG JNI"
+                        check(res.engineLabel.startsWith(expectedLabel)) {
+                            "Benchmark pass $prefix ran ${res.engineLabel}, expected $expectedLabel"
+                        }
                         res.bytesWritten
                     } finally {
                         runCatching { outTemp.delete() }
@@ -144,9 +159,12 @@ class DeviceBenchmarkGateway(
         val inputMb = totalInputBytes.toDouble() / (1024.0 * 1024.0)
         val seconds = elapsedNanos.toDouble() / 1_000_000_000.0
         val mbPerSec = (inputMb / seconds).toFloat()
+        // No false floor: if the output grew, the ratio is negative and is
+        // reported as such (the old coerceIn(0.05f, …) claimed ≥5% saving
+        // even when the benchmark output was larger than the input).
         val savingRatio = ((totalInputBytes - totalOutputBytes).toDouble() / totalInputBytes.toDouble())
             .toFloat()
-            .coerceIn(0.05f, 0.92f)
+            .coerceAtMost(0.92f)
 
         return SinglePassMetrics(
             mbPerSec = mbPerSec,

@@ -652,7 +652,7 @@ class MyCompressEngineSafetyTest {
         assertTrue(a.exists())
         assertTrue(CrashReporter.getLogCount(context) >= 1)
         val combinedLog = CrashReporter.readCombinedLogs(context)
-        assertTrue(combinedLog.contains("My Compressor v3.1.0 Diagnostic Log"))
+        assertTrue(combinedLog.contains("My Compressor v3.2.0 Diagnostic Log"))
         CrashReporter.clearLogs(context)
         assertEquals(0, CrashReporter.getLogCount(context))
     }
@@ -873,8 +873,8 @@ class MyCompressEngineSafetyTest {
         val launcherLabel = context.applicationInfo.loadLabel(context.packageManager).toString()
         assertEquals("My Compressor", launcherLabel)
         assertEquals("com.yasin.mycompress", context.packageName)
-        assertEquals(31, BuildConfig.VERSION_CODE)
-        assertEquals("3.1.0", BuildConfig.VERSION_NAME)
+        assertEquals(32, BuildConfig.VERSION_CODE)
+        assertEquals("3.2.0", BuildConfig.VERSION_NAME)
     }
 
     @Test

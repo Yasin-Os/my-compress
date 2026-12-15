@@ -3,7 +3,10 @@ package com.yasin.mycompress.ui.components
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +33,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -47,18 +53,34 @@ private fun easeOut(x: Float): Float = 1f - (1f - x) * (1f - x) * (1f - x)
 @Composable
 fun LaunchSquashSplash(onFinished: () -> Unit) {
     var hasFinished by remember { mutableStateOf(false) }
-    val clock = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
-        clock.animateTo(3000f, tween(3000, easing = LinearEasing))
+    // Finish exactly once: timer, tap-to-skip, or back press (P2-94).
+    // The clickable below also consumes taps so they cannot fall
+    // through to the NavHost mounted behind the splash.
+    fun finish() {
         if (!hasFinished) {
             hasFinished = true
             onFinished()
         }
     }
+    BackHandler { finish() }
+    val clock = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        clock.animateTo(3000f, tween(3000, easing = LinearEasing))
+        finish()
+    }
     val t = clock.value
     val bg = Color(0xFFF5F9FF)
     Box(
-        modifier = Modifier.fillMaxSize().background(bg),
+        modifier = Modifier
+            .fillMaxSize()
+            .background(bg)
+            .semantics { contentDescription = "My Compressor splash" }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                role = Role.Button,
+                onClickLabel = "Skip splash"
+            ) { finish() },
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {

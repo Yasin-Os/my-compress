@@ -61,8 +61,8 @@ to this project's gradle.properties.
 	uses-permission#com.google.android.gms.permission.AD_ID was tagged at AndroidManifest.xml:15 to remove other declarations but no other declaration present
 
 > Task :app:processReleaseManifest
-> Task :app:extractProguardFiles
 > Task :app:javaPreCompileRelease
+> Task :app:extractProguardFiles
 > Task :app:configureCMakeRelWithDebInfo[arm64-v8a]
 > Task :app:buildCMakeRelWithDebInfo[arm64-v8a]
 > Task :app:configureCMakeRelWithDebInfo[armeabi-v7a]
@@ -71,21 +71,21 @@ to this project's gradle.properties.
 > Task :app:buildCMakeRelWithDebInfo[x86_64]
 > Task :app:mergeReleaseJniLibFolders
 > Task :app:mergeReleaseNativeLibs
-> Task :app:processReleaseManifestForPackage
 > Task :app:checkReleaseDuplicateClasses
+> Task :app:processReleaseManifestForPackage
 > Task :app:stripReleaseDebugSymbols
-> Task :app:mergeReleaseArtProfile
-> Task :app:extractReleaseNativeSymbolTables
 > Task :app:mergeReleaseStartupProfile
+> Task :app:mergeReleaseArtProfile
 > Task :app:mergeReleaseShaders
 > Task :app:compileReleaseShaders NO-SOURCE
 > Task :app:generateReleaseAssets UP-TO-DATE
-> Task :app:mergeReleaseNativeDebugMetadata
+> Task :app:extractReleaseNativeSymbolTables
 > Task :app:mergeReleaseAssets
 > Task :app:compressReleaseAssets
+> Task :app:mergeReleaseNativeDebugMetadata
 > Task :app:extractReleaseVersionControlInfo
-> Task :app:collectReleaseDependencies
 > Task :app:processReleaseResources
+> Task :app:collectReleaseDependencies
 > Task :app:sdkReleaseDependencyData
 > Task :app:validateSigningRelease
 > Task :app:writeReleaseAppMetadata
@@ -93,8 +93,7 @@ to this project's gradle.properties.
 > Task :app:kspReleaseKotlin
 
 > Task :app:compileReleaseKotlin FAILED
-e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/navigation/MyCompressNavHost.kt:3:47 Unresolved reference 'SystemUpdate'.
-e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/navigation/MyCompressNavHost.kt:488:81 Unresolved reference 'SystemUpdate'.
+e: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/navigation/MyCompressNavHost.kt:487:81 Unresolved reference 'Refresh'.
 
 FAILURE: Build failed with an exception.
 
@@ -109,5 +108,5 @@ Execution failed for task ':app:compileReleaseKotlin'.
 > Run with --scan to get full insights.
 > Get more help at https://help.gradle.org.
 
-BUILD FAILED in 1m 40s
+BUILD FAILED in 1m 53s
 42 actionable tasks: 42 executed

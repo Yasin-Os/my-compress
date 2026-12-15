@@ -1671,11 +1671,7 @@ private fun CompactAutoCompressCard(
             )
             FilterChip(
                 selected = state.isBatteryOptimizationIgnored,
-                onClick = {
-                    if (!state.isBatteryOptimizationIgnored) {
-                        onRequestBatteryOptimizationExemption()
-                    }
-                },
+                onClick = { onRequestBatteryOptimizationExemption() },
                 label = {
                     Text(
                         text = if (state.isBatteryOptimizationIgnored) "Battery: Unrestricted" else "Allow Background",

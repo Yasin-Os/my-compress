@@ -873,7 +873,7 @@ class MyCompressEngineSafetyTest {
         val launcherLabel = context.applicationInfo.loadLabel(context.packageManager).toString()
         assertEquals("My Compressor", launcherLabel)
         assertEquals("com.yasin.mycompress", context.packageName)
-        assertEquals(17, BuildConfig.VERSION_CODE)
+        assertEquals(30, BuildConfig.VERSION_CODE)
         assertEquals("3.0.0", BuildConfig.VERSION_NAME)
     }
 

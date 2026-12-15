@@ -53,8 +53,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.yasin.mycompress.ui.components.AppCardDefaults
 import com.yasin.mycompress.ui.components.SqueezeCompressAnimation
 import com.yasin.mycompress.ui.components.AppSectionCard
@@ -66,6 +67,7 @@ import com.yasin.mycompress.ui.components.rememberDebouncedInt
 import com.yasin.mycompress.ui.contract.ArchiveFormat
 import com.yasin.mycompress.ui.contract.BatchRunState
 import com.yasin.mycompress.ui.contract.CompressSettings
+import com.yasin.mycompress.ui.contract.CustomVideoBitrate
 import com.yasin.mycompress.ui.contract.FileJobStatus
 import com.yasin.mycompress.ui.contract.MaxResolution
 import com.yasin.mycompress.ui.contract.MyCompressUiState
@@ -119,14 +121,14 @@ fun CompressScreen(
     val liveQuality = qualitySlider.roundToInt().coerceIn(10, 100)
 
     val initialVideoKbps = (state.jobOptions.customVideoBitrateKbps
-        ?: state.jobOptions.videoPreset.base1080pHevcKbps).coerceIn(500, 16_000)
+        ?: state.jobOptions.videoPreset.base1080pHevcKbps).let(CustomVideoBitrate::clamp)
     var videoBitrateSlider by remember(initialVideoKbps) {
         mutableFloatStateOf(initialVideoKbps.toFloat())
     }
     LaunchedEffect(initialVideoKbps) {
         videoBitrateSlider = initialVideoKbps.toFloat()
     }
-    val liveVideoKbps = ((videoBitrateSlider.roundToInt() / 100) * 100).coerceIn(500, 16_000)
+    val liveVideoKbps = CustomVideoBitrate.clamp((videoBitrateSlider.roundToInt() / 100) * 100)
 
     // Sliders stay local while dragging and commit once on release (P1-68):
     // no ViewModel state update (and whole-screen recompose) per step. The
@@ -320,7 +322,7 @@ fun CompressScreen(
                                 enabled = controlsEditable,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(28.dp)
+                                    .semantics { contentDescription = "Photo quality" }
                             )
                         }
 
@@ -448,16 +450,16 @@ fun CompressScreen(
                                 onValueChange = { next -> videoBitrateSlider = next },
                                 onValueChangeFinished = {
                                     val snapped = ((videoBitrateSlider.roundToInt() / 100) * 100)
-                                        .coerceIn(500, 16_000)
+                                        .let(CustomVideoBitrate::clamp)
                                     if (snapped != state.jobOptions.customVideoBitrateKbps) {
                                         onSelectVideoBitrateKbps(snapped)
                                     }
                                 },
-                                valueRange = 500f..16_000f,
+                                valueRange = CustomVideoBitrate.MIN_KBPS.toFloat()..CustomVideoBitrate.MAX_KBPS.toFloat(),
                                 enabled = controlsEditable,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(28.dp)
+                                    .semantics { contentDescription = "Video bitrate" }
                             )
                         }
 
@@ -519,7 +521,11 @@ fun CompressScreen(
                                     valueRange = 1f..19f,
                                     steps = 17,
                                     enabled = controlsEditable,
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .semantics {
+                                            contentDescription = "Document archive level"
+                                        }
                                 )
                             }
                             Text(

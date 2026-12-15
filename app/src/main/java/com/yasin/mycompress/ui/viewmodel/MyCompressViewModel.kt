@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.yasin.mycompress.diagnostics.CrashReporter
 import com.yasin.mycompress.engine.autocompress.DefaultAutoCompressGateway
+import com.yasin.mycompress.engine.update.AppUpdateParser
 import com.yasin.mycompress.engine.update.DefaultAppUpdateGateway
 import com.yasin.mycompress.ui.contract.AccentPalette
 import com.yasin.mycompress.ui.contract.AppThemeMode
@@ -63,7 +64,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.security.MessageDigest
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -117,6 +117,9 @@ class MyCompressViewModel(
     private var updateCheckJob: Job? = null
     private var updateDownloadJob: Job? = null
     private var batchStartJob: Job? = null
+    // Monotonic batch run id source (P1-67); only touched on the main thread
+    // (UI actions + gateway collectors), so a plain counter is enough.
+    private var nextBatchRunId: Long = 0L
     private var benchmarkJob: Job? = null
     private var autoScanJob: Job? = null
 
@@ -128,6 +131,18 @@ class MyCompressViewModel(
 
     init {
         observeGateways()
+        // P1-23: re-surface delete consent persisted by an earlier run that
+        // was never answered (notifications off/dismissed, process death).
+        // Delayed past the launch splash so the system dialog does not pop
+        // over it; the gateway emits on the existing consent flow.
+        viewModelScope.launch(vmErrorHandler) {
+            delay(1_500L)
+            runCatching { batchGateway.surfacePendingDeleteConsent() }
+                .onFailure { err ->
+                    if (err is CancellationException) throw err
+                    CrashReporter.recordNonFatal("surfacePendingDeleteConsent", err)
+                }
+        }
         refreshStorageStats(force = true)
         autoScanJob = viewModelScope.launch(vmErrorHandler) {
             // Defer expired-trash disk cleanup & MediaStore sampling until after the ~1s launch splash finishes
@@ -241,13 +256,28 @@ class MyCompressViewModel(
             }
         }
         launchCollector(batchGateway.batchProgress) { snapshot ->
+            // A run that reaches RUNNING/COMPLETED without startBatch() (e.g.
+            // gateway-restored) still needs a fresh id, or an identical repeat
+            // batch would reuse the last confetti key (P1-67).
+            val prev = _uiState.value
+            val runId = when {
+                snapshot.runState == BatchRunState.RUNNING &&
+                    prev.batchState != BatchRunState.RUNNING &&
+                    prev.batchState != BatchRunState.PAUSED -> ++nextBatchRunId
+                snapshot.runState == BatchRunState.COMPLETED &&
+                    (prev.batchState == BatchRunState.RUNNING ||
+                        prev.batchState == BatchRunState.PAUSED) &&
+                    prev.batchRunId == 0L -> ++nextBatchRunId
+                else -> prev.batchRunId
+            }
             _uiState.update { current ->
                 current.copy(
                     batchState = snapshot.runState,
                     files = snapshot.files,
                     completedCount = snapshot.completedCount,
                     totalActionableCount = snapshot.totalActionableCount,
-                    batchSavedBytes = snapshot.batchSavedBytes
+                    batchSavedBytes = snapshot.batchSavedBytes,
+                    batchRunId = runId
                 )
             }
             if (snapshot.runState == BatchRunState.COMPLETED) {
@@ -322,23 +352,7 @@ class MyCompressViewModel(
     /** Re-hashes a cached APK; a name/existence check alone is never trusted. */
     private suspend fun isCachedApkVerified(file: File, expectedSha256: String): Boolean =
         withContext(Dispatchers.IO) {
-            runCatching {
-                if (!file.isFile || file.length() <= 1024L) return@runCatching false
-                val digest = MessageDigest.getInstance("SHA-256")
-                file.inputStream().buffered().use { input ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        if (read > 0) digest.update(buffer, 0, read)
-                    }
-                }
-                digest.digest().joinToString("") { "%02x".format(it) }
-                    .equals(expectedSha256.trim(), ignoreCase = true)
-            }.getOrElse { err ->
-                if (err is CancellationException) throw err
-                false
-            }
+            AppUpdateParser.isApkSha256Verified(file, expectedSha256)
         }
 
     private fun performUpdateCheck(manual: Boolean) {
@@ -475,7 +489,10 @@ class MyCompressViewModel(
                         _uiState.value.settings.dismissedUpdateVersionCode < release.versionCode
                     ) {
                         _uiEvents.tryEmit(
-                            MyCompressUiEvent.InstallVerifiedUpdateApk(currentDownload.apkFilePath)
+                            MyCompressUiEvent.InstallVerifiedUpdateApk(
+                                currentDownload.apkFilePath,
+                                release.sha256
+                            )
                         )
                     }
                 } else {
@@ -555,7 +572,9 @@ class MyCompressViewModel(
                             )
                         )
                     }
-                    _uiEvents.tryEmit(MyCompressUiEvent.InstallVerifiedUpdateApk(path))
+                    _uiEvents.tryEmit(
+                        MyCompressUiEvent.InstallVerifiedUpdateApk(path, release.sha256)
+                    )
                 }
                 is VerifiedApkOutcome.Sha256Mismatch -> {
                     val errText = "SHA-256 verification failed — file deleted."
@@ -858,7 +877,13 @@ class MyCompressViewModel(
             )
             return
         }
-        _uiState.update { it.copy(batchState = BatchRunState.RUNNING, totalActionableCount = actionable) }
+        _uiState.update {
+            it.copy(
+                batchState = BatchRunState.RUNNING,
+                totalActionableCount = actionable,
+                batchRunId = ++nextBatchRunId
+            )
+        }
         batchStartJob = viewModelScope.launch(vmErrorHandler) {
             runCatching {
                 batchGateway.startBatch(

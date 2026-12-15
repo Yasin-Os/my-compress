@@ -12,6 +12,7 @@ import com.yasin.mycompress.ui.contract.MediaSampleStats
 import com.yasin.mycompress.ui.contract.SavedTotals
 import com.yasin.mycompress.ui.contract.StorageOverview
 import com.yasin.mycompress.ui.contract.StorageStatsGateway
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -219,7 +220,9 @@ class DeviceStorageStatsGateway(
     }
 
     override suspend fun clearCompressionHistory() = withContext(Dispatchers.IO) {
+        // P1-29: tolerate failure, never swallow cancellation.
         runCatching { dao.clearAllHistory() }
+            .onFailure { err -> if (err is CancellationException) throw err }
         Unit
     }
 

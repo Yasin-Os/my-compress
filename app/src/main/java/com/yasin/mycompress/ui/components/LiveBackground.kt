@@ -7,11 +7,20 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -127,6 +136,8 @@ private fun paletteFor(theme: BackgroundTheme): BgPalette = when (theme) {
     )
 }
 
+private val ORB_FLOAT_PERIODS = floatArrayOf(7f, 9f, 11f, 13f, 15f)
+
 /** Live animated background, Claude-designed themes, draw-phase only. */
 @Composable
 fun LiveLandingBackground(
@@ -146,33 +157,63 @@ fun LiveLandingBackground(
             ) > 0f
         }.getOrDefault(true)
     }
+    // Pause when not foreground (P1-66): no infinite transition at all while
+    // the lifecycle is below RESUMED (backgrounded, permission dialog, ...),
+    // so no frame clock or draw work runs for an unseen background. The last
+    // drawn phase is kept in a plain holder and shown frozen meanwhile.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isResumed by remember(lifecycleOwner) {
+        mutableStateOf(
+            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        )
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, _ ->
+            isResumed = lifecycleOwner.lifecycle.currentState
+                .isAtLeast(Lifecycle.State.RESUMED)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val lastPhase = remember { floatArrayOf(0f) }
     val transition = rememberInfiniteTransition(label = "liveBg")
-    // Keep the animated value as State and read it only inside the Canvas draw
+    // Keep the animated value as State and read it only inside the draw
     // lambda, so each frame invalidates drawing only, never recomposition.
-    val tState = transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 60000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "liveBgT"
-    )
+    val tState = if (animationsEnabled && isResumed) {
+        transition.animateFloat(
+            // Resume from the frozen phase instead of jumping to 0.
+            initialValue = lastPhase[0],
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 60000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "liveBgT"
+        )
+    } else {
+        null
+    }
     val particles = remember(theme) {
         val rnd = Random(42)
         List(palette.particleCount) {
             Triple(rnd.nextFloat(), rnd.nextFloat(), 0.4f + rnd.nextFloat() * 0.6f)
         }
     }
-    Canvas(modifier = modifier.fillMaxSize()) {
-        val t = if (animationsEnabled) tState.value else 0.25f
-        drawRect(
-            brush = Brush.linearGradient(
-                colors = palette.base,
-                start = Offset(0f, 0f),
-                end = Offset(size.width * 0.35f, size.height)
-            )
-        )
+    Spacer(
+        modifier = modifier
+            .fillMaxSize()
+            .drawWithCache {
+                // Base gradient depends only on size/theme: build once per
+                // size instead of allocating a brush every frame (P1-66).
+                val baseBrush = Brush.linearGradient(
+                    colors = palette.base,
+                    start = Offset(0f, 0f),
+                    end = Offset(size.width * 0.35f, size.height)
+                )
+                onDrawBehind {
+        val t = tState?.value?.also { lastPhase[0] = it }
+            ?: if (animationsEnabled) lastPhase[0] else 0.25f
+        drawRect(brush = baseBrush)
         val seconds = t * 60f
         // Glow blobs: 4-stop falloff, drift 10% width, radius breathing
         palette.glows.forEach { glow ->
@@ -199,9 +240,8 @@ fun LiveLandingBackground(
             )
         }
         // Glass orbs: lit body, rim, highlight, slow float
-        val floatPeriods = listOf(7f, 9f, 11f, 13f, 15f)
         palette.orbs.forEachIndexed { i, orb ->
-            val floatY = sin(seconds / floatPeriods[i % 5] * 6.28318f + i * 1.7f) *
+            val floatY = sin(seconds / ORB_FLOAT_PERIODS[i % 5] * 6.28318f + i * 1.7f) *
                 10f * density
             val center = Offset(orb.x * size.width, orb.y * size.height + floatY)
             val radius = orb.diameterDp * density / 2f
@@ -252,7 +292,9 @@ fun LiveLandingBackground(
                 center = Offset(x * size.width, y * size.height)
             )
         }
-    }
+                }
+            }
+    )
 }
 
 /** Full-screen confetti celebration shown after a batch finishes compressing. */

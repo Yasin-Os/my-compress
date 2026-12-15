@@ -183,7 +183,9 @@ class DefaultAutoCompressGateway(
             Unit
         }
 
-    override suspend fun removeTargetFolder(folderId: String) = withContext(Dispatchers.IO) {
+    override suspend fun removeTargetFolder(folderId: String): Boolean = withContext(Dispatchers.IO) {
+        // P2-83: report the real outcome so the UI only claims success
+        // when the folder was actually removed.
         runCatching {
             dao.deleteSeenFilesForFolder(folderId)
             dao.deleteWatchedFolder(folderId)
@@ -192,8 +194,7 @@ class DefaultAutoCompressGateway(
         }.onFailure {
             if (it is CancellationException) throw it
             CrashReporter.recordNonFatal("removeTargetFolder", it)
-        }
-        Unit
+        }.isSuccess
     }
 
     override suspend fun runImmediateScan(onFileDetected: ((String) -> Unit)?): Int =
@@ -555,10 +556,11 @@ class DefaultAutoCompressGateway(
                     batchGateway.postDeleteConsentNotification(pendingConsentUris)
                 }
 
+                // totalCompressedInPass counts DONE outcomes only (P2-87).
                 if (totalCompressedInPass > 0 && settings.notificationsEnabled) {
                     batchGateway.postQuietCompletionNotification(
                         title = "Auto-compress finished",
-                        completedCount = totalCompressedInPass,
+                        doneCount = totalCompressedInPass,
                         savedBytes = totalSavedBytesInPass,
                         notificationId = DefaultBatchCompressionGateway.NOTIFICATION_ID_AUTO
                     )

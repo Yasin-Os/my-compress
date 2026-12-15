@@ -3,6 +3,7 @@ package com.yasin.mycompress.engine.autocompress
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.PowerManager
 import android.provider.MediaStore
 import android.provider.Settings
@@ -28,12 +29,16 @@ import com.yasin.mycompress.ui.contract.SettingsGateway
 import com.yasin.mycompress.ui.contract.WatchedFolderItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.util.ArrayDeque
 import java.util.Locale
 import java.util.UUID
@@ -195,6 +200,11 @@ class DefaultAutoCompressGateway(
                         val seenEntity = buildSeenEntity(folder.id, doc)
                         if (seenEntity.compositeKey in seenKeys) continue
                         if (isTransientInFlightFile(seenEntity.fileName, seenEntity.sizeBytes)) continue
+                        // Still being written (camera/download/copy): compressing
+                        // now would capture a truncated file and then delete the
+                        // original. Skip WITHOUT marking seen, so a later scan
+                        // picks it up once it has settled.
+                        if (isStillBeingWritten(doc, seenEntity.lastModifiedMillis)) continue
 
                         val item = batchGateway.inspectDocumentForAutoCompress(
                             fileDoc = doc,
@@ -211,6 +221,13 @@ class DefaultAutoCompressGateway(
                             seenKeys.add(seenEntity.compositeKey)
                             continue
                         }
+
+                        // Size changed since listing => a writer is still
+                        // appending (mtime can be preserved by copies, so this
+                        // catches what the recency check cannot). Not seen.
+                        if (runCatching { doc.length() }.getOrDefault(seenEntity.sizeBytes) !=
+                            seenEntity.sizeBytes
+                        ) continue
 
                         processedThisPass++
                         // Animation starts only now: a new file was actually detected
@@ -423,6 +440,35 @@ class DefaultAutoCompressGateway(
             lower.endsWith(".download")
     }
 
+    /**
+     * True while a file is probably still being written: modified within the
+     * last [STILL_WRITING_QUIET_MS], or flagged IS_PENDING by MediaStore
+     * (best-effort — SAF tree URIs may not expose the column, hence
+     * runCatching). A future mtime (camera clock skew) is not treated as
+     * in-flight, otherwise such files would be skipped forever.
+     */
+    private fun isStillBeingWritten(doc: DocumentFile, lastModifiedMillis: Long): Boolean {
+        if (lastModifiedMillis > 0L) {
+            val ageMs = System.currentTimeMillis() - lastModifiedMillis
+            if (ageMs in 0 until STILL_WRITING_QUIET_MS) return true
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val pending = runCatching {
+                context.contentResolver.query(
+                    doc.uri,
+                    arrayOf(MediaStore.MediaColumns.IS_PENDING),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getInt(0) else 0
+                } ?: 0
+            }.getOrDefault(0)
+            if (pending == 1) return true
+        }
+        return false
+    }
+
     private fun buildSeenEntity(folderId: String, doc: DocumentFile): SeenFolderFileEntity {
         val name = doc.name ?: "file"
         val size = doc.length().coerceAtLeast(0L)
@@ -456,13 +502,37 @@ class DefaultAutoCompressGateway(
         options: com.yasin.mycompress.ui.contract.CompressJobOptions,
         settings: com.yasin.mycompress.ui.contract.CompressSettings
     ): com.yasin.mycompress.ui.contract.CompressFileItem {
-        val limit = if (item.kind == MediaKind.VIDEO) 480_000L else 90_000L
-        return kotlinx.coroutines.withTimeoutOrNull(limit) {
-            gateway.compressSingleItemHeadless(item, options, settings)
-        } ?: item.copy(status = FileJobStatus.FAILED)
+        val limit = when (item.kind) {
+            MediaKind.VIDEO -> 480_000L
+            MediaKind.ARCHIVE_CANDIDATE -> 60_000L
+            else -> 90_000L
+        }
+        // withTimeout cancels the item's job on expiry and (structured
+        // concurrency) does not return until that job has unwound, so FAILED
+        // is never reported while compression is still running behind our
+        // back. Cancellation reaches the work via the job-scoped chunk check
+        // in compressArchiveItem, the video transformer's cancellation
+        // handler, and ensureActive() before every commit — a timed-out item
+        // therefore cannot commit/delete afterwards or race its own retry.
+        return try {
+            withTimeout(limit) {
+                gateway.compressSingleItemHeadless(item, options, settings)
+            }
+        } catch (timeout: TimeoutCancellationException) {
+            // If the caller itself was cancelled, propagate instead of
+            // disguising it as a per-file failure.
+            if (!currentCoroutineContext().isActive) throw timeout
+            item.copy(
+                status = FileJobStatus.FAILED,
+                statusNote = "Timed out · Original kept",
+                progressPercent = 0
+            )
+        }
     }
 
     companion object {
+        // A file modified more recently than this may still be written.
+        private const val STILL_WRITING_QUIET_MS = 10_000L
         const val PERIODIC_WORK_NAME = "my_compress_target_folder_periodic"
         const val CONTENT_TRIGGER_WORK_NAME = "my_compress_target_folder_trigger"
 

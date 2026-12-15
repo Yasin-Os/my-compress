@@ -39,6 +39,7 @@ class TarStreamWriter(
         out.write(header)
 
         var remaining = sizeBytes
+        var writtenBytes = 0L
         while (remaining > 0L) {
             onChunkCheckPauseOrCancel?.invoke()
             val toRead = minOf(copyBuffer.size.toLong(), remaining).toInt()
@@ -48,8 +49,21 @@ class TarStreamWriter(
                     "Unexpected EOF while writing tar entry '$sanitizedName' ($remaining bytes short)"
                 )
             }
+            if (read == 0) continue
             out.write(copyBuffer, 0, read)
+            writtenBytes += read.toLong()
             remaining -= read.toLong()
+        }
+        // The declared size must match the source EXACTLY. If the source grew
+        // (or its recorded size was stale/wrong), extra bytes would otherwise
+        // be silently dropped and the original could be deleted after commit.
+        // This writer is used for a single-entry archive, so any byte left in
+        // the stream is a size mismatch: fail instead of truncating.
+        if (writtenBytes != sizeBytes || inputStream.read() != -1) {
+            throw IllegalStateException(
+                "Tar entry '$sanitizedName' size mismatch: declared $sizeBytes bytes " +
+                    "but source has ${if (writtenBytes == sizeBytes) "more" else writtenBytes.toString()} bytes"
+            )
         }
 
         val remainder = (sizeBytes % BLOCK_SIZE.toLong()).toInt()

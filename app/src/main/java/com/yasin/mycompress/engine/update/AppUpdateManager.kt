@@ -190,6 +190,9 @@ class DefaultAppUpdateGateway(
                         AppUpdateParser.validateAllowedManifestUrl(
                             AppUpdateParser.LATEST_JSON_FALLBACK_URL))
                 }
+                // P2-78: a manifest is a few hundred bytes; anything huge is
+                // not a manifest and must not be parsed/held in memory.
+                require(body.length <= MAX_MANIFEST_BYTES) { "Update manifest too large" }
                 val release = AppUpdateParser.parseLatestJson(body)
                 if (AppUpdateParser.isUpdateAvailable(installedVersionCode, release)) {
                     UpdateCheckOutcome.UpdateAvailable(release)
@@ -234,6 +237,12 @@ class DefaultAppUpdateGateway(
         try {
             remoteStream = openApkStream(safeApkUrl)
             val totalBytes = remoteStream.contentLengthBytes
+            // P2-78: reject an oversized APK up front when the server
+            // declares its length (the streaming check below covers
+            // chunked/lying responses). The finally block closes the stream.
+            if (totalBytes > MAX_APK_BYTES) {
+                return@withContext VerifiedApkOutcome.Failed("Update APK is too large.")
+            }
             val digest = MessageDigest.getInstance("SHA-256")
             var downloadedBytes = 0L
             var lastProgressEmitMs = 0L
@@ -246,6 +255,12 @@ class DefaultAppUpdateGateway(
                         val read = input.read(buffer)
                         if (read < 0) break
                         if (read == 0) continue
+                        // P2-78: hard cap while streaming so a chunked or
+                        // mis-declared response cannot fill storage; the
+                        // catch below deletes the partial file.
+                        if (downloadedBytes + read > MAX_APK_BYTES) {
+                            throw IllegalStateException("Update APK exceeds size limit")
+                        }
                         output.write(buffer, 0, read)
                         digest.update(buffer, 0, read)
                         downloadedBytes += read
@@ -331,6 +346,10 @@ class DefaultAppUpdateGateway(
         private const val STREAM_BUFFER_BYTES = 32 * 1024
         private const val PROGRESS_THROTTLE_MS = 80L
         private const val MIN_VALID_APK_BYTES = 1024L
+        // P2-78 size caps: manifest JSON is tiny; the APK is ~3 MB today,
+        // so 100 MiB is generous headroom without risking storage fill.
+        const val MAX_MANIFEST_BYTES = 64 * 1024
+        const val MAX_APK_BYTES = 100L * 1024L * 1024L
         private const val MAX_REDIRECTS = 5
 
         private fun checkActiveNetwork(context: Context): Boolean {
@@ -390,7 +409,25 @@ class DefaultAppUpdateGateway(
                 if (code != HttpsURLConnection.HTTP_OK) {
                     throw IllegalStateException("HTTP $code")
                 }
-                return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                if (conn.contentLengthLong > MAX_MANIFEST_BYTES) {
+                    throw IllegalStateException("Update manifest too large")
+                }
+                // Read at most cap+1 bytes so an undeclared/chunked body
+                // cannot grow unbounded in memory either.
+                val bytes = conn.inputStream.use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(8 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        if (out.size() + read > MAX_MANIFEST_BYTES) {
+                            throw IllegalStateException("Update manifest too large")
+                        }
+                        out.write(buffer, 0, read)
+                    }
+                    out.toByteArray()
+                }
+                return String(bytes, Charsets.UTF_8)
             } finally {
                 conn.disconnect()
             }

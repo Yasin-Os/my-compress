@@ -105,7 +105,7 @@ fun MyCompressNavHost(
     onRequestBatteryOptimizationExemption: () -> Unit,
     onRequestNotificationPermissionIfNeeded: () -> Unit,
     onLaunchDeleteConsent: (IntentSender) -> Unit,
-    onInstallUpdateApk: (String) -> Unit = {},
+    onInstallUpdateApk: (String, String) -> Unit = { _, _ -> },
     navController: NavHostController = rememberNavController()
 ) {
     // Single StateFlow collector: only collect viewModel.uiState when caller didn't
@@ -155,6 +155,7 @@ fun MyCompressNavHost(
                 completedCount = 0,
                 totalActionableCount = 0,
                 batchSavedBytes = 0L,
+                batchRunId = 0L,
                 watchedFolders = emptyList(),
                 isAutoScanRunning = false,
                 autoConfettiCount = 0,
@@ -178,9 +179,46 @@ fun MyCompressNavHost(
                 completedCount = 0,
                 totalActionableCount = 0,
                 batchSavedBytes = 0L,
+                batchRunId = 0L,
                 isAutoScanRunning = false,
                 autoConfettiCount = 0,
                 benchmark = BenchmarkState(),
+                isInspectingSelection = false
+            )
+        }
+    }
+
+    // Home/Compress slices (P1-65): fields those screens never read are
+    // cleared, so trash/history/update/storage ticks cannot recompose them.
+    // Progress fields stay: both screens genuinely display them, and their
+    // child cards already take narrow params and skip when unchanged.
+    val homeState by remember {
+        derivedStateOf {
+            uiStateHolder.value.copy(
+                mediaSamples = com.yasin.mycompress.ui.contract.MediaSampleStats(),
+                trashItems = emptyList(),
+                autoConfettiCount = 0,
+                batchRunId = 0L,
+                isBatteryOptimizationIgnored = false,
+                update = UpdateUiState()
+            )
+        }
+    }
+    val compressState by remember {
+        derivedStateOf {
+            uiStateHolder.value.copy(
+                storageOverview = StorageOverview(),
+                savedTotals = SavedTotals(),
+                recentHistory = emptyList(),
+                mediaSamples = com.yasin.mycompress.ui.contract.MediaSampleStats(),
+                trashItems = emptyList(),
+                watchedFolders = emptyList(),
+                isAutoScanRunning = false,
+                autoConfettiCount = 0,
+                batchRunId = 0L,
+                isBatteryOptimizationIgnored = false,
+                benchmark = BenchmarkState(),
+                update = UpdateUiState(),
                 isInspectingSelection = false
             )
         }
@@ -247,7 +285,7 @@ fun MyCompressNavHost(
                     onLaunchDeleteConsent(event.intentSender)
                 }
                 is MyCompressUiEvent.InstallVerifiedUpdateApk -> {
-                    onInstallUpdateApk(event.apkFilePath)
+                    onInstallUpdateApk(event.apkFilePath, event.expectedSha256)
                 }
             }
         }
@@ -320,7 +358,7 @@ fun MyCompressNavHost(
             ) {
                 composable(Routes.HOME) {
                     HomeScreen(
-                        state = uiStateHolder.value,
+                        state = homeState,
                         bottomBarPadding = tabBottomPadding,
                         onPickPhotosAndVideos = onPickPhotosAndVideos,
                         onPickAnyFiles = onPickAnyFiles,
@@ -406,7 +444,7 @@ fun MyCompressNavHost(
                 composable(Routes.COMPRESS) {
                     Box(modifier = Modifier.padding(bottom = 0.dp)) {
                         CompressScreen(
-                            state = uiStateHolder.value,
+                            state = compressState,
                             onNavigateBack = { navController.popBackStack() },
                             onSelectPreset = viewModel::selectJobPreset,
                             onCustomQualityChange = viewModel::setJobCustomQuality,
@@ -506,8 +544,8 @@ fun MyCompressNavHost(
  * Single confetti overlay (P1-67). The last-shown key is rememberSaveable, so
  * rotating the phone mid-celebration does not replay it, and an auto-compress
  * finish landing together with a manual batch finish shows one burst, not two
- * stacked ones. A batch run id from the ViewModel would make the key exact;
- * until then the completion signature below identifies a finished batch.
+ * stacked ones. The key carries the ViewModel's per-run batch id, so two
+ * identical consecutive batches each fire exactly once.
  */
 @Composable
 private fun ConfettiHost(uiStateHolder: State<MyCompressUiState>) {
@@ -521,7 +559,7 @@ private fun ConfettiHost(uiStateHolder: State<MyCompressUiState>) {
         derivedStateOf {
             val s = uiStateHolder.value
             if (s.batchState == BatchRunState.COMPLETED) {
-                "batch:${s.completedCount}:${s.totalActionableCount}:" +
+                "batch:${s.batchRunId}:${s.completedCount}:${s.totalActionableCount}:" +
                     "${s.batchSavedBytes}:${s.lastCommittedOutputUri}"
             } else {
                 null

@@ -5,6 +5,7 @@ import android.net.Uri
 import com.github.luben.zstd.ZstdInputStream
 import com.github.luben.zstd.ZstdOutputStream
 import com.yasin.mycompress.ui.contract.ArchiveFormat
+import kotlinx.coroutines.CancellationException
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
@@ -212,6 +213,9 @@ class ArchiveCompressionEngine(
                 expectedDecodedBytes < 0L ||
                     totalDecoded == expectedOriginalOrAny(expectedDecodedBytes, totalDecoded)
             }
+        } catch (c: CancellationException) {
+            // P1-29 remainder: cancellation is not a verification failure.
+            throw c
         } catch (_: Exception) {
             false
         }
@@ -261,6 +265,9 @@ class ArchiveCompressionEngine(
                 entryCount > 0 && zeroBlocksSeen >= 2 &&
                     (expectedOriginalBytes <= 0L || totalEntryBytes == expectedOriginalBytes)
             }
+        } catch (c: CancellationException) {
+            // P1-29 remainder: cancellation is not a verification failure.
+            throw c
         } catch (_: Exception) {
             false
         }
@@ -361,6 +368,9 @@ class ArchiveCompressionEngine(
                 entryCount > 0 &&
                     (expectedOriginalBytes <= 0L || total == expectedOriginalBytes)
             }
+        } catch (c: CancellationException) {
+            // P1-29 remainder: cancellation is not a verification failure.
+            throw c
         } catch (_: Exception) {
             false
         }

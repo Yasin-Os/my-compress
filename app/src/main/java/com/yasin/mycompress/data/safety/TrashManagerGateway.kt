@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
 import com.yasin.mycompress.data.db.MyCompressDao
 import com.yasin.mycompress.data.db.TrashEntryEntity
@@ -18,6 +19,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.UUID
 import kotlin.math.ceil
 
@@ -31,17 +33,31 @@ class TrashManagerGateway(
         get() = File(context.filesDir, TRASH_FOLDER_NAME).apply { mkdirs() }
 
 
-    /** Creates Download/Compressed/Trash visibly even before first trash. */
+    /**
+     * Creates Download/Compressed/Trash visibly even before first trash.
+     * P0-10: query first so repeated launches do not pile up ".keep (1)", ".keep (2)", ...
+     * duplicates; any pre-existing duplicate placeholders are removed, keeping one.
+     */
     fun ensurePublicTrashFolder() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         runCatching {
-            val values = android.content.ContentValues().apply {
-                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, ".keep")
-                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
-                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
-                    android.os.Environment.DIRECTORY_DOWNLOADS + "/Compressed/Trash")
+            val keepPattern = Regex("""\.keep( \(\d+\))?""")
+            val existing = queryPublicTrashFiles()
+                .filter { keepPattern.matches(it.displayName) }
+            if (existing.isNotEmpty()) {
+                val keep = existing.firstOrNull { it.displayName == ".keep" } ?: existing.first()
+                existing.filter { it.uri != keep.uri }.forEach { dup ->
+                    runCatching { context.contentResolver.delete(dup.uri, null, null) }
+                }
+                return
+            }
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, ".keep")
+                put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, PUBLIC_TRASH_RELATIVE_PATH)
             }
             context.contentResolver.insert(
-                android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
         }
     }
 
@@ -78,10 +94,19 @@ class TrashManagerGateway(
         val safeName = originalName.replace(Regex("[^A-Za-z0-9._-]"), "_")
         val destFile = File(trashDir, "${id}_$safeName")
 
-        val copiedBytes = copyUriToFile(sourceUri, destFile)
-        if (copiedBytes <= 0L) {
+        // P0-1: a backup is only trusted after size AND SHA-256 of the copied
+        // file match the bytes read from the original (and the expected size,
+        // when known). Any mismatch fails here, before the original is touched.
+        val (copiedBytes, sourceHash) = copyUriToFile(sourceUri, destFile)
+        val backupVerified = copiedBytes > 0L &&
+            (expectedSizeBytes <= 0L || copiedBytes == expectedSizeBytes) &&
+            destFile.length() == copiedBytes &&
+            sha256(destFile).contentEquals(sourceHash)
+        if (!backupVerified) {
             destFile.delete()
-            throw IllegalStateException("Trash backup read 0 bytes from source")
+            throw IllegalStateException(
+                "Trash backup verification failed (copied=$copiedBytes, expected=$expectedSizeBytes)"
+            )
         }
 
         val now = clockMillis()
@@ -104,16 +129,84 @@ class TrashManagerGateway(
 
 
     private fun copyToPublicTrashFolder(src: File, displayName: String, mimeType: String) {
-        val values = android.content.ContentValues().apply {
-            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, displayName)
-            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mimeType)
-            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
-                android.os.Environment.DIRECTORY_DOWNLOADS + "/Compressed/Trash")
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, PUBLIC_TRASH_RELATIVE_PATH)
         }
         val uri = context.contentResolver.insert(
-            android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
-        context.contentResolver.openOutputStream(uri)?.use { out ->
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
+        val written = context.contentResolver.openOutputStream(uri)?.use { out ->
             src.inputStream().use { it.copyTo(out) }
+        } ?: -1L
+        if (written != src.length()) {
+            // Never leave a partial public copy behind.
+            runCatching { context.contentResolver.delete(uri, null, null) }
+        }
+    }
+
+    private data class PublicTrashFile(val uri: Uri, val displayName: String, val sizeBytes: Long)
+
+    /** All files MediaStore knows in Download/Compressed/Trash (empty pre-Q / on error). */
+    private fun queryPublicTrashFiles(): List<PublicTrashFile> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return emptyList()
+        return runCatching {
+            val projection = arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.SIZE
+            )
+            // MediaStore stores RELATIVE_PATH with a trailing slash; match both forms.
+            val selection = "${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR " +
+                "${MediaStore.MediaColumns.RELATIVE_PATH} = ?"
+            val args = arrayOf(PUBLIC_TRASH_RELATIVE_PATH, "$PUBLIC_TRASH_RELATIVE_PATH/")
+            val result = mutableListOf<PublicTrashFile>()
+            context.contentResolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI, projection, selection, args, null
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+                while (cursor.moveToNext()) {
+                    result += PublicTrashFile(
+                        uri = Uri.withAppendedPath(
+                            MediaStore.Downloads.EXTERNAL_CONTENT_URI, cursor.getLong(idCol).toString()
+                        ),
+                        displayName = cursor.getString(nameCol) ?: "",
+                        sizeBytes = if (cursor.isNull(sizeCol)) -1L else cursor.getLong(sizeCol)
+                    )
+                }
+            }
+            result
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * P0-10: delete the visible Download/Compressed/Trash copy for [entry].
+     * The public URI is not stored (no schema change), so match by name inside
+     * the dedicated trash folder, preferring an exact name+size match and
+     * tolerating MediaStore's "name (1).ext" renaming on duplicate inserts.
+     * Deletes at most one file: one public copy per trash entry.
+     */
+    private fun deletePublicTrashCopy(entry: TrashEntryEntity) {
+        runCatching {
+            val dot = entry.originalName.lastIndexOf('.')
+            val stem = if (dot > 0) entry.originalName.substring(0, dot) else entry.originalName
+            val ext = if (dot > 0) entry.originalName.substring(dot) else ""
+            val renamedPattern = Regex(
+                Regex.escape(stem) + """ \(\d+\)""" + Regex.escape(ext)
+            )
+            val candidates = queryPublicTrashFiles().filter {
+                it.displayName == entry.originalName || renamedPattern.matches(it.displayName)
+            }
+            val target = candidates.firstOrNull {
+                it.displayName == entry.originalName && it.sizeBytes == entry.originalSizeBytes
+            } ?: candidates.firstOrNull { it.sizeBytes == entry.originalSizeBytes }
+                ?: candidates.firstOrNull { it.displayName == entry.originalName }
+                ?: candidates.firstOrNull()
+                ?: return
+            context.contentResolver.delete(target.uri, null, null)
         }
     }
 
@@ -131,6 +224,7 @@ class TrashManagerGateway(
 
             if (restored) {
                 runCatching { trashFile.delete() }
+                deletePublicTrashCopy(entry)
                 dao.deleteTrashEntryById(entry.id)
             }
             restored
@@ -145,6 +239,7 @@ class TrashManagerGateway(
             val expired = dao.getExpiredTrashEntries(clockMillis())
             for (entry in expired) {
                 runCatching { File(entry.trashFilePath).delete() }
+                deletePublicTrashCopy(entry)
                 runCatching { dao.deleteTrashEntryById(entry.id) }
             }
             expired.size
@@ -159,6 +254,7 @@ class TrashManagerGateway(
             try {
                 val entry = dao.getTrashEntryById(trashItemId) ?: return@withContext false
                 runCatching { File(entry.trashFilePath).delete() }
+                deletePublicTrashCopy(entry)
                 dao.deleteTrashEntryById(trashItemId)
                 true
             } catch (t: Throwable) {
@@ -173,6 +269,7 @@ class TrashManagerGateway(
             val allEntries = dao.getAllTrashEntries()
             for (entry in allEntries) {
                 runCatching { File(entry.trashFilePath).delete() }
+                deletePublicTrashCopy(entry)
             }
             runCatching {
                 trashDir.listFiles()?.forEach { it.delete() }
@@ -185,7 +282,8 @@ class TrashManagerGateway(
         }
     }
 
-    private fun copyUriToFile(sourceUri: Uri, targetFile: File): Long {
+    /** Copies [sourceUri] to [targetFile]; returns bytes copied to SHA-256 of the source bytes. */
+    private fun copyUriToFile(sourceUri: Uri, targetFile: File): Pair<Long, ByteArray> {
         val input = if (sourceUri.scheme == "file") {
             FileInputStream(File(requireNotNull(sourceUri.path)))
         } else {
@@ -195,49 +293,153 @@ class TrashManagerGateway(
         }
         input.use { inStream ->
             FileOutputStream(targetFile).use { outStream ->
+                val digest = MessageDigest.getInstance("SHA-256")
                 val buffer = ByteArray(STREAM_BUFFER_BYTES)
                 var total = 0L
                 while (true) {
                     val read = inStream.read(buffer)
                     if (read < 0) break
+                    digest.update(buffer, 0, read)
                     outStream.write(buffer, 0, read)
                     total += read
                 }
                 runCatching { outStream.fd.sync() }
-                return total
+                return total to digest.digest()
             }
         }
     }
 
+    private fun sha256(file: File): ByteArray {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { inStream ->
+            val buffer = ByteArray(STREAM_BUFFER_BYTES)
+            while (true) {
+                val read = inStream.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest()
+    }
+
+    /**
+     * P0-2: never truncate an existing file to restore over it.
+     * - file:// : write to a temp sibling, verify size+SHA-256, then rename into
+     *   place. If the original path is occupied again, restore beside it under
+     *   a unique "<stem>_restored<ext>" name and leave the occupant untouched.
+     * - content:// : "wt" would truncate whatever still lives at the URI, and
+     *   there is no atomic replace, so only write when the URI is definitively
+     *   gone; otherwise return false and let the parent-tree / MediaStore
+     *   fallbacks create a brand-new file instead.
+     */
     private fun tryRestoreToOriginalUri(trashFile: File, targetUri: Uri, expectedBytes: Long): Boolean {
         return runCatching {
-            val out = if (targetUri.scheme == "file") {
-                FileOutputStream(File(requireNotNull(targetUri.path)), false)
-            } else {
-                context.contentResolver.openOutputStream(targetUri, "wt")
-            } ?: return false
-
-            val written = out.use { outStream ->
-                FileInputStream(trashFile).use { inStream ->
-                    inStream.copyTo(outStream, STREAM_BUFFER_BYTES)
+            if (targetUri.scheme == "file") {
+                val target = File(requireNotNull(targetUri.path))
+                val parent = target.parentFile ?: return false
+                if (!parent.exists()) parent.mkdirs()
+                val destination = if (target.exists()) {
+                    uniqueRestoredFile(parent, target.name)
+                } else {
+                    target
                 }
+                val temp = File(parent, ".restore_${UUID.randomUUID()}.tmp")
+                try {
+                    val written = FileOutputStream(temp).use { outStream ->
+                        FileInputStream(trashFile).use { inStream ->
+                            inStream.copyTo(outStream, STREAM_BUFFER_BYTES)
+                        }.also { runCatching { outStream.fd.sync() } }
+                    }
+                    val verified = written == expectedBytes &&
+                        temp.length() == expectedBytes &&
+                        sha256(temp).contentEquals(sha256(trashFile))
+                    if (!verified) return false
+                    if (destination.exists()) return false // appeared meanwhile; never overwrite
+                    temp.renameTo(destination)
+                } finally {
+                    runCatching { if (temp.exists()) temp.delete() }
+                }
+            } else {
+                if (!isContentUriDefinitivelyAbsent(targetUri)) return false
+                val out = context.contentResolver.openOutputStream(targetUri, "wt")
+                    ?: return false
+                val written = out.use { outStream ->
+                    FileInputStream(trashFile).use { inStream ->
+                        inStream.copyTo(outStream, STREAM_BUFFER_BYTES)
+                    }
+                }
+                if (written != expectedBytes) {
+                    // This URI was absent before we wrote; remove our partial file.
+                    runCatching { context.contentResolver.delete(targetUri, null, null) }
+                    return false
+                }
+                true
             }
-            written == expectedBytes
         }.getOrDefault(false)
+    }
+
+    /** True only when the provider confirms nothing lives at [uri]; doubt means false. */
+    private fun isContentUriDefinitivelyAbsent(uri: Uri): Boolean {
+        return try {
+            context.contentResolver.query(
+                uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null
+            )?.use { cursor -> !cursor.moveToFirst() } ?: false
+        } catch (_: java.io.FileNotFoundException) {
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun uniqueRestoredFile(dir: File, originalName: String): File {
+        val dot = originalName.lastIndexOf('.')
+        val stem = if (dot > 0) originalName.substring(0, dot) else originalName
+        val ext = if (dot > 0) originalName.substring(dot) else ""
+        var candidate = File(dir, "${stem}_restored$ext")
+        var counter = 1
+        while (candidate.exists() && counter < 10_000) {
+            candidate = File(dir, "${stem}_restored_$counter$ext")
+            counter++
+        }
+        return candidate
     }
 
     private fun tryRestoreToParentTree(trashFile: File, entry: TrashEntryEntity): Boolean {
         val parentUriStr = entry.parentTreeUri ?: return false
         return runCatching {
             val treeDoc = DocumentFile.fromTreeUri(context, Uri.parse(parentUriStr)) ?: return false
-            val existing = treeDoc.findFile(entry.originalName)
-            val targetDoc = existing ?: treeDoc.createFile(entry.mimeType, entry.originalName) ?: return false
-            context.contentResolver.openOutputStream(targetDoc.uri, "wt")?.use { outStream ->
+            // P0-2: if a file with the original name exists again, restore beside
+            // it under a new name; never open the existing file with "wt".
+            val restoreName = if (treeDoc.findFile(entry.originalName) == null) {
+                entry.originalName
+            } else {
+                uniqueRestoredSafName(treeDoc, entry.originalName)
+            }
+            val targetDoc = treeDoc.createFile(entry.mimeType, restoreName) ?: return false
+            val written = context.contentResolver.openOutputStream(targetDoc.uri, "wt")?.use { outStream ->
                 FileInputStream(trashFile).use { inStream ->
-                    inStream.copyTo(outStream, STREAM_BUFFER_BYTES) == entry.originalSizeBytes
+                    inStream.copyTo(outStream, STREAM_BUFFER_BYTES)
                 }
-            } ?: false
+            } ?: -1L
+            if (written != entry.originalSizeBytes) {
+                runCatching { targetDoc.delete() }
+                return false
+            }
+            true
         }.getOrDefault(false)
+    }
+
+    private fun uniqueRestoredSafName(dir: DocumentFile, originalName: String): String {
+        val dot = originalName.lastIndexOf('.')
+        val stem = if (dot > 0) originalName.substring(0, dot) else originalName
+        val ext = if (dot > 0) originalName.substring(dot) else ""
+        var candidate = "${stem}_restored$ext"
+        var counter = 1
+        while (dir.findFile(candidate) != null && counter < 10_000) {
+            candidate = "${stem}_restored_$counter$ext"
+            counter++
+        }
+        return candidate
     }
 
     private fun tryRestoreToMediaStore(trashFile: File, entry: TrashEntryEntity): Boolean {
@@ -285,5 +487,6 @@ class TrashManagerGateway(
         const val MILLIS_PER_DAY = 24L * 60L * 60L * 1000L
         const val RETENTION_MILLIS = RETENTION_DAYS * MILLIS_PER_DAY
         private const val STREAM_BUFFER_BYTES = 64 * 1024
+        private const val PUBLIC_TRASH_RELATIVE_PATH = "Download/Compressed/Trash"
     }
 }

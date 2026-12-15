@@ -138,8 +138,6 @@ fun HomeScreen(
             )
         }
     ) { innerPadding ->
-        val availableUpdate = state.visibleHomeUpdate
-
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -596,8 +594,16 @@ private fun CompactBatchStatusCard(
     onClearBatch: () -> Unit,
     onCancelBatch: () -> Unit = {}
 ) {
-    val estSaved = remember(state.files, state.jobOptions, state.settings) {
-        state.estimatedSavedBytesCurrent
+    // Estimate is only displayed while READY (P1-65): running/paused ticks
+    // change state.files constantly and must not rerun the estimator.
+    val estSaved = remember(
+        state.files, state.jobOptions, state.settings, state.batchState
+    ) {
+        if (state.batchState == BatchRunState.READY) {
+            state.estimatedSavedBytesCurrent
+        } else {
+            0L
+        }
     }
     val isRunningOrPaused = state.batchState == BatchRunState.RUNNING ||
         state.batchState == BatchRunState.PAUSED
@@ -911,19 +917,24 @@ private fun AutoCompressLiveStrip(folderName: String, isScanning: Boolean) {
         label = "autoStrip"
     )
     // State read only in Canvas draw lambdas (P1-66): no recomposition per
-    // frame, and a static frame while merely watching (not scanning).
-    val tState = transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            animation = androidx.compose.animation.core.tween(
-                durationMillis = 1400,
-                easing = androidx.compose.animation.core.LinearEasing
+    // frame. The infinite transition only exists while scanning; merely
+    // watching draws one static frame with no frame clock running.
+    val tState = if (isScanning) {
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                animation = androidx.compose.animation.core.tween(
+                    durationMillis = 1400,
+                    easing = androidx.compose.animation.core.LinearEasing
+                ),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Restart
             ),
-            repeatMode = androidx.compose.animation.core.RepeatMode.Restart
-        ),
-        label = "autoStripT"
-    )
+            label = "autoStripT"
+        )
+    } else {
+        null
+    }
     val primary = MaterialTheme.colorScheme.primary
     val track = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
     Row(
@@ -933,7 +944,7 @@ private fun AutoCompressLiveStrip(folderName: String, isScanning: Boolean) {
         androidx.compose.foundation.Canvas(
             modifier = Modifier.size(width = 64.dp, height = 30.dp)
         ) {
-            val t = if (isScanning) tState.value else 0.25f
+            val t = tState?.value ?: 0.25f
             // folder body squeezing between two arrows
             val squeeze = 0.5f + 0.5f * kotlin.math.sin(t * 6.28318f).toFloat()
             val folderW = size.width * (0.62f - 0.20f * squeeze)
@@ -1001,7 +1012,7 @@ private fun AutoCompressLiveStrip(folderName: String, isScanning: Boolean) {
                     .fillMaxWidth()
                     .height(5.dp)
             ) {
-                val t = if (isScanning) tState.value else 0.25f
+                val t = tState?.value ?: 0.25f
                 drawRoundRect(
                     color = track,
                     topLeft = androidx.compose.ui.geometry.Offset.Zero,

@@ -1021,7 +1021,11 @@ data class MyCompressUiState(
         get() {
             if (!settings.checkUpdatesEnabled) return null
             val candidate = update.availableUpdate ?: return null
-            return if (candidate.versionCode > update.installedVersionCode) {
+            // "Later" dismisses this version until a newer one appears (P0-18);
+            // a manual check resets dismissedUpdateVersionCode to 0, so it can re-show.
+            return if (candidate.versionCode > update.installedVersionCode &&
+                candidate.versionCode > settings.dismissedUpdateVersionCode
+            ) {
                 candidate
             } else {
                 null

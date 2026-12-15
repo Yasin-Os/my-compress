@@ -19,8 +19,8 @@ android {
         applicationId = "com.yasin.mycompress"
         minSdk = 26
         targetSdk = 35
-        versionCode = 31
-        versionName = "3.1.0"
+        versionCode = 32
+        versionName = "3.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

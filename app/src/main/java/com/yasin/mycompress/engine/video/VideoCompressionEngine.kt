@@ -347,7 +347,7 @@ class VideoCompressionEngine(
         durationMillis: Long,
         timeoutMs: Long,
         onProgressPercent: ((Int) -> Unit)?
-    ): Result<Unit> {
+    ): Result<androidx.media3.transformer.ExportResult> {
         tempOutputFile.delete()
         val first = runCatching {
             runMedia3Export(

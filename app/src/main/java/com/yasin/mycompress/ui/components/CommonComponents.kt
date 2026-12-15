@@ -34,7 +34,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -56,6 +58,23 @@ import com.yasin.mycompress.ui.contract.TrashItem
 import com.yasin.mycompress.ui.icons.MyCompressIcons
 import java.util.Locale
 import kotlin.math.roundToInt
+
+/**
+ * Debounced copy of a slider value for estimate math (P1-68): labels follow
+ * the thumb instantly, but the estimate only recomputes once the value has
+ * settled for [delayMillis], not on every drag step.
+ */
+@Composable
+fun rememberDebouncedInt(value: Int, delayMillis: Long = 120L): Int {
+    var debounced by remember { mutableIntStateOf(value) }
+    LaunchedEffect(value) {
+        if (value != debounced) {
+            kotlinx.coroutines.delay(delayMillis)
+            debounced = value
+        }
+    }
+    return debounced
+}
 
 object AppCardDefaults {
     val CornerRadius: Dp = 20.dp
@@ -337,7 +356,8 @@ fun FileJobRow(
     val isRunning = item.status == FileJobStatus.RUNNING
     val targetFraction = when (item.status) {
         FileJobStatus.RUNNING -> (item.effectiveProgressPercent / 100f).coerceIn(0.01f, 0.99f)
-        FileJobStatus.DONE -> 1f
+        // Output was committed even when the original delete failed (P1-25).
+        FileJobStatus.DONE, FileJobStatus.DONE_ORIGINAL_KEPT -> 1f
         else -> 0f
     }
     val animatedFraction by animateFloatAsState(
@@ -434,7 +454,8 @@ fun FileJobRow(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             color = when (item.status) {
-                                FileJobStatus.FAILED -> MaterialTheme.colorScheme.error
+                                FileJobStatus.FAILED,
+                                FileJobStatus.DONE_ORIGINAL_KEPT -> MaterialTheme.colorScheme.error
                                 FileJobStatus.RUNNING -> MaterialTheme.colorScheme.primary
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
                             }
@@ -442,7 +463,10 @@ fun FileJobRow(
                     }
                 }
 
-                if (item.status == FileJobStatus.DONE && !item.outputUriString.isNullOrBlank()) {
+                if ((item.status == FileJobStatus.DONE ||
+                        item.status == FileJobStatus.DONE_ORIGINAL_KEPT) &&
+                    !item.outputUriString.isNullOrBlank()
+                ) {
                     val outUri = item.outputUriString
                     if (onOpenOutput != null) {
                         IconButton(
@@ -703,6 +727,7 @@ fun TrashItemCardRow(
 private fun StatusPill(status: FileJobStatus) {
     val (bg, fg) = when (status) {
         FileJobStatus.DONE -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        FileJobStatus.DONE_ORIGINAL_KEPT -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
         FileJobStatus.RUNNING -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
         FileJobStatus.FAILED -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
         FileJobStatus.SKIPPED -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant

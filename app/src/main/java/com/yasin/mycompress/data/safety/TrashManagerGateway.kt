@@ -118,7 +118,14 @@ class TrashManagerGateway(
         expectedSizeBytes: Long
     ): TrashEntryEntity = withContext(Dispatchers.IO) {
         val id = UUID.randomUUID().toString()
-        val safeName = originalName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        // P2-90: preserve Bengali (and other non-ASCII) letters instead of
+        // collapsing them to "_", and fit "<id>_<name>" into the byte
+        // limit — a long name used to make the backup copy itself fail,
+        // which failed the whole compression.
+        val safeName = sanitizeTrashFileName(
+            originalName,
+            maxBytes = MAX_FILENAME_BYTES - id.length - 1
+        )
         val destFile = File(trashDir, "${id}_$safeName")
 
         // P0-1: a backup is only trusted after size AND SHA-256 of the copied
@@ -169,8 +176,10 @@ class TrashManagerGateway(
 
     private fun copyToPublicTrashFolder(src: File, displayName: String, mimeType: String) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        // P2-90: same byte-truncation deletePublicTrashCopy() matches on.
+        val safeDisplayName = truncateFileNameUtf8(displayName, MAX_FILENAME_BYTES)
         val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            put(MediaStore.MediaColumns.DISPLAY_NAME, safeDisplayName)
             put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
             put(MediaStore.MediaColumns.RELATIVE_PATH, PUBLIC_TRASH_RELATIVE_PATH)
         }
@@ -230,19 +239,22 @@ class TrashManagerGateway(
      */
     private fun deletePublicTrashCopy(entry: TrashEntryEntity) {
         runCatching {
-            val dot = entry.originalName.lastIndexOf('.')
-            val stem = if (dot > 0) entry.originalName.substring(0, dot) else entry.originalName
-            val ext = if (dot > 0) entry.originalName.substring(dot) else ""
+            // P2-90: the public copy was inserted under the byte-truncated
+            // name, so match on that (identical for normal-length names).
+            val publicName = truncateFileNameUtf8(entry.originalName, MAX_FILENAME_BYTES)
+            val dot = publicName.lastIndexOf('.')
+            val stem = if (dot > 0) publicName.substring(0, dot) else publicName
+            val ext = if (dot > 0) publicName.substring(dot) else ""
             val renamedPattern = Regex(
                 Regex.escape(stem) + """ \(\d+\)""" + Regex.escape(ext)
             )
             val candidates = queryPublicTrashFiles().filter {
-                it.displayName == entry.originalName || renamedPattern.matches(it.displayName)
+                it.displayName == publicName || renamedPattern.matches(it.displayName)
             }
             val target = candidates.firstOrNull {
-                it.displayName == entry.originalName && it.sizeBytes == entry.originalSizeBytes
+                it.displayName == publicName && it.sizeBytes == entry.originalSizeBytes
             } ?: candidates.firstOrNull { it.sizeBytes == entry.originalSizeBytes }
-                ?: candidates.firstOrNull { it.displayName == entry.originalName }
+                ?: candidates.firstOrNull { it.displayName == publicName }
                 ?: candidates.firstOrNull()
                 ?: return
             context.contentResolver.delete(target.uri, null, null)
@@ -453,13 +465,12 @@ class TrashManagerGateway(
     }
 
     private fun uniqueRestoredFile(dir: File, originalName: String): File {
-        val dot = originalName.lastIndexOf('.')
-        val stem = if (dot > 0) originalName.substring(0, dot) else originalName
-        val ext = if (dot > 0) originalName.substring(dot) else ""
-        var candidate = File(dir, "${stem}_restored$ext")
+        // P2-90: "_restored" must fit the byte limit too (long/Bengali
+        // names), otherwise restore fails on name length alone.
+        var candidate = File(dir, restoredFileName(originalName, "_restored"))
         var counter = 1
         while (candidate.exists() && counter < 10_000) {
-            candidate = File(dir, "${stem}_restored_$counter$ext")
+            candidate = File(dir, restoredFileName(originalName, "_restored_$counter"))
             counter++
         }
         return candidate
@@ -471,8 +482,12 @@ class TrashManagerGateway(
             val treeDoc = DocumentFile.fromTreeUri(context, Uri.parse(parentUriStr)) ?: return false
             // P0-2: if a file with the original name exists again, restore beside
             // it under a new name; never open the existing file with "wt".
-            val restoreName = if (treeDoc.findFile(entry.originalName) == null) {
-                entry.originalName
+            // P2-90: byte-truncate so a long/Bengali name can be created.
+            val baseRestoreName = truncateFileNameUtf8(
+                entry.originalName, MAX_FILENAME_BYTES
+            )
+            val restoreName = if (treeDoc.findFile(baseRestoreName) == null) {
+                baseRestoreName
             } else {
                 uniqueRestoredSafName(treeDoc, entry.originalName)
             }
@@ -491,13 +506,10 @@ class TrashManagerGateway(
     }
 
     private fun uniqueRestoredSafName(dir: DocumentFile, originalName: String): String {
-        val dot = originalName.lastIndexOf('.')
-        val stem = if (dot > 0) originalName.substring(0, dot) else originalName
-        val ext = if (dot > 0) originalName.substring(dot) else ""
-        var candidate = "${stem}_restored$ext"
+        var candidate = restoredFileName(originalName, "_restored")
         var counter = 1
         while (dir.findFile(candidate) != null && counter < 10_000) {
-            candidate = "${stem}_restored_$counter$ext"
+            candidate = restoredFileName(originalName, "_restored_$counter")
             counter++
         }
         return candidate
@@ -519,7 +531,11 @@ class TrashManagerGateway(
                 else -> "${Environment.DIRECTORY_DOWNLOADS}/MyCompressRestored"
             }
             val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, entry.originalName)
+                // P2-90: byte-truncated, Bengali-preserving restore name.
+                put(
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    truncateFileNameUtf8(entry.originalName, MAX_FILENAME_BYTES)
+                )
                 put(MediaStore.MediaColumns.MIME_TYPE, entry.mimeType)
                 put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
@@ -559,5 +575,120 @@ class TrashManagerGateway(
         const val RETENTION_MILLIS = RETENTION_DAYS * MILLIS_PER_DAY
         private const val STREAM_BUFFER_BYTES = 64 * 1024
         private const val PUBLIC_TRASH_RELATIVE_PATH = "Download/Compressed/Trash"
+
+        // P2-90: filesystem/MediaStore name limit is 255 BYTES; stay under
+        // it with margin. Bengali chars are 3 bytes each in UTF-8, so a
+        // long Bengali name hits the limit far sooner than its char count
+        // suggests — truncation must budget bytes, not chars.
+        private const val MAX_FILENAME_BYTES = 240
+        private const val MAX_EXTENSION_BYTES = 16
+
+        /**
+         * P2-90: sanitize a file name for the private trash copy while
+         * PRESERVING non-ASCII letters (Bengali names used to collapse to
+         * "____.jpg"). Only path separators, control chars and other
+         * filesystem-hostile characters become "_"; the result is then
+         * truncated to [maxBytes] UTF-8 bytes, keeping the extension.
+         */
+        internal fun sanitizeTrashFileName(name: String, maxBytes: Int): String {
+            val cleaned = buildString(name.length) {
+                var i = 0
+                while (i < name.length) {
+                    val cp = name.codePointAt(i)
+                    val hostile = cp < 0x20 || cp == 0x7F ||
+                        cp == '/'.code || cp == '\\'.code || cp == ':'.code ||
+                        cp == '*'.code || cp == '?'.code || cp == '"'.code ||
+                        cp == '<'.code || cp == '>'.code || cp == '|'.code
+                    if (hostile) append('_') else appendCodePoint(cp)
+                    i += Character.charCount(cp)
+                }
+            }.trim().trimEnd('.', ' ')
+            val safe = when {
+                cleaned.isBlank() -> "file"
+                cleaned.startsWith(".") -> "_$cleaned"
+                else -> cleaned
+            }
+            return truncateFileNameUtf8(safe, maxBytes)
+        }
+
+        /**
+         * P2-90: truncate [name] to at most [maxBytes] UTF-8 bytes,
+         * preserving a short extension. Never splits a surrogate pair and
+         * never leaves a dangling combining mark / ZWJ / ZWNJ at the cut
+         * (Bengali vowel signs and hasant must stay with their base letter
+         * or be dropped with it).
+         */
+        internal fun truncateFileNameUtf8(name: String, maxBytes: Int): String {
+            if (utf8Length(name) <= maxBytes) return name
+            val dot = name.lastIndexOf('.')
+            val ext = if (dot > 0) name.substring(dot) else ""
+            val keepExt = ext.isNotEmpty() && utf8Length(ext) <= MAX_EXTENSION_BYTES
+            val stem = if (keepExt) name.substring(0, dot) else name
+            val stemBudget = (maxBytes - if (keepExt) utf8Length(ext) else 0)
+                .coerceAtLeast(1)
+            val truncatedStem = truncateUtf8(stem, stemBudget)
+                .ifBlank { "file" }
+            return if (keepExt) truncatedStem + ext else truncatedStem
+        }
+
+        /** "<stem><suffix><ext>" fitted into the byte limit (restore names). */
+        internal fun restoredFileName(originalName: String, suffix: String): String {
+            val dot = originalName.lastIndexOf('.')
+            val ext = if (dot > 0) originalName.substring(dot) else ""
+            val keepExt = ext.isNotEmpty() && utf8Length(ext) <= MAX_EXTENSION_BYTES
+            val stem = if (keepExt) originalName.substring(0, dot) else originalName
+            val tail = suffix + if (keepExt) ext else ""
+            val stemBudget = (MAX_FILENAME_BYTES - utf8Length(tail)).coerceAtLeast(1)
+            return truncateUtf8(stem, stemBudget).ifBlank { "file" } + tail
+        }
+
+        private fun truncateUtf8(text: String, maxBytes: Int): String {
+            val sb = StringBuilder()
+            var usedBytes = 0
+            var i = 0
+            while (i < text.length) {
+                val cp = text.codePointAt(i)
+                val cpBytes = utf8Length(cp)
+                if (usedBytes + cpBytes > maxBytes) break
+                sb.appendCodePoint(cp)
+                usedBytes += cpBytes
+                i += Character.charCount(cp)
+            }
+            // Nothing was cut: keep the name exactly as-is (a Bengali name
+            // legitimately ends in a vowel sign — never strip it).
+            if (i >= text.length) return sb.toString()
+            // Drop trailing combining marks / joiners left dangling by the
+            // cut (e.g. a Bengali vowel sign whose base letter was kept
+            // but which now ends the name, or a trailing hasant/ZWJ).
+            while (sb.isNotEmpty()) {
+                val lastCp = sb.codePointBefore(sb.length)
+                val type = Character.getType(lastCp)
+                val dangling = type == Character.NON_SPACING_MARK.toInt() ||
+                    type == Character.COMBINING_SPACING_MARK.toInt() ||
+                    type == Character.ENCLOSING_MARK.toInt() ||
+                    lastCp == 0x200C || lastCp == 0x200D
+                if (!dangling) break
+                sb.delete(sb.length - Character.charCount(lastCp), sb.length)
+            }
+            return sb.toString().trimEnd('.', ' ')
+        }
+
+        private fun utf8Length(text: String): Int {
+            var total = 0
+            var i = 0
+            while (i < text.length) {
+                val cp = text.codePointAt(i)
+                total += utf8Length(cp)
+                i += Character.charCount(cp)
+            }
+            return total
+        }
+
+        private fun utf8Length(codePoint: Int): Int = when {
+            codePoint < 0x80 -> 1
+            codePoint < 0x800 -> 2
+            codePoint < 0x10000 -> 3
+            else -> 4
+        }
     }
 }

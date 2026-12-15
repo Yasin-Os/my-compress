@@ -97,9 +97,19 @@ class MyCompressApplication : Application() {
     override fun onCreate() {
         CrashReporter.install(this)
         super.onCreate()
-        trashGateway.ensurePublicTrashFolder()
 
         appInitScope.launch {
+            // P1-38: startup housekeeping off the main thread (this used to
+            // query/insert MediaStore synchronously in onCreate). Stale
+            // staging from a previous process and expired trash are cleaned
+            // here too; staging cleanup never touches registered in-flight
+            // files, so it is safe even if a worker starts concurrently.
+            runCatching { trashGateway.ensurePublicTrashFolder() }
+                .onFailure { CrashReporter.recordNonFatal("ensurePublicTrashFolder", it) }
+            runCatching { trashGateway.purgeExpiredTrash() }
+                .onFailure { CrashReporter.recordNonFatal("purgeExpiredTrash", it) }
+            runCatching { safeFileReplacer.cleanupAllStagingFiles() }
+                .onFailure { CrashReporter.recordNonFatal("cleanupAllStagingFiles", it) }
             settingsGateway.prewarmThemeSnapshot()
             // Defer WorkManager & engine graph initialization until after the ~1s launch splash
             // so cold start and first-frame rendering have zero background contention.

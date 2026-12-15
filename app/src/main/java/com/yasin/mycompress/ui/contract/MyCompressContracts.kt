@@ -97,6 +97,17 @@ enum class MaxResolution(
 }
 
 /**
+ * The ONE custom video bitrate range (P2-81). This is the slider range the
+ * Compress/Settings screens expose; persistence, import and the effective
+ * value must clamp to exactly this, never a wider/narrower range.
+ */
+object CustomVideoBitrate {
+    const val MIN_KBPS = 500
+    const val MAX_KBPS = 16_000
+    fun clamp(kbps: Int): Int = kbps.coerceIn(MIN_KBPS, MAX_KBPS)
+}
+
+/**
  * Bidirectional auto-link between Photo Quality % / Video Bitrate (kbps) sliders
  * and the compact 5-choice Resolution row (Orig / 4K / 1080p / 720p / 480p).
  * Every resolution's linked slider target sits strictly inside its own slider band.
@@ -139,7 +150,7 @@ object QualityResolutionLink {
     }
 
     fun resolutionForVideoBitrateKbps(bitrateKbps: Int): MaxResolution {
-        val kbps = bitrateKbps.coerceIn(500, 16_000)
+        val kbps = CustomVideoBitrate.clamp(bitrateKbps)
         return when {
             kbps >= 7_200 -> MaxResolution.ORIGINAL
             kbps >= 5_000 -> MaxResolution.UHD_4K
@@ -313,7 +324,7 @@ data class CompressSettings(
         // A stale legacy custom bitrate must never override a named preset:
         // it only takes effect while the CUSTOM preset is actually selected.
         get() = if (videoPreset == VideoQualityPreset.CUSTOM) {
-            videoCustomBitrateKbps.coerceIn(400, 25_000)
+            CustomVideoBitrate.clamp(videoCustomBitrateKbps)
         } else {
             null
         }
@@ -1209,7 +1220,7 @@ interface StorageStatsGateway {
     val recentHistory: Flow<List<HistoryLogItem>>
     suspend fun getDeviceStorageOverview(): StorageOverview
     suspend fun sampleDeviceMediaStats(): MediaSampleStats = MediaSampleStats()
-    suspend fun clearCompressionHistory() = Unit
+    suspend fun clearCompressionHistory(): Boolean = false
 }
 
 interface SettingsGateway {
@@ -1231,7 +1242,7 @@ interface AutoCompressGateway {
     val watchedFolders: Flow<List<WatchedFolderItem>>
     suspend fun addTargetFolder(treeUri: Uri, compressExistingNow: Boolean = false): WatchedFolderItem?
     suspend fun setFolderEnabled(folderId: String, enabled: Boolean)
-    suspend fun removeTargetFolder(folderId: String)
+    suspend fun removeTargetFolder(folderId: String): Boolean
     suspend fun runImmediateScan(onFileDetected: ((String) -> Unit)? = null): Int
     suspend fun syncWorkSchedule(chargingOnly: Boolean, idleOnly: Boolean)
 }

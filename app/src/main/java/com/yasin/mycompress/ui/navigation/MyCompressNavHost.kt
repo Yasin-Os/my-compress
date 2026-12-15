@@ -32,6 +32,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,7 +42,11 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
@@ -59,13 +64,20 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.yasin.mycompress.diagnostics.CrashReporter
 import com.yasin.mycompress.ui.contract.MyCompressUiEvent
+import com.yasin.mycompress.ui.contract.BatchRunState
+import com.yasin.mycompress.ui.contract.BenchmarkState
+import com.yasin.mycompress.ui.contract.CompressJobOptions
 import com.yasin.mycompress.ui.contract.MyCompressUiState
+import com.yasin.mycompress.ui.contract.SavedTotals
+import com.yasin.mycompress.ui.contract.StorageOverview
+import com.yasin.mycompress.ui.contract.UpdateUiState
 import com.yasin.mycompress.ui.icons.MyCompressIcons
 import com.yasin.mycompress.ui.screens.ActivityScreen
 import com.yasin.mycompress.ui.screens.CompressScreen
 import com.yasin.mycompress.ui.screens.HomeScreen
 import com.yasin.mycompress.ui.screens.SettingsScreen
 import com.yasin.mycompress.ui.viewmodel.MyCompressViewModel
+import kotlinx.coroutines.launch
 
 object Routes {
     const val HOME = "home"
@@ -96,28 +108,88 @@ fun MyCompressNavHost(
     onInstallUpdateApk: (String) -> Unit = {},
     navController: NavHostController = rememberNavController()
 ) {
-    // Single StateFlow collector: only collect viewModel.uiState when caller didn't supply a test snapshot
-    val effectiveState: MyCompressUiState = if (state != null) {
-        state
+    // Single StateFlow collector: only collect viewModel.uiState when caller didn't
+    // supply a test snapshot. Keep the State holder (P1-65): reading .value only
+    // inside derivedStateOf slices and destination lambdas means a batch-progress
+    // tick recomposes the visible screen, not the Scaffold/bottom bar/background.
+    val uiStateHolder: State<MyCompressUiState> = if (state != null) {
+        rememberUpdatedState(state)
     } else {
-        val liveState by viewModel.uiState.collectAsStateWithLifecycle()
-        liveState
+        viewModel.uiState.collectAsStateWithLifecycle()
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val snackbarScope = rememberCoroutineScope()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route ?: Routes.HOME
     val showBottomBar = currentRoute != Routes.COMPRESS
 
-    val trashCount by remember(effectiveState.trashItems) {
-        derivedStateOf { effectiveState.trashItems.size }
+    val trashCount by remember {
+        derivedStateOf { uiStateHolder.value.trashItems.size }
+    }
+    val backgroundTheme by remember {
+        derivedStateOf {
+            runCatching {
+                com.yasin.mycompress.ui.components.BackgroundTheme.valueOf(
+                    uiStateHolder.value.settings.backgroundTheme
+                )
+            }.getOrDefault(com.yasin.mycompress.ui.components.BackgroundTheme.LANDING)
+        }
+    }
+    val slimUpdate by remember {
+        derivedStateOf { uiStateHolder.value.visibleHomeUpdate }
+    }
+    val updateDownloadState by remember {
+        derivedStateOf { uiStateHolder.value.update.downloadState }
+    }
+    // Activity/Settings don't display batch progress: hand them a slice with the
+    // per-tick fields cleared so derivedStateOf equality stops progress ticks
+    // from recomposing those screens at all.
+    val activityState by remember {
+        derivedStateOf {
+            val s = uiStateHolder.value
+            s.copy(
+                files = emptyList(),
+                jobOptions = CompressJobOptions(),
+                batchState = BatchRunState.IDLE,
+                completedCount = 0,
+                totalActionableCount = 0,
+                batchSavedBytes = 0L,
+                watchedFolders = emptyList(),
+                isAutoScanRunning = false,
+                autoConfettiCount = 0,
+                benchmark = BenchmarkState(),
+                update = UpdateUiState(),
+                isInspectingSelection = false
+            )
+        }
+    }
+    val settingsState by remember {
+        derivedStateOf {
+            val s = uiStateHolder.value
+            s.copy(
+                storageOverview = StorageOverview(),
+                savedTotals = SavedTotals(),
+                // Pre-resolve samples so clearing files doesn't change the card.
+                mediaSamples = s.effectiveMediaSamples,
+                files = emptyList(),
+                jobOptions = CompressJobOptions(),
+                batchState = BatchRunState.IDLE,
+                completedCount = 0,
+                totalActionableCount = 0,
+                batchSavedBytes = 0L,
+                isAutoScanRunning = false,
+                autoConfettiCount = 0,
+                benchmark = BenchmarkState(),
+                isInspectingSelection = false
+            )
+        }
     }
 
-    val latestState by rememberUpdatedState(effectiveState)
     val latestOpenFolder by rememberUpdatedState(onOpenCompressedFolder)
     val openDestinationAction = remember {
         {
-            val snap = latestState
+            val snap = uiStateHolder.value
             latestOpenFolder(
                 snap.settings.outputBaseTreeUri,
                 snap.lastCommittedOutputUri,
@@ -161,7 +233,15 @@ fun MyCompressNavHost(
                     }
                 }
                 is MyCompressUiEvent.ShowMessage -> {
-                    snackbarHostState.showSnackbar(event.message)
+                    // Never suspend the collector on a snackbar (P1-72): a queued
+                    // delete-consent / install event behind it must fire at once.
+                    snackbarScope.launch {
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        snackbarHostState.showSnackbar(
+                            event.message,
+                            duration = SnackbarDuration.Short
+                        )
+                    }
                 }
                 is MyCompressUiEvent.RequestSystemDeleteConsent -> {
                     onLaunchDeleteConsent(event.intentSender)
@@ -228,11 +308,7 @@ fun MyCompressNavHost(
         val tabBottomPadding = PaddingValues(bottom = outerPadding.calculateBottomPadding())
         Box(modifier = Modifier.fillMaxSize()) {
             com.yasin.mycompress.ui.components.LiveLandingBackground(
-                theme = runCatching {
-                    com.yasin.mycompress.ui.components.BackgroundTheme.valueOf(
-                        effectiveState.settings.backgroundTheme
-                    )
-                }.getOrDefault(com.yasin.mycompress.ui.components.BackgroundTheme.LANDING)
+                theme = backgroundTheme
             )
             NavHost(
                 navController = navController,
@@ -244,7 +320,7 @@ fun MyCompressNavHost(
             ) {
                 composable(Routes.HOME) {
                     HomeScreen(
-                        state = effectiveState,
+                        state = uiStateHolder.value,
                         bottomBarPadding = tabBottomPadding,
                         onPickPhotosAndVideos = onPickPhotosAndVideos,
                         onPickAnyFiles = onPickAnyFiles,
@@ -265,7 +341,7 @@ fun MyCompressNavHost(
 
                 composable(Routes.ACTIVITY) {
                     ActivityScreen(
-                        state = effectiveState,
+                        state = activityState,
                         bottomBarPadding = tabBottomPadding,
                         onOpenCompressedFolder = openDestinationAction,
                         onOpenCompressedFile = onOpenCompressedFile,
@@ -280,7 +356,7 @@ fun MyCompressNavHost(
 
                 composable(Routes.SETTINGS) {
                     SettingsScreen(
-                        state = effectiveState,
+                        state = settingsState,
                         bottomBarPadding = tabBottomPadding,
                         onSelectThemeMode = viewModel::updateThemeMode,
                         onSelectBackgroundTheme = viewModel::updateBackgroundTheme,
@@ -330,7 +406,7 @@ fun MyCompressNavHost(
                 composable(Routes.COMPRESS) {
                     Box(modifier = Modifier.padding(bottom = 0.dp)) {
                         CompressScreen(
-                            state = effectiveState,
+                            state = uiStateHolder.value,
                             onNavigateBack = { navController.popBackStack() },
                             onSelectPreset = viewModel::selectJobPreset,
                             onCustomQualityChange = viewModel::setJobCustomQuality,
@@ -359,43 +435,14 @@ fun MyCompressNavHost(
                     }
                 }
             }
-            if (effectiveState.autoConfettiCount > 0) {
-                var showAutoConfetti by androidx.compose.runtime.remember(
-                    effectiveState.autoConfettiCount
-                ) { androidx.compose.runtime.mutableStateOf(true) }
-                androidx.compose.runtime.LaunchedEffect(effectiveState.autoConfettiCount) {
-                    kotlinx.coroutines.delay(4_500L)
-                    showAutoConfetti = false
-                }
-                if (showAutoConfetti) {
-                    com.yasin.mycompress.ui.components.ConfettiCelebration()
-                }
-            }
-            if (effectiveState.batchState ==
-                com.yasin.mycompress.ui.contract.BatchRunState.COMPLETED
-            ) {
-                var showConfetti by androidx.compose.runtime.remember(
-                    effectiveState.batchSavedBytes,
-                    effectiveState.completedCount
-                ) { androidx.compose.runtime.mutableStateOf(true) }
-                androidx.compose.runtime.LaunchedEffect(
-                    effectiveState.batchSavedBytes,
-                    effectiveState.completedCount
-                ) {
-                    kotlinx.coroutines.delay(4_500L)
-                    showConfetti = false
-                }
-                if (showConfetti) {
-                    com.yasin.mycompress.ui.components.ConfettiCelebration()
-                }
-            }
+            ConfettiHost(uiStateHolder)
         }
     }
 
     // MyCloud SlimTopUpdateBar: 44dp pill at top, no big popup
-    val slimUpdate = effectiveState.visibleHomeUpdate
-    if (slimUpdate != null) {
-        val dl = effectiveState.update.downloadState
+    val visibleSlimUpdate = slimUpdate
+    if (visibleSlimUpdate != null) {
+        val dl = updateDownloadState
         Box(modifier = Modifier.fillMaxSize()) {
             androidx.compose.material3.Surface(
                 shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
@@ -420,11 +467,11 @@ fun MyCompressNavHost(
                     Text(
                         text = when (dl) {
                             is com.yasin.mycompress.ui.contract.UpdateDownloadState.Downloading ->
-                                "Updating v${slimUpdate.versionName} \u2022 " +
+                                "Updating v${visibleSlimUpdate.versionName} \u2022 " +
                                     "${(dl.progressFraction.coerceIn(0f,1f)*100).toInt()}%"
                             is com.yasin.mycompress.ui.contract.UpdateDownloadState.ReadyToInstall ->
-                                "Update v${slimUpdate.versionName} Ready"
-                            else -> "Update v${slimUpdate.versionName} available"
+                                "Update v${visibleSlimUpdate.versionName} Ready"
+                            else -> "Update v${visibleSlimUpdate.versionName} available"
                         },
                         color = Color.White, fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold, maxLines = 1,
@@ -452,5 +499,59 @@ fun MyCompressNavHost(
             }
         }
     }
+    }
+}
+
+/**
+ * Single confetti overlay (P1-67). The last-shown key is rememberSaveable, so
+ * rotating the phone mid-celebration does not replay it, and an auto-compress
+ * finish landing together with a manual batch finish shows one burst, not two
+ * stacked ones. A batch run id from the ViewModel would make the key exact;
+ * until then the completion signature below identifies a finished batch.
+ */
+@Composable
+private fun ConfettiHost(uiStateHolder: State<MyCompressUiState>) {
+    val autoKey by remember {
+        derivedStateOf {
+            val count = uiStateHolder.value.autoConfettiCount
+            if (count > 0) "auto:$count" else null
+        }
+    }
+    val batchKey by remember {
+        derivedStateOf {
+            val s = uiStateHolder.value
+            if (s.batchState == BatchRunState.COMPLETED) {
+                "batch:${s.completedCount}:${s.totalActionableCount}:" +
+                    "${s.batchSavedBytes}:${s.lastCommittedOutputUri}"
+            } else {
+                null
+            }
+        }
+    }
+    var lastShownAutoKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastShownBatchKey by rememberSaveable { mutableStateOf<String?>(null) }
+    // Not saveable on purpose: rotation must not replay the burst (the
+    // saveable last-shown keys above stop it being re-triggered).
+    var showing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(autoKey, batchKey) {
+        val unseenAuto = autoKey?.takeIf { it != lastShownAutoKey }
+        val unseenBatch = batchKey?.takeIf { it != lastShownBatchKey }
+        if (unseenAuto != null || unseenBatch != null) {
+            // One burst covers both if they land together.
+            if (unseenAuto != null) lastShownAutoKey = unseenAuto
+            if (unseenBatch != null) lastShownBatchKey = unseenBatch
+            showing = true
+        }
+    }
+    LaunchedEffect(showing) {
+        if (showing) {
+            kotlinx.coroutines.delay(4_500L)
+            showing = false
+        }
+    }
+
+    if (showing) {
+        com.yasin.mycompress.ui.components.ConfettiCelebration()
     }
 }

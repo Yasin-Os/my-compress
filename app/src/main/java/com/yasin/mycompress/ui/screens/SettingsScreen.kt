@@ -88,6 +88,7 @@ import com.yasin.mycompress.data.settings.DataStoreSettingsGateway
 import com.yasin.mycompress.diagnostics.CrashReporter
 import com.yasin.mycompress.ui.components.AppCardDefaults
 import com.yasin.mycompress.ui.components.CompactSegmentedRow
+import com.yasin.mycompress.ui.components.ConfirmDestructiveDialog
 import com.yasin.mycompress.ui.components.FormatUtils
 import com.yasin.mycompress.ui.components.TrashBottomSheet
 import com.yasin.mycompress.ui.contract.AppThemeMode
@@ -651,7 +652,6 @@ private fun MyCloudStyleUpdateCard(
     }
 
     val subtitleText = when {
-        !settings.checkUpdatesEnabled -> "Offline mode · zero network calls"
         dlState is UpdateDownloadState.ReadyToInstall -> "SHA-256 verified · tap to install"
         dlState is UpdateDownloadState.Downloading -> {
             if (dlState.totalBytes > 0L) {
@@ -660,6 +660,7 @@ private fun MyCloudStyleUpdateCard(
                 "Downloading ${FormatUtils.formatBytes(dlState.downloadedBytes)} · verifying SHA-256"
             }
         }
+        !settings.checkUpdatesEnabled -> "Offline mode · zero network calls"
         dlState is UpdateDownloadState.Error -> dlState.message
         update.isChecking -> "Checking GitHub release channel…"
         hasNewUpdate && avail != null -> avail.notes.ifBlank { "Verified GitHub release available" }
@@ -667,6 +668,7 @@ private fun MyCloudStyleUpdateCard(
     }
 
     val badgeText = when {
+        dlState is UpdateDownloadState.ReadyToInstall -> "Install Now"
         !settings.checkUpdatesEnabled -> "v${update.installedVersionName}"
         update.isChecking -> "Checking…"
         dlState is UpdateDownloadState.Downloading -> {
@@ -676,12 +678,14 @@ private fun MyCloudStyleUpdateCard(
                 "…"
             }
         }
-        dlState is UpdateDownloadState.ReadyToInstall -> "Install Now"
         hasNewUpdate -> "Update Now"
         else -> "Check Now"
     }
 
-    val canTapAction = settings.checkUpdatesEnabled && !update.isChecking && !isDownloading
+    // Installing an already-downloaded verified APK needs no network, so the
+    // auto-check switch must not block it (P1-75).
+    val canTapAction = (settings.checkUpdatesEnabled || isReady) &&
+        !update.isChecking && !isDownloading
 
     Surface(
         modifier = Modifier
@@ -765,20 +769,20 @@ private fun MyCloudStyleUpdateCard(
 
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = if (isHighlighted && settings.checkUpdatesEnabled) {
+                    color = if (isHighlighted && (settings.checkUpdatesEnabled || isReady)) {
                         accentColor
                     } else {
-                        accentColor.copy(alpha = if (settings.checkUpdatesEnabled) 0.14f else 0.08f)
+                        accentColor.copy(alpha = if (settings.checkUpdatesEnabled || isReady) 0.14f else 0.08f)
                     }
                 ) {
                     Text(
                         text = badgeText,
                         style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                         fontWeight = FontWeight.Bold,
-                        color = if (isHighlighted && settings.checkUpdatesEnabled) {
+                        color = if (isHighlighted && (settings.checkUpdatesEnabled || isReady)) {
                             MaterialTheme.colorScheme.onPrimary
                         } else {
-                            accentColor.copy(alpha = if (settings.checkUpdatesEnabled) 1f else 0.65f)
+                            accentColor.copy(alpha = if (settings.checkUpdatesEnabled || isReady) 1f else 0.65f)
                         },
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
@@ -1086,6 +1090,13 @@ private fun CompactPhotosSettingsCard(
         qualitySlider = settings.effectiveQuality.toFloat()
     }
     val liveQuality = qualitySlider.roundToInt().coerceIn(10, 100)
+    // Local-only while dragging, commit on release (P1-68): no per-step
+    // ViewModel preview update recomposing the whole screen.
+    val liveResolution = if (liveQuality == settings.effectiveQuality) {
+        settings.defaultMaxResolution
+    } else {
+        QualityResolutionLink.resolutionForPhotoQuality(liveQuality)
+    }
 
     var showSizeCapRow by rememberSaveable {
         mutableStateOf(settings.targetPhotoSizeKb != null)
@@ -1094,7 +1105,7 @@ private fun CompactPhotosSettingsCard(
     val liveEstimate = remember(
         samples.samplePhotoBytes,
         liveQuality,
-        settings.defaultMaxResolution,
+        liveResolution,
         settings.turboModeEnabled,
         settings.targetPhotoSizeKb,
         settings.calibratedMozJpegSavingRatioQ82,
@@ -1103,7 +1114,7 @@ private fun CompactPhotosSettingsCard(
         SavingsEstimator.estimatePhotoSample(
             samplePhotoBytes = samples.samplePhotoBytes,
             quality = liveQuality,
-            maxResolution = settings.defaultMaxResolution,
+            maxResolution = liveResolution,
             turboModeEnabled = settings.turboModeEnabled,
             targetPhotoSizeKb = settings.targetPhotoSizeKb,
             settings = settings
@@ -1116,7 +1127,7 @@ private fun CompactPhotosSettingsCard(
 
     CompactSettingsCard(
         title = "Photos · $liveQuality%",
-        subtitle = "${QualityResolutionLink.photoTierLabel(liveQuality)} · ${settings.defaultMaxResolution.label}",
+        subtitle = "${QualityResolutionLink.photoTierLabel(liveQuality)} · ${liveResolution.label}",
         icon = MyCompressIcons.Photo
     ) {
         LiveEstimateBanner(
@@ -1139,10 +1150,7 @@ private fun CompactPhotosSettingsCard(
             )
             Slider(
                 value = qualitySlider,
-                onValueChange = { next ->
-                    qualitySlider = next
-                    onPreviewDefaultCustomQuality(next.roundToInt())
-                },
+                onValueChange = { next -> qualitySlider = next },
                 onValueChangeFinished = {
                     onCommitDefaultCustomQuality(qualitySlider.roundToInt())
                 },
@@ -1163,7 +1171,7 @@ private fun CompactPhotosSettingsCard(
 
         CompactSegmentedRow(
             options = MaxResolution.entries.map { it.shortLabel },
-            selectedIndex = MaxResolution.entries.indexOf(settings.defaultMaxResolution).coerceAtLeast(0),
+            selectedIndex = MaxResolution.entries.indexOf(liveResolution).coerceAtLeast(0),
             onSelect = { idx ->
                 val chosen = MaxResolution.entries[idx]
                 qualitySlider = QualityResolutionLink.qualityForResolution(chosen).toFloat()
@@ -1252,6 +1260,11 @@ private fun CompactVideosSettingsCard(
         bitrateSlider = seedKbps.toFloat()
     }
     val liveKbps = ((bitrateSlider.roundToInt() / 100) * 100).coerceIn(500, 16_000)
+    val liveResolution = if (liveKbps == seedKbps) {
+        settings.videoMaxResolution
+    } else {
+        QualityResolutionLink.resolutionForVideoBitrateKbps(liveKbps)
+    }
 
     val liveVideoEstimate = remember(
         samples.sampleVideoBytes,
@@ -1259,7 +1272,7 @@ private fun CompactVideosSettingsCard(
         samples.sampleVideoWidth,
         samples.sampleVideoHeight,
         liveKbps,
-        settings.videoMaxResolution,
+        liveResolution,
         settings.preferHevcHardware,
         settings.removeVideoAudio
     ) {
@@ -1270,7 +1283,7 @@ private fun CompactVideosSettingsCard(
             srcHeight = samples.sampleVideoHeight,
             videoPreset = VideoQualityPreset.CUSTOM,
             customVideoBitrateKbps = liveKbps,
-            videoMaxResolution = settings.videoMaxResolution,
+            videoMaxResolution = liveResolution,
             preferHevcHardware = settings.preferHevcHardware,
             removeVideoAudio = settings.removeVideoAudio
         )
@@ -1280,7 +1293,7 @@ private fun CompactVideosSettingsCard(
 
     CompactSettingsCard(
         title = "Videos · $mbpsDisplay",
-        subtitle = "${QualityResolutionLink.videoTierLabel(liveKbps)} · ${settings.videoCodec.label} · ${settings.videoMaxResolution.label}",
+        subtitle = "${QualityResolutionLink.videoTierLabel(liveKbps)} · ${settings.videoCodec.label} · ${liveResolution.label}",
         icon = MyCompressIcons.Video
     ) {
         LiveEstimateBanner(
@@ -1303,11 +1316,7 @@ private fun CompactVideosSettingsCard(
             )
             Slider(
                 value = bitrateSlider,
-                onValueChange = { next ->
-                    bitrateSlider = next
-                    val snapped = ((next.roundToInt() / 100) * 100).coerceIn(500, 16_000)
-                    onPreviewVideoCustomBitrateKbps(snapped)
-                },
+                onValueChange = { next -> bitrateSlider = next },
                 onValueChangeFinished = {
                     val snapped = ((bitrateSlider.roundToInt() / 100) * 100).coerceIn(500, 16_000)
                     onCommitVideoCustomBitrateKbps(snapped)
@@ -1321,7 +1330,7 @@ private fun CompactVideosSettingsCard(
 
         CompactSegmentedRow(
             options = MaxResolution.entries.map { it.shortLabel },
-            selectedIndex = MaxResolution.entries.indexOf(settings.videoMaxResolution).coerceAtLeast(0),
+            selectedIndex = MaxResolution.entries.indexOf(liveResolution).coerceAtLeast(0),
             onSelect = { idx ->
                 val chosen = MaxResolution.entries[idx]
                 bitrateSlider = QualityResolutionLink.videoBitrateKbpsForResolution(chosen).toFloat()
@@ -1333,7 +1342,7 @@ private fun CompactVideosSettingsCard(
             samples.sampleVideoBytes,
             samples.sampleVideoDurationMillis,
             liveKbps,
-            settings.videoMaxResolution,
+            liveResolution,
             settings.removeVideoAudio
         ) {
             SavingsEstimator.estimateVideoSample(
@@ -1343,7 +1352,7 @@ private fun CompactVideosSettingsCard(
                 srcHeight = samples.sampleVideoHeight,
                 videoPreset = VideoQualityPreset.CUSTOM,
                 customVideoBitrateKbps = liveKbps,
-                videoMaxResolution = settings.videoMaxResolution,
+                videoMaxResolution = liveResolution,
                 preferHevcHardware = true,
                 removeVideoAudio = settings.removeVideoAudio
             )
@@ -1352,7 +1361,7 @@ private fun CompactVideosSettingsCard(
             samples.sampleVideoBytes,
             samples.sampleVideoDurationMillis,
             liveKbps,
-            settings.videoMaxResolution,
+            liveResolution,
             settings.removeVideoAudio
         ) {
             SavingsEstimator.estimateVideoSample(
@@ -1362,7 +1371,7 @@ private fun CompactVideosSettingsCard(
                 srcHeight = samples.sampleVideoHeight,
                 videoPreset = VideoQualityPreset.CUSTOM,
                 customVideoBitrateKbps = liveKbps,
-                videoMaxResolution = settings.videoMaxResolution,
+                videoMaxResolution = liveResolution,
                 preferHevcHardware = false,
                 removeVideoAudio = settings.removeVideoAudio
             )
@@ -1472,7 +1481,7 @@ private fun CompactArchivesSettingsCard(
 
     CompactSettingsCard(
         title = "Documents · Zstd L$liveLevel",
-        subtitle = "Lossless ${settings.archiveFormat.label} · PDF/DOCX max strength auto",
+        subtitle = "Lossless ${settings.archiveFormat.label} · slider level applies",
         icon = MyCompressIcons.ArchiveFile
     ) {
         Row(
@@ -1516,7 +1525,7 @@ private fun CompactArchivesSettingsCard(
             }
         )
         Text(
-            text = "Documents (PDF, DOCX…) always use Max strength so they shrink as much as possible. Text & logs save ~$estPct%. Note: PDF pages are rebuilt as images — selectable text and links are lost.",
+            text = "Text & logs save ~$estPct% at this level. Note: PDF pages are rebuilt as images — selectable text and links are lost.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -1651,6 +1660,20 @@ private fun CompactSafetyAndTrashCard(
 ) {
     val settings = state.settings
     val policies = OriginalsPolicy.entries
+    var showEmptyTrashConfirm by remember { mutableStateOf(false) }
+    if (showEmptyTrashConfirm) {
+        ConfirmDestructiveDialog(
+            title = "Empty Trash?",
+            text = "All ${state.trashItems.size} original(s) in Trash will be permanently " +
+                "deleted and cannot be restored.",
+            confirmLabel = "Empty Trash",
+            onConfirm = {
+                showEmptyTrashConfirm = false
+                onEmptyTrash()
+            },
+            onDismiss = { showEmptyTrashConfirm = false }
+        )
+    }
 
     CompactSettingsCard(
         title = "Safety & Destination",
@@ -1735,7 +1758,7 @@ private fun CompactSafetyAndTrashCard(
             }
             if (state.trashItems.isNotEmpty()) {
                 TextButton(
-                    onClick = onEmptyTrash,
+                    onClick = { showEmptyTrashConfirm = true },
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                     modifier = Modifier.height(32.dp)
                 ) {
@@ -1766,6 +1789,20 @@ private fun CompactBackupDiagnosticsCard(
     onShareCrashLogsNow: () -> Unit
 ) {
     val settings = state.settings
+    var showClearHistoryConfirm by remember { mutableStateOf(false) }
+    if (showClearHistoryConfirm) {
+        ConfirmDestructiveDialog(
+            title = "Clear history?",
+            text = "The compressed-files history list will be cleared. " +
+                "Your compressed files themselves are not deleted.",
+            confirmLabel = "Clear",
+            onConfirm = {
+                showClearHistoryConfirm = false
+                onClearHistory()
+            },
+            onDismiss = { showClearHistoryConfirm = false }
+        )
+    }
 
     CompactSettingsCard(
         title = "Backup & Diagnostics",
@@ -1834,7 +1871,7 @@ private fun CompactBackupDiagnosticsCard(
             )
             if (state.recentHistory.isNotEmpty()) {
                 TextButton(
-                    onClick = onClearHistory,
+                    onClick = { showClearHistoryConfirm = true },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                     modifier = Modifier.height(28.dp)
                 ) {

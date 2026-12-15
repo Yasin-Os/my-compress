@@ -9,8 +9,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -133,9 +133,23 @@ fun LiveLandingBackground(
     modifier: Modifier = Modifier,
     theme: BackgroundTheme = BackgroundTheme.LANDING
 ) {
-    val palette = paletteFor(theme)
+    val palette = remember(theme) { paletteFor(theme) }
+    // Respect the system animator scale: 0 means the user turned animations off,
+    // so draw one static frame instead of animating forever (P1-66).
+    val context = LocalContext.current
+    val animationsEnabled = remember(context) {
+        runCatching {
+            android.provider.Settings.Global.getFloat(
+                context.contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ) > 0f
+        }.getOrDefault(true)
+    }
     val transition = rememberInfiniteTransition(label = "liveBg")
-    val t by transition.animateFloat(
+    // Keep the animated value as State and read it only inside the Canvas draw
+    // lambda, so each frame invalidates drawing only, never recomposition.
+    val tState = transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -151,6 +165,7 @@ fun LiveLandingBackground(
         }
     }
     Canvas(modifier = modifier.fillMaxSize()) {
+        val t = if (animationsEnabled) tState.value else 0.25f
         drawRect(
             brush = Brush.linearGradient(
                 colors = palette.base,
@@ -251,7 +266,6 @@ fun ConfettiCelebration(modifier: Modifier = Modifier) {
             animationSpec = tween(durationMillis = 4200, easing = LinearEasing)
         )
     }
-    val t = anim.value
     val pieces = remember {
         val rnd = Random(7)
         val colors = listOf(
@@ -272,6 +286,7 @@ fun ConfettiCelebration(modifier: Modifier = Modifier) {
         }
     }
     Canvas(modifier = modifier.fillMaxSize()) {
+        val t = anim.value
         pieces.forEach { piece ->
             val local = ((t - piece.delay) * piece.speed).coerceIn(0f, 1.2f)
             if (local <= 0f || local >= 1.15f) return@forEach

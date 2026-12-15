@@ -4,7 +4,9 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,6 +48,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -91,7 +96,10 @@ object AppCardDefaults {
 
 object FormatUtils {
     fun formatBytes(bytes: Long): String {
-        val safe = bytes.coerceAtLeast(0L)
+        // Signed (P2-96): a larger output must show as negative saved,
+        // never silently clamp to "0 B"/"0 MB".
+        if (bytes < 0L) return "-" + formatBytes(-bytes)
+        val safe = bytes
         if (safe < 1024L) return "$safe B"
         val kb = safe / 1024.0
         if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
@@ -102,14 +110,16 @@ object FormatUtils {
     }
 
     fun formatCompactMb(bytes: Long): String {
-        val safe = bytes.coerceAtLeast(0L)
+        if (bytes < 0L) return "-" + formatCompactMb(-bytes)
+        val safe = bytes
         val mb = safe / (1024.0 * 1024.0)
         return when {
             mb >= 1024.0 -> String.format(Locale.US, "%.2f GB", mb / 1024.0)
             mb >= 10.0 -> String.format(Locale.US, "%.0f MB", mb)
             mb >= 0.1 -> String.format(Locale.US, "%.1f MB", mb)
             safe >= 1024L -> String.format(Locale.US, "%.0f KB", safe / 1024.0)
-            else -> "0 MB"
+            // Sub-KB savings are real bytes, not "0 MB" (P2-96).
+            else -> "$safe B"
         }
     }
 }
@@ -222,31 +232,6 @@ fun AppSectionCard(
 }
 
 @Composable
-fun SectionHeader(
-    title: String,
-    subtitle: String? = null,
-    modifier: Modifier = Modifier
-) {
-    Column(modifier = modifier.fillMaxWidth()) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface
-        )
-        if (!subtitle.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
 fun CompactSwitchRow(
     title: String,
     hint: String,
@@ -255,7 +240,9 @@ fun CompactSwitchRow(
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -275,7 +262,8 @@ fun CompactSwitchRow(
         Switch(
             checked = checked,
             enabled = enabled,
-            onCheckedChange = onCheckedChange
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.semantics { contentDescription = title }
         )
     }
 }
@@ -296,6 +284,7 @@ fun CompactSegmentedRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .selectableGroup()
                 .padding(3.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
@@ -310,14 +299,13 @@ fun CompactSegmentedRow(
                     },
                     modifier = Modifier
                         .weight(1f)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .then(
-                            if (enabled) {
-                                Modifier.clickable { onSelect(idx) }
-                            } else {
-                                Modifier
-                            }
-                        )
+                        .selectable(
+                            selected = selected,
+                            enabled = enabled,
+                            role = Role.RadioButton
+                        ) { onSelect(idx) }
                 ) {
                     Text(
                         text = label,
@@ -331,7 +319,9 @@ fun CompactSegmentedRow(
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 14.dp, horizontal = 4.dp)
                     )
                 }
             }
@@ -471,11 +461,10 @@ fun FileJobRow(
                     if (onOpenOutput != null) {
                         IconButton(
                             onClick = { onOpenOutput(outUri, item.mimeType) },
-                            modifier = Modifier.size(34.dp)
                         ) {
                             Icon(
                                 imageVector = MyCompressIcons.OpenFile,
-                                contentDescription = "Open compressed file",
+                                contentDescription = "Open compressed ${item.name}",
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -483,11 +472,10 @@ fun FileJobRow(
                     if (onShareOutput != null) {
                         IconButton(
                             onClick = { onShareOutput(outUri, item.mimeType) },
-                            modifier = Modifier.size(34.dp)
                         ) {
                             Icon(
                                 imageVector = MyCompressIcons.Share,
-                                contentDescription = "Share compressed file",
+                                contentDescription = "Share compressed ${item.name}",
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -569,8 +557,9 @@ fun HistoryLogRow(
     val sizeSummary = remember(item.originalBytes, item.compressedBytes, item.savedBytes) {
         val orig = FormatUtils.formatBytes(item.originalBytes)
         val comp = FormatUtils.formatBytes(item.compressedBytes)
-        val saved = FormatUtils.formatBytes(item.savedBytes)
-        "$orig → $comp (−$saved)"
+        val saved = FormatUtils.formatBytes(kotlin.math.abs(item.savedBytes))
+        val sign = if (item.savedBytes >= 0L) "−" else "+"
+        "$orig → $comp ($sign$saved)"
     }
 
     Surface(
@@ -619,21 +608,19 @@ fun HistoryLogRow(
             if (item.outputUriString.isNotBlank()) {
                 IconButton(
                     onClick = { onOpenOutput(item.outputUriString, item.mimeType) },
-                    modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
                         imageVector = MyCompressIcons.OpenFile,
-                        contentDescription = "Open",
+                        contentDescription = "Open ${item.fileName}",
                         modifier = Modifier.size(18.dp)
                     )
                 }
                 IconButton(
                     onClick = { onShareOutput(item.outputUriString, item.mimeType) },
-                    modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
                         imageVector = MyCompressIcons.Share,
-                        contentDescription = "Share",
+                        contentDescription = "Share ${item.fileName}",
                         modifier = Modifier.size(18.dp)
                     )
                 }

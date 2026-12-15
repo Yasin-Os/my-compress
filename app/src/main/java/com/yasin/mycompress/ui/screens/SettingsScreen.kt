@@ -84,6 +84,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.yasin.mycompress.data.settings.DataStoreSettingsGateway
 import com.yasin.mycompress.diagnostics.CrashReporter
 import com.yasin.mycompress.ui.components.AppCardDefaults
@@ -95,6 +97,7 @@ import com.yasin.mycompress.ui.components.TrashBottomSheet
 import com.yasin.mycompress.ui.contract.AppThemeMode
 import com.yasin.mycompress.ui.contract.ArchiveFormat
 import com.yasin.mycompress.ui.contract.CompressSettings
+import com.yasin.mycompress.ui.contract.CustomVideoBitrate
 import com.yasin.mycompress.ui.contract.MaxResolution
 import com.yasin.mycompress.ui.contract.MediaSampleStats
 import com.yasin.mycompress.ui.contract.MyCompressUiState
@@ -851,7 +854,10 @@ private fun MyCloudStyleUpdateCard(
                 }
                 Switch(
                     checked = settings.checkUpdatesEnabled,
-                    onCheckedChange = onToggleCheckUpdates
+                    onCheckedChange = onToggleCheckUpdates,
+                    modifier = Modifier.semantics {
+                        contentDescription = "Auto-check for updates"
+                    }
                 )
             }
         }
@@ -979,7 +985,7 @@ private fun CompactAppearanceCard(
                         onCommitCustomPrimaryColor(CustomThemeGenerator.hsvToArgb(hue, sat, bri))
                     },
                     valueRange = 0f..360f,
-                    modifier = Modifier.height(28.dp)
+                    modifier = Modifier.semantics { contentDescription = "Accent hue" }
                 )
             }
         }
@@ -1045,7 +1051,7 @@ private fun CompactAppearanceCard(
                             onCommitCustomPrimaryColor(CustomThemeGenerator.hsvToArgb(hue, sat, bri))
                         },
                         valueRange = 0.15f..1f,
-                        modifier = Modifier.height(26.dp)
+                        modifier = Modifier.semantics { contentDescription = "Accent saturation" }
                     )
                     Slider(
                         value = bri,
@@ -1059,7 +1065,7 @@ private fun CompactAppearanceCard(
                             onCommitCustomPrimaryColor(CustomThemeGenerator.hsvToArgb(hue, sat, bri))
                         },
                         valueRange = 0.25f..0.95f,
-                        modifier = Modifier.height(26.dp)
+                        modifier = Modifier.semantics { contentDescription = "Accent brightness" }
                     )
                 }
             }
@@ -1166,7 +1172,7 @@ private fun CompactPhotosSettingsCard(
                 valueRange = 10f..100f,
                 modifier = Modifier
                     .weight(1f)
-                    .height(28.dp)
+                    .semantics { contentDescription = "Default photo quality" }
             )
         }
 
@@ -1260,7 +1266,7 @@ private fun CompactVideosSettingsCard(
         settings.videoCustomBitrateKbps
     } else {
         settings.videoPreset.base1080pHevcKbps
-    }).coerceIn(500, 16_000)
+    }).let(CustomVideoBitrate::clamp)
 
     var bitrateSlider by remember(seedKbps) {
         mutableFloatStateOf(seedKbps.toFloat())
@@ -1268,7 +1274,7 @@ private fun CompactVideosSettingsCard(
     LaunchedEffect(seedKbps) {
         bitrateSlider = seedKbps.toFloat()
     }
-    val liveKbps = ((bitrateSlider.roundToInt() / 100) * 100).coerceIn(500, 16_000)
+    val liveKbps = CustomVideoBitrate.clamp((bitrateSlider.roundToInt() / 100) * 100)
     val liveResolution = if (liveKbps == seedKbps) {
         settings.videoMaxResolution
     } else {
@@ -1333,13 +1339,13 @@ private fun CompactVideosSettingsCard(
                 value = bitrateSlider,
                 onValueChange = { next -> bitrateSlider = next },
                 onValueChangeFinished = {
-                    val snapped = ((bitrateSlider.roundToInt() / 100) * 100).coerceIn(500, 16_000)
+                    val snapped = CustomVideoBitrate.clamp((bitrateSlider.roundToInt() / 100) * 100)
                     onCommitVideoCustomBitrateKbps(snapped)
                 },
-                valueRange = 500f..16_000f,
+                valueRange = CustomVideoBitrate.MIN_KBPS.toFloat()..CustomVideoBitrate.MAX_KBPS.toFloat(),
                 modifier = Modifier
                     .weight(1f)
-                    .height(28.dp)
+                    .semantics { contentDescription = "Default video bitrate" }
             )
         }
 
@@ -1487,16 +1493,35 @@ private fun CompactArchivesSettingsCard(
         zstdSlider = settings.archiveLevel.toFloat()
     }
     val liveLevel = zstdSlider.roundToInt().coerceIn(1, 19)
-    val estPct = remember(liveLevel, settings.archiveFormat) {
+    // Engine caps the effective level at 13 (auto-compress at 10), and
+    // ZIP maps the level to Deflate — title/estimate must say what
+    // actually runs, not "Zstd" for every format (P2-95).
+    val effectiveLevel = minOf(liveLevel, 13)
+    val isZip = settings.archiveFormat == ArchiveFormat.ZIP_FALLBACK
+    val zipDeflateLevel = when {
+        effectiveLevel <= 2 -> 3
+        effectiveLevel <= 5 -> 6
+        effectiveLevel <= 12 -> 7
+        else -> 9
+    }
+    val estPct = remember(effectiveLevel, settings.archiveFormat) {
         when (settings.archiveFormat) {
             ArchiveFormat.ZIP_FALLBACK -> 48
-            else -> ((0.55f + (liveLevel - 3) * 0.008f).coerceIn(0.48f, 0.72f) * 100f).roundToInt()
+            else -> ((0.55f + (effectiveLevel - 3) * 0.008f).coerceIn(0.48f, 0.72f) * 100f).roundToInt()
         }
     }
 
     CompactSettingsCard(
-        title = "Documents · Zstd L$liveLevel",
-        subtitle = "Lossless ${settings.archiveFormat.label} · max L13, auto L10",
+        title = when (settings.archiveFormat) {
+            ArchiveFormat.ZIP_FALLBACK -> "Documents · ZIP"
+            ArchiveFormat.TAR_ZSTD -> "Documents · Tar+Zstd L$effectiveLevel"
+            ArchiveFormat.ZSTD_SINGLE -> "Documents · Zstd L$effectiveLevel"
+        },
+        subtitle = if (isZip) {
+            "Lossless .zip · Deflate L$zipDeflateLevel"
+        } else {
+            "Lossless ${settings.archiveFormat.label} · max L13, auto L10"
+        },
         icon = MyCompressIcons.ArchiveFile
     ) {
         Row(
@@ -1519,7 +1544,7 @@ private fun CompactArchivesSettingsCard(
                 steps = 17,
                 modifier = Modifier
                     .weight(1f)
-                    .height(28.dp)
+                    .semantics { contentDescription = "Document archive level" }
             )
         }
         CompactSegmentedRow(
@@ -1540,7 +1565,9 @@ private fun CompactArchivesSettingsCard(
             }
         )
         Text(
-            text = "Text & logs save ≈ $estPct% at this level (large/auto files use the caps above). Note: PDF pages are rebuilt as images — selectable text and links are lost.",
+            text = "Rough estimate only: text & logs may save ≈ $estPct% at this level; " +
+                "already-compressed files save ~0% and actual results vary by file. " +
+                "Note: PDF pages are rebuilt as images — selectable text and links are lost.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -1580,7 +1607,6 @@ private fun CompactAutoCompressCard(
             FilledTonalButton(
                 onClick = onAddWatchedFolder,
                 contentPadding = PaddingValues(horizontal = 11.dp, vertical = 4.dp),
-                modifier = Modifier.height(32.dp)
             ) {
                 Text("+ Folder", style = MaterialTheme.typography.labelMedium)
             }
@@ -1615,7 +1641,10 @@ private fun CompactAutoCompressCard(
                             }
                             Switch(
                                 checked = folder.enabled,
-                                onCheckedChange = { onToggleWatchedFolder(folder.id, it) }
+                                onCheckedChange = { onToggleWatchedFolder(folder.id, it) },
+                                modifier = Modifier.semantics {
+                                    contentDescription = "Auto-compress ${folder.displayName}"
+                                }
                             )
                             TextButton(onClick = { onRemoveWatchedFolder(folder.id) }) {
                                 Text("Remove", style = MaterialTheme.typography.labelSmall)
@@ -1712,14 +1741,12 @@ private fun CompactSafetyAndTrashCard(
             FilledTonalButton(
                 onClick = onPickOutputBaseFolder,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                modifier = Modifier.height(30.dp)
             ) {
                 Text("Change", style = MaterialTheme.typography.labelSmall)
             }
             OutlinedButton(
                 onClick = onOpenCompressedFolder,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                modifier = Modifier.height(30.dp)
             ) {
                 Text("Open", style = MaterialTheme.typography.labelSmall)
             }
@@ -1727,7 +1754,6 @@ private fun CompactSafetyAndTrashCard(
                 TextButton(
                     onClick = onResetOutputBaseFolder,
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                    modifier = Modifier.height(30.dp)
                 ) {
                     Text("Reset", style = MaterialTheme.typography.labelSmall)
                 }
@@ -1765,7 +1791,6 @@ private fun CompactSafetyAndTrashCard(
             OutlinedButton(
                 onClick = onOpenTrashSheet,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                modifier = Modifier.height(32.dp)
             ) {
                 Icon(MyCompressIcons.Trash, contentDescription = null, modifier = Modifier.size(14.dp))
                 Spacer(modifier = Modifier.width(4.dp))
@@ -1775,7 +1800,6 @@ private fun CompactSafetyAndTrashCard(
                 TextButton(
                     onClick = { showEmptyTrashConfirm = true },
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                    modifier = Modifier.height(32.dp)
                 ) {
                     Text(
                         text = "Empty",
@@ -1845,7 +1869,10 @@ private fun CompactBackupDiagnosticsCard(
             }
             Switch(
                 checked = settings.notificationsEnabled,
-                onCheckedChange = onToggleNotifications
+                onCheckedChange = onToggleNotifications,
+                modifier = Modifier.semantics {
+                    contentDescription = "Batch notifications"
+                }
             )
         }
 
@@ -1858,7 +1885,6 @@ private fun CompactBackupDiagnosticsCard(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                 modifier = Modifier
                     .weight(1f)
-                    .height(34.dp)
             ) {
                 Text("Export JSON", style = MaterialTheme.typography.labelMedium)
             }
@@ -1867,7 +1893,6 @@ private fun CompactBackupDiagnosticsCard(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                 modifier = Modifier
                     .weight(1f)
-                    .height(34.dp)
             ) {
                 Text("Import JSON", style = MaterialTheme.typography.labelMedium)
             }
@@ -1888,7 +1913,6 @@ private fun CompactBackupDiagnosticsCard(
                 TextButton(
                     onClick = { showClearHistoryConfirm = true },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    modifier = Modifier.height(28.dp)
                 ) {
                     Text("Clear History", style = MaterialTheme.typography.labelSmall)
                 }
@@ -1896,7 +1920,6 @@ private fun CompactBackupDiagnosticsCard(
             TextButton(
                 onClick = onViewCrashLogs,
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                modifier = Modifier.height(28.dp)
             ) {
                 Text("View Logs", style = MaterialTheme.typography.labelSmall)
             }
@@ -1904,7 +1927,6 @@ private fun CompactBackupDiagnosticsCard(
                 TextButton(
                     onClick = onShareCrashLogsNow,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    modifier = Modifier.height(28.dp)
                 ) {
                     Text("Share", style = MaterialTheme.typography.labelSmall)
                 }

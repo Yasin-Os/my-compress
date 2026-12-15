@@ -9,7 +9,6 @@ import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.effect.Presentation
-import androidx.media3.transformer.AudioEncoderSettings
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
@@ -334,19 +333,6 @@ class VideoCompressionEngine(
             .setBitrate(targetBitrateBps)
             .build()
 
-        // Cap the AAC encoder at the reserved audio budget. Without explicit
-        // audio settings the encoder could keep a high source audio bitrate
-        // and blow the total-size budget the video bitrate was computed for.
-        val encoderFactoryBuilder = DefaultEncoderFactory.Builder(context)
-            .setRequestedVideoEncoderSettings(videoSettings)
-            .setEnableFallback(true)
-        if (!removeAudio && audioBitrateBps > 0) {
-            encoderFactoryBuilder.setRequestedAudioEncoderSettings(
-                AudioEncoderSettings.Builder()
-                    .setBitrate(audioBitrateBps)
-                    .build()
-            )
-        }
         val encoderFactory = encoderFactoryBuilder.build()
 
         val videoEffects = buildList<Effect> {

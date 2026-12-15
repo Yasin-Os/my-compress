@@ -116,7 +116,9 @@ interface MyCompressDao {
         SeenFolderFileEntity::class
     ],
     version = 2,
-    exportSchema = false
+    // Schema export is ON so the next version bump can ship a real Migration
+    // (generated schema JSON lands in app/schemas via room.schemaLocation).
+    exportSchema = true
 )
 abstract class MyCompressDatabase : RoomDatabase() {
     abstract fun dao(): MyCompressDao
@@ -131,7 +133,16 @@ abstract class MyCompressDatabase : RoomDatabase() {
                     context.applicationContext,
                     MyCompressDatabase::class.java,
                     "my_compress.db"
-                ).fallbackToDestructiveMigration().build().also { INSTANCE = it }
+                )
+                    // NO blanket destructive fallback: a future version bump
+                    // without an explicit Migration must fail loudly in
+                    // testing instead of silently wiping Trash entries,
+                    // watched folders and seen-file records on user devices.
+                    // Add a Migration(2, 3) + addMigrations(...) when bumping.
+                    // Destructive fallback remains only for downgrades, where
+                    // Room cannot open a newer schema at all.
+                    .fallbackToDestructiveMigrationOnDowngrade()
+                    .build().also { INSTANCE = it }
             }
         }
     }

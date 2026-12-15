@@ -12,9 +12,12 @@ import com.yasin.mycompress.data.db.MyCompressDao
 import com.yasin.mycompress.data.db.TrashEntryEntity
 import com.yasin.mycompress.ui.contract.TrashGateway
 import com.yasin.mycompress.ui.contract.TrashItem
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
@@ -32,6 +35,16 @@ class TrashManagerGateway(
     private val trashDir: File
         get() = File(context.filesDir, TRASH_FOLDER_NAME).apply { mkdirs() }
 
+    /**
+     * P1-35: serializes every trash mutation. Without it, Empty/Delete racing
+     * a backup or restore could delete the only copy of an original (e.g.
+     * emptyAllTrash wiping a backup created moments earlier, after which the
+     * commit still deletes the original). Public entry points take the lock;
+     * the *Locked bodies assume it is held and never call each other.
+     */
+    private val trashMutex = Mutex()
+    private val ensureFolderLock = Any()
+
 
     /**
      * Creates Download/Compressed/Trash visibly even before first trash.
@@ -40,6 +53,10 @@ class TrashManagerGateway(
      */
     fun ensurePublicTrashFolder() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        synchronized(ensureFolderLock) { ensurePublicTrashFolderLocked() }
+    }
+
+    private fun ensurePublicTrashFolderLocked() {
         runCatching {
             val keepPattern = Regex("""\.keep( \(\d+\))?""")
             val existing = queryPublicTrashFiles()
@@ -89,6 +106,16 @@ class TrashManagerGateway(
         originalName: String,
         mimeType: String,
         expectedSizeBytes: Long
+    ): TrashEntryEntity = trashMutex.withLock {
+        moveOriginalToTrashLocked(sourceUri, parentTreeUri, originalName, mimeType, expectedSizeBytes)
+    }
+
+    private suspend fun moveOriginalToTrashLocked(
+        sourceUri: Uri,
+        parentTreeUri: Uri?,
+        originalName: String,
+        mimeType: String,
+        expectedSizeBytes: Long
     ): TrashEntryEntity = withContext(Dispatchers.IO) {
         val id = UUID.randomUUID().toString()
         val safeName = originalName.replace(Regex("[^A-Za-z0-9._-]"), "_")
@@ -97,7 +124,14 @@ class TrashManagerGateway(
         // P0-1: a backup is only trusted after size AND SHA-256 of the copied
         // file match the bytes read from the original (and the expected size,
         // when known). Any mismatch fails here, before the original is touched.
-        val (copiedBytes, sourceHash) = copyUriToFile(sourceUri, destFile)
+        // A failed/cancelled copy must not leave a partial orphan backup file
+        // behind (it has no DB entry, so nothing would ever clean it up).
+        val (copiedBytes, sourceHash) = try {
+            copyUriToFile(sourceUri, destFile)
+        } catch (t: Throwable) {
+            runCatching { destFile.delete() }
+            throw t
+        }
         val backupVerified = copiedBytes > 0L &&
             (expectedSizeBytes <= 0L || copiedBytes == expectedSizeBytes) &&
             destFile.length() == copiedBytes &&
@@ -121,7 +155,12 @@ class TrashManagerGateway(
             trashedAtMillis = now,
             expiresAtMillis = now + RETENTION_MILLIS
         )
-        dao.insertTrashEntry(entity)
+        try {
+            dao.insertTrashEntry(entity)
+        } catch (t: Throwable) {
+            runCatching { destFile.delete() }
+            throw t
+        }
         // Visible copy in Download/Compressed/Trash (his separate trash folder)
         runCatching { copyToPublicTrashFolder(destFile, originalName, mimeType) }
         entity
@@ -210,7 +249,10 @@ class TrashManagerGateway(
         }
     }
 
-    override suspend fun restoreFromTrash(trashItemId: String): Boolean = withContext(Dispatchers.IO) {
+    override suspend fun restoreFromTrash(trashItemId: String): Boolean =
+        trashMutex.withLock { restoreFromTrashLocked(trashItemId) }
+
+    private suspend fun restoreFromTrashLocked(trashItemId: String): Boolean = withContext(Dispatchers.IO) {
         try {
             val entry = dao.getTrashEntryById(trashItemId) ?: return@withContext false
             val trashFile = File(entry.trashFilePath)
@@ -228,13 +270,18 @@ class TrashManagerGateway(
                 dao.deleteTrashEntryById(entry.id)
             }
             restored
+        } catch (c: CancellationException) {
+            throw c
         } catch (t: Throwable) {
             com.yasin.mycompress.diagnostics.CrashReporter.recordNonFatal("TrashRestore", t)
             false
         }
     }
 
-    override suspend fun purgeExpiredTrash(): Int = withContext(Dispatchers.IO) {
+    override suspend fun purgeExpiredTrash(): Int =
+        trashMutex.withLock { purgeExpiredTrashLocked() }
+
+    private suspend fun purgeExpiredTrashLocked(): Int = withContext(Dispatchers.IO) {
         try {
             val expired = dao.getExpiredTrashEntries(clockMillis())
             for (entry in expired) {
@@ -243,6 +290,8 @@ class TrashManagerGateway(
                 runCatching { dao.deleteTrashEntryById(entry.id) }
             }
             expired.size
+        } catch (c: CancellationException) {
+            throw c
         } catch (t: Throwable) {
             com.yasin.mycompress.diagnostics.CrashReporter.recordNonFatal("TrashPurge", t)
             0
@@ -250,6 +299,9 @@ class TrashManagerGateway(
     }
 
     override suspend fun deleteTrashItem(trashItemId: String): Boolean =
+        trashMutex.withLock { deleteTrashItemLocked(trashItemId) }
+
+    private suspend fun deleteTrashItemLocked(trashItemId: String): Boolean =
         withContext(Dispatchers.IO) {
             try {
                 val entry = dao.getTrashEntryById(trashItemId) ?: return@withContext false
@@ -257,6 +309,8 @@ class TrashManagerGateway(
                 deletePublicTrashCopy(entry)
                 dao.deleteTrashEntryById(trashItemId)
                 true
+            } catch (c: CancellationException) {
+                throw c
             } catch (t: Throwable) {
                 com.yasin.mycompress.diagnostics.CrashReporter
                     .recordNonFatal("TrashDeleteItem", t)
@@ -264,7 +318,10 @@ class TrashManagerGateway(
             }
         }
 
-    override suspend fun emptyAllTrash(): Int = withContext(Dispatchers.IO) {
+    override suspend fun emptyAllTrash(): Int =
+        trashMutex.withLock { emptyAllTrashLocked() }
+
+    private suspend fun emptyAllTrashLocked(): Int = withContext(Dispatchers.IO) {
         try {
             val allEntries = dao.getAllTrashEntries()
             for (entry in allEntries) {
@@ -276,6 +333,8 @@ class TrashManagerGateway(
             }
             dao.deleteAllTrashEntries()
             allEntries.size
+        } catch (c: CancellationException) {
+            throw c
         } catch (t: Throwable) {
             com.yasin.mycompress.diagnostics.CrashReporter.recordNonFatal("TrashEmptyAll", t)
             0
@@ -476,7 +535,17 @@ class TrashManagerGateway(
             val publishValues = ContentValues().apply {
                 put(MediaStore.MediaColumns.IS_PENDING, 0)
             }
-            context.contentResolver.update(inserted, publishValues, null, null)
+            // If publishing fails the row stays IS_PENDING (invisible): the
+            // restore would look lost and the trash copy would be deleted.
+            // Treat it as failure so the trash entry is kept.
+            var published = context.contentResolver.update(inserted, publishValues, null, null)
+            if (published <= 0) {
+                published = context.contentResolver.update(inserted, publishValues, null, null)
+            }
+            if (published <= 0) {
+                context.contentResolver.delete(inserted, null, null)
+                return false
+            }
             true
         }.getOrDefault(false)
     }

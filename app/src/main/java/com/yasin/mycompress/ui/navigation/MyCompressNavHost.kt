@@ -484,7 +484,7 @@ fun MyCompressNavHost(
             onDismissRequest = { viewModel.dismissAvailableUpdate() },
             icon = {
                 Icon(
-                    imageVector = androidx.compose.material.icons.Icons.Default.Refresh,
+                    imageVector = com.yasin.mycompress.ui.icons.MyCompressIcons.SystemUpdate,
                     contentDescription = null,
                     tint = Color(0xFF2CE0FF),
                     modifier = Modifier.size(28.dp)

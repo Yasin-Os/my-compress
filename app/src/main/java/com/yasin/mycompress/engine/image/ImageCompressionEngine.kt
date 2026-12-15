@@ -218,12 +218,18 @@ class ImageCompressionEngine(
     }
 
     /**
-     * Mandatory verification step: confirms [encodedFile] has sane size, authentic JPEG/PNG/WebP
-     * container magic bytes, valid image header bounds, and decodes pixel scanlines end-to-end.
+     * Mandatory verification step before any original is touched: confirms
+     * [encodedFile] has sane size, authentic JPEG/PNG/WebP magic, a complete
+     * container trailer (JPEG EOI / PNG IEND / WebP RIFF size == file size,
+     * which catches truncation that decoders silently tolerate as a partial
+     * image), valid header bounds, and actually decodes pixels — at full
+     * resolution when the image is within the safe pixel cap, otherwise
+     * subsampled so the whole scan stream is still read end-to-end.
      */
     fun verifyEncodedImage(encodedFile: File): Boolean {
         if (!encodedFile.exists() || encodedFile.length() < 32L) return false
-        if (!hasValidImageMagicHeader(encodedFile)) return false
+        val format = detectImageFormat(encodedFile) ?: return false
+        if (!hasCompleteImageTrailer(encodedFile, format)) return false
 
         val scratchBuf = obtainDecodeScratchBuffer()
         val bounds = BitmapFactory.Options().apply {
@@ -235,40 +241,58 @@ class ImageCompressionEngine(
             return false
         }
 
+        val sampleSize = computeVerificationSampleSize(bounds.outWidth, bounds.outHeight)
         val pixelCheckOpts = BitmapFactory.Options().apply {
-            // Subsample verification decode to keep verification fast and RAM-light while reading full scan stream
-            inSampleSize = computeVerificationSampleSize(bounds.outWidth, bounds.outHeight)
+            inSampleSize = sampleSize
             inPreferredConfig = Bitmap.Config.RGB_565
             inTempStorage = scratchBuf
         }
-        val decoded = BitmapFactory.decodeFile(encodedFile.absolutePath, pixelCheckOpts) ?: return false
-        val valid = decoded.width > 0 && decoded.height > 0
+        val decoded = try {
+            BitmapFactory.decodeFile(encodedFile.absolutePath, pixelCheckOpts)
+        } catch (_: OutOfMemoryError) {
+            null
+        } ?: return false
+        // Decoded dimensions must match the header bounds (within sampling
+        // rounding); a short/partial decode fails here.
+        val expectedW = (bounds.outWidth + sampleSize - 1) / sampleSize
+        val expectedH = (bounds.outHeight + sampleSize - 1) / sampleSize
+        val valid = decoded.width in (expectedW - 1)..(expectedW + 1) &&
+            decoded.height in (expectedH - 1)..(expectedH + 1) &&
+            decoded.width > 0 && decoded.height > 0
         decoded.recycle()
         return valid
     }
 
-    private fun hasValidImageMagicHeader(file: File): Boolean {
+    private fun detectImageFormat(file: File): TargetImageFormat? {
         val header = ByteArray(12)
         val read = runCatching {
-            FileInputStream(file).use { it.read(header) }
+            FileInputStream(file).use { input ->
+                var filled = 0
+                while (filled < header.size) {
+                    val r = input.read(header, filled, header.size - filled)
+                    if (r < 0) break
+                    filled += r
+                }
+                filled
+            }
         }.getOrDefault(-1)
-        if (read < 12) return false
+        if (read < 12) return null
 
         // JPEG: FF D8 FF
-        val isJpeg = (header[0].toInt() and 0xFF) == 0xFF &&
+        if ((header[0].toInt() and 0xFF) == 0xFF &&
             (header[1].toInt() and 0xFF) == 0xD8 &&
             (header[2].toInt() and 0xFF) == 0xFF
-        if (isJpeg) return true
+        ) return TargetImageFormat.JPEG
 
         // PNG: 89 50 4E 47 0D 0A 1A 0A
-        val isPng = (header[0].toInt() and 0xFF) == 0x89 &&
+        if ((header[0].toInt() and 0xFF) == 0x89 &&
             header[1] == 'P'.code.toByte() &&
             header[2] == 'N'.code.toByte() &&
             header[3] == 'G'.code.toByte()
-        if (isPng) return true
+        ) return TargetImageFormat.PNG
 
         // WebP: "RIFF" [4-byte size] "WEBP"
-        val isWebp = header[0] == 'R'.code.toByte() &&
+        if (header[0] == 'R'.code.toByte() &&
             header[1] == 'I'.code.toByte() &&
             header[2] == 'F'.code.toByte() &&
             header[3] == 'F'.code.toByte() &&
@@ -276,7 +300,49 @@ class ImageCompressionEngine(
             header[9] == 'E'.code.toByte() &&
             header[10] == 'B'.code.toByte() &&
             header[11] == 'P'.code.toByte()
-        return isWebp
+        ) return TargetImageFormat.WEBP_LOSSY
+
+        return null
+    }
+
+    /**
+     * A truncated file still starts with valid magic and may even decode to a
+     * partial bitmap, so completeness is proven from the END of the file:
+     * JPEG must end with the EOI marker (FF D9), PNG with the IEND chunk, and
+     * WebP's RIFF chunk size must cover the whole file exactly.
+     */
+    private fun hasCompleteImageTrailer(file: File, format: TargetImageFormat): Boolean {
+        return runCatching {
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                val length = raf.length()
+                when (format) {
+                    TargetImageFormat.JPEG -> {
+                        if (length < 4L) return@use false
+                        raf.seek(length - 2L)
+                        raf.read() == 0xFF && raf.read() == 0xD9
+                    }
+                    TargetImageFormat.PNG -> {
+                        // Final chunk: length(4)=0, "IEND", CRC(4) = 12 bytes.
+                        if (length < 12L) return@use false
+                        val tail = ByteArray(12)
+                        raf.seek(length - 12L)
+                        raf.readFully(tail)
+                        tail[4] == 'I'.code.toByte() && tail[5] == 'E'.code.toByte() &&
+                            tail[6] == 'N'.code.toByte() && tail[7] == 'D'.code.toByte()
+                    }
+                    TargetImageFormat.WEBP_LOSSY, TargetImageFormat.WEBP_LOSSLESS -> {
+                        if (length < 12L) return@use false
+                        raf.seek(4L)
+                        val riffSize = raf.read().toLong() or
+                            (raf.read().toLong() shl 8) or
+                            (raf.read().toLong() shl 16) or
+                            (raf.read().toLong() shl 24)
+                        // RIFF size counts everything after its own 8-byte header.
+                        riffSize == length - 8L
+                    }
+                }
+            }
+        }.getOrDefault(false)
     }
 
     private fun encodeBitmapToTemp(
@@ -422,13 +488,26 @@ class ImageCompressionEngine(
         while (longEdge / (sample * 2) >= targetMax) {
             sample *= 2
         }
+        // Hard memory caps regardless of the user's resolution choice: a
+        // 12000x9000 photo decoded at sample=1 is ~432 MB of ARGB_8888 and
+        // OOM-crashes (rotation/scale would double it). Never decode more
+        // than ~24 MP or an 8192px long edge into RAM.
+        while ((srcWidth / sample).toLong() * (srcHeight / sample).toLong() > MAX_DECODE_PIXELS ||
+            longEdge / sample > MAX_SAFE_DECODE_LONG_EDGE_PX
+        ) {
+            sample *= 2
+        }
         return sample
     }
 
     private fun computeVerificationSampleSize(width: Int, height: Int): Int {
-        val longEdge = max(width, height)
+        // Full decode when within the safe cap; otherwise subsample to at
+        // most ~6 MP so verification still reads the entire scan stream
+        // without risking OOM on huge images.
         var sample = 1
-        while (longEdge / sample > 1024) {
+        while ((width / sample).toLong() * (height / sample).toLong() > MAX_VERIFY_PIXELS ||
+            max(width, height) / sample > MAX_SAFE_DECODE_LONG_EDGE_PX
+        ) {
             sample *= 2
         }
         return sample
@@ -517,6 +596,8 @@ class ImageCompressionEngine(
 
     private companion object {
         const val MAX_SAFE_DECODE_LONG_EDGE_PX = 8192
+        const val MAX_DECODE_PIXELS = 24_000_000L // ~24 MP ≈ 96 MB ARGB_8888 worst case
+        const val MAX_VERIFY_PIXELS = 6_000_000L // RGB_565 verify decode ≈ 12 MB
         const val DECODE_SCRATCH_BYTES = 64 * 1024
         val decodeScratchPool = ThreadLocal<ByteArray>()
         val PRESERVED_EXIF_TAGS = listOf(

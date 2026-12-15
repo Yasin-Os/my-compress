@@ -106,6 +106,24 @@ interface MyCompressDao {
 
     @Query("DELETE FROM watched_folder_seen_files WHERE folderId = :folderId")
     suspend fun deleteSeenFilesForFolder(folderId: String)
+
+    // P1-36: seen-table pruning. There is deliberately no age/count-based
+    // delete: the table has no seen-at timestamp, and deleting the row of a
+    // file that still exists would make auto-compress treat it as new and
+    // re-compress it. Rows are pruned only when provably stale — their
+    // folder is gone, their file was absent from a complete traversal, or
+    // they are superseded retry/skip marker rows (exact keys, chunked by
+    // the caller to stay under SQLite's variable limit).
+    @Query(
+        """
+        DELETE FROM watched_folder_seen_files
+        WHERE folderId NOT IN (SELECT id FROM watched_folders)
+        """
+    )
+    suspend fun deleteOrphanedSeenFiles()
+
+    @Query("DELETE FROM watched_folder_seen_files WHERE compositeKey IN (:keys)")
+    suspend fun deleteSeenFilesByKeys(keys: List<String>)
 }
 
 @Database(

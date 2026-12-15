@@ -62,6 +62,7 @@ import com.yasin.mycompress.ui.components.CompactSegmentedRow
 import com.yasin.mycompress.ui.components.CompactSwitchRow
 import com.yasin.mycompress.ui.components.FileJobRow
 import com.yasin.mycompress.ui.components.FormatUtils
+import com.yasin.mycompress.ui.components.rememberDebouncedInt
 import com.yasin.mycompress.ui.contract.ArchiveFormat
 import com.yasin.mycompress.ui.contract.BatchRunState
 import com.yasin.mycompress.ui.contract.CompressSettings
@@ -148,27 +149,58 @@ fun CompressScreen(
     }
     val liveArchiveLevel = archiveSlider.roundToInt().coerceIn(1, 19)
 
+    // Estimates use debounced slider values (P1-68): labels track the thumb
+    // instantly, the estimator runs once the drag settles, not per step.
+    val estimateQuality = rememberDebouncedInt(liveQuality)
+    val estimateVideoKbps = rememberDebouncedInt(liveVideoKbps)
+    val estimatePhotoResolution = if (estimateQuality == state.jobOptions.quality) {
+        state.jobOptions.maxResolution
+    } else {
+        QualityResolutionLink.resolutionForPhotoQuality(estimateQuality)
+    }
+    val estimateVideoResolution = if (estimateVideoKbps == initialVideoKbps) {
+        state.jobOptions.videoMaxResolution
+    } else {
+        QualityResolutionLink.resolutionForVideoBitrateKbps(estimateVideoKbps)
+    }
+    // Estimate-input signature (P1-65): hashes only the fields the estimator
+    // reads, so per-tick progress/status changes in state.files do not
+    // rerun the estimates while a batch is running.
+    val estimateFilesSignature = remember(state.files) {
+        var hash = 1125899906842597L
+        for (item in state.files) {
+            hash = hash * 31L + item.id.hashCode()
+            hash = hash * 31L + item.originalSizeBytes
+            hash = hash * 31L + item.kind.ordinal
+            hash = hash * 31L + item.mimeType.hashCode()
+            hash = hash * 31L + item.name.hashCode()
+            hash = hash * 31L + (item.durationMillis ?: 0L)
+            hash = hash * 31L + if (item.isDuplicate) 1L else 0L
+        }
+        hash
+    }
+
     val totalSelectedBytes = state.totalSelectedBytes
     val estimatedSavedNow = remember(
-        state.files,
+        estimateFilesSignature,
         state.jobOptions,
         state.settings,
-        liveQuality,
-        liveVideoKbps,
-        livePhotoResolution,
-        liveVideoResolution
+        estimateQuality,
+        estimateVideoKbps,
+        estimatePhotoResolution,
+        estimateVideoResolution
     ) {
         SavingsEstimator.estimateSavedBytes(
             files = state.files,
             options = state.jobOptions.copy(
-                quality = liveQuality,
-                maxResolution = livePhotoResolution,
+                quality = estimateQuality,
+                maxResolution = estimatePhotoResolution,
                 videoPreset = VideoQualityPreset.CUSTOM,
-                customVideoBitrateKbps = liveVideoKbps,
-                videoMaxResolution = liveVideoResolution
+                customVideoBitrateKbps = estimateVideoKbps,
+                videoMaxResolution = estimateVideoResolution
             ),
             settings = state.settings,
-            overrideQuality = liveQuality
+            overrideQuality = estimateQuality
         )
     }
     val estimatedAfterBytes = (totalSelectedBytes - estimatedSavedNow).coerceAtLeast(0L)
@@ -228,14 +260,15 @@ fun CompressScreen(
             if (state.imageCount > 0) {
                 item(key = "photo_quality_section", contentType = "quality_card") {
                     val photoEstSaved = remember(
-                        state.files,
+                        estimateFilesSignature,
                         state.jobOptions,
                         state.settings,
-                        liveQuality
+                        estimateQuality,
+                        estimatePhotoResolution
                     ) {
                         state.estimateImagesSavedBytes(
-                            liveQuality = liveQuality,
-                            liveResolution = livePhotoResolution
+                            liveQuality = estimateQuality,
+                            liveResolution = estimatePhotoResolution
                         )
                     }
                     val activeCapLabel = CompressSettings.PHOTO_TARGET_SIZE_CHOICES_KB
@@ -365,14 +398,15 @@ fun CompressScreen(
             if (state.videoCount > 0) {
                 item(key = "video_customize_section", contentType = "video_card") {
                     val videoEstSaved = remember(
-                        state.files,
+                        estimateFilesSignature,
                         state.jobOptions,
                         state.settings,
-                        liveVideoKbps
+                        estimateVideoKbps,
+                        estimateVideoResolution
                     ) {
                         state.estimateVideosSavedBytes(
-                            liveVideoKbps = liveVideoKbps,
-                            liveResolution = liveVideoResolution
+                            liveVideoKbps = estimateVideoKbps,
+                            liveResolution = estimateVideoResolution
                         )
                     }
                     val mbpsLabel = String.format(Locale.US, "%.1f Mbps", liveVideoKbps / 1000f)
@@ -488,6 +522,12 @@ fun CompressScreen(
                                     modifier = Modifier.weight(1f)
                                 )
                             }
+                            Text(
+                                text = "Level caps for speed: " +
+                                    "max level 13; auto-compress → max 10.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                             CompactSegmentedRow(
                                 options = ArchiveFormat.entries.map { it.label },
                                 selectedIndex = ArchiveFormat.entries.indexOf(state.jobOptions.archiveFormat).coerceAtLeast(0),
@@ -720,7 +760,7 @@ private fun LiveSavingsPreviewCard(
                         0
                     }
                     Text(
-                        text = "Estimated space saved (~$estPct%)",
+                        text = "Estimated space saved (≈ $estPct%)",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f)
                     )

@@ -72,7 +72,7 @@ enum class VideoCodec(
     val shortHint: String,
     val preferHevc: Boolean
 ) {
-    HEVC_H265("H.265", "~40% smaller · modern HW", true),
+    HEVC_H265("H.265", "≈40% smaller · modern HW", true),
     AVC_H264("H.264", "Universal compatibility", false);
 
     companion object {
@@ -215,6 +215,15 @@ enum class FileJobStatus(val label: String) {
     QUEUED("Queued"),
     RUNNING("Compressing"),
     DONE("Saved"),
+
+    /**
+     * P1-25: verified smaller output was committed, but the original could
+     * not be deleted and no consent flow exists for it, so a duplicate
+     * remains and NO space was actually saved yet. Kept distinct from DONE
+     * (must not count as saved) and from FAILED/SKIPPED (auto-scan must not
+     * retry it and pile up more duplicate outputs).
+     */
+    DONE_ORIGINAL_KEPT("Saved · Original kept"),
     FAILED("Failed · Kept"),
     SKIPPED("Skipped")
 }
@@ -512,7 +521,10 @@ data class CompressFileItem(
 
     val effectiveProgressPercent: Int
         get() = when (status) {
-            FileJobStatus.DONE -> 100
+            // DONE_ORIGINAL_KEPT finished encoding/commit (output exists);
+            // only the original delete failed, so progress is complete even
+            // though savedBytes stays 0 (P1-25).
+            FileJobStatus.DONE, FileJobStatus.DONE_ORIGINAL_KEPT -> 100
             FileJobStatus.RUNNING -> progressPercent.coerceIn(1, 99)
             else -> 0
         }
@@ -749,7 +761,11 @@ object SavingsEstimator {
                 MediaKind.IMAGE -> {
                     val isPng = item.mimeType.equals("image/png", ignoreCase = true) ||
                         item.name.endsWith(".png", ignoreCase = true)
-                    val ratio = if (isPng && options.convertPngToWebp) {
+                    // PNG below quality 100 (or with a size target) is
+                    // encoded as lossy WebP, same as the convert toggle.
+                    val pngAsWebp = isPng && (options.convertPngToWebp || q < 100 ||
+                        targetPhotoCapBytes != null)
+                    val ratio = if (pngAsWebp) {
                         0.38f + (1f - 0.38f) * photoResBoost
                     } else if (isPng) {
                         0.15f + (1f - 0.15f) * photoResBoost
@@ -757,7 +773,7 @@ object SavingsEstimator {
                         photoSavingRatio
                     }
                     var savedForPhoto = (item.originalSizeBytes * ratio).toLong()
-                    if (!isPng && targetPhotoCapBytes != null && item.originalSizeBytes > targetPhotoCapBytes) {
+                    if (targetPhotoCapBytes != null && item.originalSizeBytes > targetPhotoCapBytes) {
                         val minSavedToFitTarget = item.originalSizeBytes - targetPhotoCapBytes
                         if (minSavedToFitTarget > savedForPhoto) {
                             savedForPhoto = minSavedToFitTarget
@@ -1009,6 +1025,9 @@ data class MyCompressUiState(
     val completedCount: Int = 0,
     val totalActionableCount: Int = 0,
     val batchSavedBytes: Long = 0L,
+    // Unique id per batch run (P1-67): confetti keys on this, so two identical
+    // consecutive batches each celebrate once. 0 = no batch started this session.
+    val batchRunId: Long = 0L,
     val trashItems: List<TrashItem> = emptyList(),
     val watchedFolders: List<WatchedFolderItem> = emptyList(),
     val isAutoScanRunning: Boolean = false,
@@ -1148,7 +1167,13 @@ sealed interface MyCompressUiEvent {
     data class ShowMessage(val message: String) : MyCompressUiEvent
     data object OpenCompressSetup : MyCompressUiEvent
     data class RequestSystemDeleteConsent(val intentSender: IntentSender) : MyCompressUiEvent
-    data class InstallVerifiedUpdateApk(val apkFilePath: String) : MyCompressUiEvent
+    // Carries the manifest SHA-256 so the installer path can re-verify the
+    // cached file immediately before installing, even after rotation /
+    // process death while waiting for the install permission (P1-58).
+    data class InstallVerifiedUpdateApk(
+        val apkFilePath: String,
+        val expectedSha256: String
+    ) : MyCompressUiEvent
 }
 
 interface BatchCompressionGateway {
@@ -1169,6 +1194,14 @@ interface BatchCompressionGateway {
     suspend fun cancelBatch()
     suspend fun clearBatch()
     suspend fun onSystemDeleteConsentResult(granted: Boolean)
+
+    /**
+     * P1-23: re-surface delete consent that was persisted by an earlier
+     * background/manual run but never answered (notifications off, process
+     * death, older Android). Called once on app launch; emits on
+     * [deleteConsentRequests] only if such originals still exist.
+     */
+    suspend fun surfacePendingDeleteConsent() = Unit
 }
 
 interface StorageStatsGateway {

@@ -1058,6 +1058,20 @@ class MyCompressViewModel(
         }
     }
 
+    init {
+        // Foreground auto-detect: silent scan every 45s while app is open,
+        // so new files are caught without manual Scan (WorkManager content
+        // trigger can be delayed/blocked by OEM battery managers).
+        viewModelScope.launch(vmErrorHandler) {
+            while (true) {
+                kotlinx.coroutines.delay(45_000L)
+                if (_uiState.value.watchedFolders.any { it.enabled }) {
+                    runAutoCompressScanNow(silent = true)
+                }
+            }
+        }
+    }
+
     fun runAutoCompressScanNow(silent: Boolean = false) {
         if (_uiState.value.isAutoScanRunning || autoScanJob?.isActive == true) return
         autoScanJob = viewModelScope.launch(vmErrorHandler) {

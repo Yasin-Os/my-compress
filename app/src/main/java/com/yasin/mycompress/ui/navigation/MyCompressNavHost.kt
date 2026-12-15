@@ -8,11 +8,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
@@ -21,10 +17,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -48,11 +42,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
@@ -361,7 +351,6 @@ fun MyCompressNavHost(
                         state = homeState,
                         bottomBarPadding = tabBottomPadding,
                         onPickPhotosAndVideos = onPickPhotosAndVideos,
-                        onPickAnyFiles = onPickAnyFiles,
                         onPickFolder = onPickAnyFiles,
                         onAddAutoCompressFolder = onPickAutoCompressFolder,
                         onRunAutoScanNow = viewModel::runAutoCompressScanNow,
@@ -371,9 +360,7 @@ fun MyCompressNavHost(
                         onResumeBatch = viewModel::resumeBatch,
                         onClearBatch = viewModel::clearBatchList,
                         onCancelBatch = viewModel::cancelBatch,
-                        onRunBenchmark = viewModel::runBenchmark,
-                        onUpdateNow = viewModel::startUpdateDownloadAndInstall,
-                        onDismissUpdate = viewModel::dismissAvailableUpdate
+                        onRunBenchmark = viewModel::runBenchmark
                     )
                 }
 
@@ -520,8 +507,7 @@ fun MyCompressNavHost(
                         colors = androidx.compose.material3.ButtonDefaults.buttonColors(
                             containerColor = Color(0xFF2CE0FF)),
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                        modifier = Modifier.height(28.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
                     ) {
                         Text(
                             if (dl is com.yasin.mycompress.ui.contract.UpdateDownloadState.ReadyToInstall)

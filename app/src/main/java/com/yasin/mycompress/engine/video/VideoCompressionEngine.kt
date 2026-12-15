@@ -45,7 +45,9 @@ data class VideoEncodeResult(
     val engineLabel: String,
     val width: Int,
     val height: Int,
-    val bytesWritten: Long
+    val bytesWritten: Long,
+    /** Source duration, so output verification can detect a truncated encode. */
+    val durationMillis: Long = 0L
 )
 
 /**
@@ -140,6 +142,7 @@ class VideoCompressionEngine(
                     targetHeightPx = if (targetH < probed.displayHeight) targetH else null,
                     targetBitrateBps = hevcBitrateBps,
                     removeAudio = options.removeVideoAudio,
+                    timeoutMs = encodeTimeoutMs(probed.durationMillis),
                     onProgressPercent = onProgressPercent
                 )
             }
@@ -149,7 +152,8 @@ class VideoCompressionEngine(
                     engineLabel = "Media3 HW H.265$suffix",
                     width = targetW,
                     height = targetH,
-                    bytesWritten = tempOutputFile.length()
+                    bytesWritten = tempOutputFile.length(),
+                    durationMillis = probed.durationMillis
                 )
             }
             if (hevcAttempt.exceptionOrNull() is CancellationException) {
@@ -174,6 +178,7 @@ class VideoCompressionEngine(
             targetHeightPx = if (targetH < probed.displayHeight) targetH else null,
             targetBitrateBps = avcBitrateBps,
             removeAudio = options.removeVideoAudio,
+            timeoutMs = encodeTimeoutMs(probed.durationMillis),
             onProgressPercent = onProgressPercent
         )
 
@@ -182,17 +187,22 @@ class VideoCompressionEngine(
             engineLabel = "Media3 HW H.264$suffix",
             width = targetW,
             height = targetH,
-            bytesWritten = tempOutputFile.length()
+            bytesWritten = tempOutputFile.length(),
+            durationMillis = probed.durationMillis
         )
     }
 
     /**
-     * Mandatory video verification: checks MP4 ftyp box header, positive duration & dimensions,
-     * and decodes an actual sync frame via MediaMetadataRetriever before any original is touched.
+     * Mandatory video verification before any original is touched: MP4 ftyp
+     * header, a real video track (MediaExtractor) with positive dimensions
+     * and track duration, container duration matching the source duration
+     * (when known — catches a truncated encode), and decodable sync frames
+     * at BOTH the start and near the end of the file.
      */
-    fun verifyEncodedVideo(encodedFile: File): Boolean {
+    fun verifyEncodedVideo(encodedFile: File, expectedDurationMs: Long = 0L): Boolean {
         if (!encodedFile.exists() || encodedFile.length() < 256L) return false
         if (!hasValidMp4Header(encodedFile)) return false
+        if (!hasValidVideoTrack(encodedFile)) return false
 
         val retriever = MediaMetadataRetriever()
         return try {
@@ -208,18 +218,77 @@ class VideoCompressionEngine(
             if (hasVideo != "yes" || width <= 0 || height <= 0 || durationMs <= 0L) {
                 return false
             }
+            if (expectedDurationMs > 0L) {
+                val toleranceMs = maxOf(2_000L, expectedDurationMs / 6L)
+                if (kotlin.math.abs(durationMs - expectedDurationMs) > toleranceMs) {
+                    return false
+                }
+            }
 
-            val frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            val firstFrame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 ?: return false
-            val validFrame = frame.width > 0 && frame.height > 0
-            frame.recycle()
-            validFrame
+            val firstValid = firstFrame.width > 0 && firstFrame.height > 0
+            firstFrame.recycle()
+            if (!firstValid) return false
+
+            // A head-only check passes truncated files; require a decodable
+            // frame near the end too (skipped only for very short clips).
+            if (durationMs >= 1_000L) {
+                val endUs = (durationMs * 950L).coerceAtLeast(0L) // 95% point, in µs
+                val endFrame = retriever.getFrameAtTime(
+                    endUs,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                ) ?: return false
+                val endValid = endFrame.width > 0 && endFrame.height > 0
+                endFrame.recycle()
+                if (!endValid) return false
+            }
+            true
         } catch (_: Exception) {
             false
         } finally {
             runCatching { retriever.release() }
         }
     }
+
+    /** At least one video track with a sane format and positive track duration. */
+    private fun hasValidVideoTrack(encodedFile: File): Boolean {
+        val extractor = android.media.MediaExtractor()
+        return try {
+            extractor.setDataSource(encodedFile.absolutePath)
+            var foundVideoTrack = false
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(android.media.MediaFormat.KEY_MIME) ?: continue
+                if (!mime.startsWith("video/")) continue
+                val trackWidth = runCatching {
+                    format.getInteger(android.media.MediaFormat.KEY_WIDTH)
+                }.getOrDefault(0)
+                val trackHeight = runCatching {
+                    format.getInteger(android.media.MediaFormat.KEY_HEIGHT)
+                }.getOrDefault(0)
+                val trackDurationUs = runCatching {
+                    format.getLong(android.media.MediaFormat.KEY_DURATION)
+                }.getOrDefault(0L)
+                if (trackWidth > 0 && trackHeight > 0 && trackDurationUs > 0L) {
+                    foundVideoTrack = true
+                }
+            }
+            foundVideoTrack
+        } catch (_: Exception) {
+            false
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
+    /**
+     * Overall encode budget: hardware encode is normally faster than
+     * realtime, so 4x the clip duration (min 3 min, max 2 h) only fires on a
+     * genuinely hung encoder instead of spinning forever.
+     */
+    private fun encodeTimeoutMs(durationMillis: Long): Long =
+        (durationMillis.coerceAtLeast(0L) * 4L).coerceIn(180_000L, 7_200_000L)
 
     private suspend fun runMedia3Export(
         sourceUri: Uri,
@@ -228,6 +297,7 @@ class VideoCompressionEngine(
         targetHeightPx: Int?,
         targetBitrateBps: Int,
         removeAudio: Boolean,
+        timeoutMs: Long,
         onProgressPercent: ((Int) -> Unit)?
     ) = withContext(Dispatchers.Main) {
         val videoSettings = VideoEncoderSettings.Builder()
@@ -252,14 +322,30 @@ class VideoCompressionEngine(
 
         // Media3 Transformer needs a Looper thread; auto-scan runs on IO
         // and would hang forever without callbacks. Always run on Main.
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+        // withTimeout bounds a hung encoder: on expiry the coroutine is
+        // cancelled, invokeOnCancellation cancels the Transformer and
+        // deletes the partial temp file, and the job fails (original kept)
+        // instead of spinning forever.
+        try {
+            kotlinx.coroutines.withTimeout(timeoutMs) {
         suspendCancellableCoroutine<ExportResult> { cont ->
             var progressJob: kotlinx.coroutines.Job? = null
+            // Resume exactly once, whichever callback (or cancellation) wins.
+            val resumed = java.util.concurrent.atomic.AtomicBoolean(false)
+            fun resumeOnce(result: Result<ExportResult>) {
+                if (!resumed.compareAndSet(false, true)) return
+                if (!cont.isActive) return
+                result.fold(
+                    onSuccess = { cont.resume(it) },
+                    onFailure = { cont.resumeWithException(it) }
+                )
+            }
             val listener = object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                     progressJob?.cancel()
-                    onProgressPercent?.invoke(94)
-                    if (cont.isActive) cont.resume(exportResult)
+                    // A throwing progress callback must never block the resume.
+                    runCatching { onProgressPercent?.invoke(94) }
+                    resumeOnce(Result.success(exportResult))
                 }
 
                 override fun onError(
@@ -268,7 +354,7 @@ class VideoCompressionEngine(
                     exportException: ExportException
                 ) {
                     progressJob?.cancel()
-                    if (cont.isActive) cont.resumeWithException(exportException)
+                    resumeOnce(Result.failure(exportException))
                 }
             }
 
@@ -294,7 +380,15 @@ class VideoCompressionEngine(
                                 .coerceIn(lastReported, 93)
                             if (mapped > lastReported) {
                                 lastReported = mapped
-                                onProgressPercent(mapped)
+                                // A throwing progress callback must not kill
+                                // this loop or the encode awaiting resume.
+                                try {
+                                    onProgressPercent(mapped)
+                                } catch (c: CancellationException) {
+                                    throw c
+                                } catch (_: Exception) {
+                                    // Progress reporting is best-effort only.
+                                }
                             }
                         }
                         delay(100L)
@@ -308,6 +402,16 @@ class VideoCompressionEngine(
                 runCatching { tempOutputFile.delete() }
             }
         }
+            }
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            // Hung encoder: partial output already deleted via
+            // invokeOnCancellation. Fail the job (original kept); do not
+            // surface as a user cancellation.
+            runCatching { tempOutputFile.delete() }
+            throw IllegalStateException(
+                "Video encode timed out after ${timeoutMs / 1000}s",
+                e
+            )
         }
     }
 

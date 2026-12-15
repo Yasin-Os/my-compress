@@ -65,6 +65,7 @@ import com.yasin.mycompress.ui.components.FormatUtils
 import com.yasin.mycompress.ui.contract.ArchiveFormat
 import com.yasin.mycompress.ui.contract.BatchRunState
 import com.yasin.mycompress.ui.contract.CompressSettings
+import com.yasin.mycompress.ui.contract.FileJobStatus
 import com.yasin.mycompress.ui.contract.MaxResolution
 import com.yasin.mycompress.ui.contract.MyCompressUiState
 import com.yasin.mycompress.ui.contract.QualityPreset
@@ -126,20 +127,45 @@ fun CompressScreen(
     }
     val liveVideoKbps = ((videoBitrateSlider.roundToInt() / 100) * 100).coerceIn(500, 16_000)
 
+    // Sliders stay local while dragging and commit once on release (P1-68):
+    // no ViewModel state update (and whole-screen recompose) per step. The
+    // linked resolution is derived locally so labels/estimates stay live.
+    val livePhotoResolution = if (liveQuality == state.jobOptions.quality) {
+        state.jobOptions.maxResolution
+    } else {
+        QualityResolutionLink.resolutionForPhotoQuality(liveQuality)
+    }
+    val liveVideoResolution = if (liveVideoKbps == initialVideoKbps) {
+        state.jobOptions.videoMaxResolution
+    } else {
+        QualityResolutionLink.resolutionForVideoBitrateKbps(liveVideoKbps)
+    }
+    var archiveSlider by remember(state.jobOptions.archiveZstdLevel) {
+        mutableFloatStateOf(state.jobOptions.archiveZstdLevel.toFloat())
+    }
+    LaunchedEffect(state.jobOptions.archiveZstdLevel) {
+        archiveSlider = state.jobOptions.archiveZstdLevel.toFloat()
+    }
+    val liveArchiveLevel = archiveSlider.roundToInt().coerceIn(1, 19)
+
     val totalSelectedBytes = state.totalSelectedBytes
     val estimatedSavedNow = remember(
         state.files,
         state.jobOptions,
         state.settings,
         liveQuality,
-        liveVideoKbps
+        liveVideoKbps,
+        livePhotoResolution,
+        liveVideoResolution
     ) {
         SavingsEstimator.estimateSavedBytes(
             files = state.files,
             options = state.jobOptions.copy(
                 quality = liveQuality,
+                maxResolution = livePhotoResolution,
                 videoPreset = VideoQualityPreset.CUSTOM,
-                customVideoBitrateKbps = liveVideoKbps
+                customVideoBitrateKbps = liveVideoKbps,
+                videoMaxResolution = liveVideoResolution
             ),
             settings = state.settings,
             overrideQuality = liveQuality
@@ -209,7 +235,7 @@ fun CompressScreen(
                     ) {
                         state.estimateImagesSavedBytes(
                             liveQuality = liveQuality,
-                            liveResolution = state.jobOptions.maxResolution
+                            liveResolution = livePhotoResolution
                         )
                     }
                     val activeCapLabel = CompressSettings.PHOTO_TARGET_SIZE_CHOICES_KB
@@ -218,7 +244,7 @@ fun CompressScreen(
 
                     AppSectionCard(
                         title = "Photos (${state.imageCount})",
-                        subtitle = "${QualityResolutionLink.photoTierLabel(liveQuality)} · ${state.jobOptions.maxResolution.label}",
+                        subtitle = "${QualityResolutionLink.photoTierLabel(liveQuality)} · ${livePhotoResolution.label}",
                         icon = MyCompressIcons.Photo,
                         verticalSpacing = 8.dp,
                         trailingHeader = {
@@ -250,9 +276,9 @@ fun CompressScreen(
                             )
                             Slider(
                                 value = qualitySlider,
-                                onValueChange = { next ->
-                                    qualitySlider = next
-                                    val rounded = next.roundToInt().coerceIn(10, 100)
+                                onValueChange = { next -> qualitySlider = next },
+                                onValueChangeFinished = {
+                                    val rounded = qualitySlider.roundToInt().coerceIn(10, 100)
                                     if (rounded != state.jobOptions.quality) {
                                         onCustomQualityChange(rounded)
                                     }
@@ -267,7 +293,7 @@ fun CompressScreen(
 
                         CompactSegmentedRow(
                             options = MaxResolution.entries.map { it.shortLabel },
-                            selectedIndex = MaxResolution.entries.indexOf(state.jobOptions.maxResolution).coerceAtLeast(0),
+                            selectedIndex = MaxResolution.entries.indexOf(livePhotoResolution).coerceAtLeast(0),
                             onSelect = { idx ->
                                 val chosen = MaxResolution.entries[idx]
                                 qualitySlider = QualityResolutionLink.qualityForResolution(chosen).toFloat()
@@ -346,14 +372,14 @@ fun CompressScreen(
                     ) {
                         state.estimateVideosSavedBytes(
                             liveVideoKbps = liveVideoKbps,
-                            liveResolution = state.jobOptions.videoMaxResolution
+                            liveResolution = liveVideoResolution
                         )
                     }
                     val mbpsLabel = String.format(Locale.US, "%.1f Mbps", liveVideoKbps / 1000f)
 
                     AppSectionCard(
                         title = "Videos (${state.videoCount})",
-                        subtitle = "${QualityResolutionLink.videoTierLabel(liveVideoKbps)} · ${state.jobOptions.videoCodec.label} · ${state.jobOptions.videoMaxResolution.label}",
+                        subtitle = "${QualityResolutionLink.videoTierLabel(liveVideoKbps)} · ${state.jobOptions.videoCodec.label} · ${liveVideoResolution.label}",
                         icon = MyCompressIcons.Video,
                         verticalSpacing = 8.dp,
                         trailingHeader = {
@@ -385,9 +411,10 @@ fun CompressScreen(
                             )
                             Slider(
                                 value = videoBitrateSlider,
-                                onValueChange = { next ->
-                                    videoBitrateSlider = next
-                                    val snapped = ((next.roundToInt() / 100) * 100).coerceIn(500, 16_000)
+                                onValueChange = { next -> videoBitrateSlider = next },
+                                onValueChangeFinished = {
+                                    val snapped = ((videoBitrateSlider.roundToInt() / 100) * 100)
+                                        .coerceIn(500, 16_000)
                                     if (snapped != state.jobOptions.customVideoBitrateKbps) {
                                         onSelectVideoBitrateKbps(snapped)
                                     }
@@ -402,7 +429,7 @@ fun CompressScreen(
 
                         CompactSegmentedRow(
                             options = MaxResolution.entries.map { it.shortLabel },
-                            selectedIndex = MaxResolution.entries.indexOf(state.jobOptions.videoMaxResolution).coerceAtLeast(0),
+                            selectedIndex = MaxResolution.entries.indexOf(liveVideoResolution).coerceAtLeast(0),
                             onSelect = { idx ->
                                 val chosen = MaxResolution.entries[idx]
                                 videoBitrateSlider = QualityResolutionLink.videoBitrateKbpsForResolution(chosen).toFloat()
@@ -443,25 +470,18 @@ fun CompressScreen(
                         verticalSpacing = 8.dp
                     ) {
                         if (state.archiveCandidateCount > 0) {
-                            Text(
-                                text = "Archive Format · Zstd Level ${state.jobOptions.archiveZstdLevel}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = "Document Quality",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    text = "Level ${state.jobOptions.archiveZstdLevel}",
+                                    text = "Document Quality · Level $liveArchiveLevel",
                                     style = MaterialTheme.typography.labelLarge,
-                                    modifier = Modifier.width(64.dp)
+                                    modifier = Modifier.width(168.dp)
                                 )
                                 Slider(
-                                    value = state.jobOptions.archiveZstdLevel.toFloat(),
-                                    onValueChange = { onArchiveLevelChange(it.toInt()) },
+                                    value = archiveSlider,
+                                    onValueChange = { archiveSlider = it },
+                                    onValueChangeFinished = {
+                                        onArchiveLevelChange(liveArchiveLevel)
+                                    },
                                     valueRange = 1f..19f,
                                     steps = 17,
                                     enabled = controlsEditable,
@@ -563,12 +583,32 @@ private fun LiveSavingsPreviewCard(
         Column(modifier = Modifier.padding(16.dp)) {
             when {
                 isRunningOrPaused -> {
-                    Text(
-                        text = if (state.batchState == BatchRunState.PAUSED) "Paused" else "Compressing…",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (state.batchState == BatchRunState.PAUSED) "Paused" else "Compressing…",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.primary
+                        ) {
+                            Text(
+                                text = "$animatedOverallPercent%",
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
                     Text(
                         text = "${state.completedCount} of ${state.totalActionableCount} files · Saved ${FormatUtils.formatBytes(state.batchSavedBytes)}",
                         style = MaterialTheme.typography.bodySmall.copy(
@@ -576,27 +616,50 @@ private fun LiveSavingsPreviewCard(
                         ),
                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.86f)
                     )
-                    val activeName = state.activeRunningFileName
-                    val activeRawPct = state.activeRunningFilePercent
-                    if (activeName != null && activeRawPct != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { animatedOverallFraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(50)),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                    )
+                    // Lead running file by status (highest progress), keyed by id:
+                    // same-named files can no longer be confused (P1-69).
+                    val activeItem = state.files
+                        .filter { it.status == FileJobStatus.RUNNING }
+                        .maxByOrNull { it.progressPercent }
+                    if (activeItem != null && activeItem.originalSizeBytes > 0L) {
                         Spacer(modifier = Modifier.height(12.dp))
-                        key(activeName) {
+                        key(activeItem.id) {
                             val animatedActiveFileFraction by animateFloatAsState(
-                                targetValue = (activeRawPct / 100f).coerceIn(0.01f, 0.99f),
+                                targetValue = (activeItem.effectiveProgressPercent / 100f)
+                                    .coerceIn(0.01f, 0.99f),
                                 animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
                                 label = "activeFilePct"
                             )
-                            val activeItem = state.files.firstOrNull { it.name == activeName }
-                            if (activeItem != null && activeItem.originalSizeBytes > 0L) {
-                                SqueezeCompressAnimation(
-                                    fileName = activeItem.name,
-                                    originalBytes = activeItem.originalSizeBytes,
-                                    currentBytes = (activeItem.originalSizeBytes *
-                                        (1f - 0.6f * animatedActiveFileFraction)).toLong()
-                                        .coerceAtLeast(1L),
-                                    progress = animatedActiveFileFraction
+                            val estimatedSavedForItem = remember(
+                                activeItem.id,
+                                activeItem.originalSizeBytes,
+                                state.jobOptions,
+                                state.settings
+                            ) {
+                                SavingsEstimator.estimateSavedBytes(
+                                    files = listOf(activeItem),
+                                    options = state.jobOptions,
+                                    settings = state.settings
                                 )
                             }
+                            SqueezeCompressAnimation(
+                                fileName = activeItem.name,
+                                originalBytes = activeItem.originalSizeBytes,
+                                currentBytes = (activeItem.originalSizeBytes -
+                                    (estimatedSavedForItem * animatedActiveFileFraction).toLong())
+                                    .coerceAtLeast(1L),
+                                progress = animatedActiveFileFraction
+                            )
                         }
                     }
                 }

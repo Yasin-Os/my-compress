@@ -301,10 +301,12 @@ data class CompressSettings(
         }
 
     val effectiveVideoCustomBitrateKbps: Int?
-        get() = when {
-            videoPreset == VideoQualityPreset.CUSTOM -> videoCustomBitrateKbps.coerceIn(400, 25_000)
-            customVideoBitrateKbps != null && customVideoBitrateKbps > 0 -> customVideoBitrateKbps
-            else -> null
+        // A stale legacy custom bitrate must never override a named preset:
+        // it only takes effect while the CUSTOM preset is actually selected.
+        get() = if (videoPreset == VideoQualityPreset.CUSTOM) {
+            videoCustomBitrateKbps.coerceIn(400, 25_000)
+        } else {
+            null
         }
 
     val videoCodec: VideoCodec
@@ -681,7 +683,7 @@ object SavingsEstimator {
         val effectiveCustomKbps = if (videoPreset == VideoQualityPreset.CUSTOM) {
             customVideoBitrateKbps ?: VideoQualityPreset.CUSTOM.base1080pHevcKbps
         } else {
-            customVideoBitrateKbps
+            null // named presets use their own bitrate, never a stale custom value
         }
 
         val targetVideoBps = if (effectiveCustomKbps != null && effectiveCustomKbps > 0) {
@@ -782,7 +784,11 @@ object SavingsEstimator {
         options: CompressJobOptions,
         resBoost: Float
     ): Float {
-        val customKbps = options.customVideoBitrateKbps
+        val customKbps = if (options.videoPreset == VideoQualityPreset.CUSTOM) {
+            options.customVideoBitrateKbps
+        } else {
+            null
+        }
         val durationMs = item.durationMillis ?: 0L
         val durationSec = durationMs / 1000.0
         val audioKbps = if (options.removeVideoAudio) 0 else 96

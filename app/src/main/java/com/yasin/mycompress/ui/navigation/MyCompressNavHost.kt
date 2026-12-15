@@ -471,7 +471,7 @@ fun MyCompressNavHost(
         Box(modifier = Modifier.fillMaxSize()) {
             androidx.compose.material3.Surface(
                 shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
-                color = Color(0xFF141824).copy(alpha = 0.96f),
+                color = Color(0xFF141824),
                 border = androidx.compose.foundation.BorderStroke(
                     1.dp, Color(0xFF2CE0FF).copy(alpha = 0.4f)),
                 shadowElevation = 10.dp,
@@ -482,6 +482,14 @@ fun MyCompressNavHost(
                     .fillMaxWidth()
                     .height(44.dp)
             ) {
+                if (dl is com.yasin.mycompress.ui.contract.UpdateDownloadState.Downloading) {
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { dl.progressFraction.coerceIn(0f, 1f) },
+                        color = Color(0xFF2CE0FF).copy(alpha = 0.25f),
+                        trackColor = Color.Transparent,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
                 androidx.compose.foundation.layout.Row(
                     modifier = Modifier.fillMaxSize()
                         .padding(start = 14.dp, end = 6.dp),
@@ -489,6 +497,15 @@ fun MyCompressNavHost(
                     horizontalArrangement =
                         androidx.compose.foundation.layout.Arrangement.SpaceBetween
                 ) {
+                    if (dl is com.yasin.mycompress.ui.contract.UpdateDownloadState.Downloading) {
+                        androidx.compose.material3.CircularProgressIndicator(
+                            progress = { dl.progressFraction.coerceIn(0f, 1f) },
+                            modifier = Modifier.size(18.dp),
+                            color = Color(0xFF2CE0FF),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.size(8.dp))
+                    }
                     Text(
                         text = when (dl) {
                             is com.yasin.mycompress.ui.contract.UpdateDownloadState.Downloading ->

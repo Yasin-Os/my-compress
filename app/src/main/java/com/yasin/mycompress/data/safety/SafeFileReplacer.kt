@@ -492,6 +492,11 @@ class SafeFileReplacer(
                 doc.delete()
                 null
             }
+        } catch (c: CancellationException) {
+            // P1-29 remainder: never swallow cancellation; still remove the
+            // partial copy first so no fallback can duplicate it (P1-26).
+            runCatching { createdDoc?.delete() }
+            throw c
         } catch (t: Throwable) {
             // A mid-copy failure must not leave a partial copy behind for the
             // next fallback location to duplicate (P1-26).
@@ -540,6 +545,9 @@ class SafeFileReplacer(
                 return null
             }
             inserted
+        } catch (c: CancellationException) {
+            inserted?.let { runCatching { context.contentResolver.delete(it, null, null) } }
+            throw c
         } catch (t: Throwable) {
             inserted?.let { runCatching { context.contentResolver.delete(it, null, null) } }
             null
@@ -566,6 +574,9 @@ class SafeFileReplacer(
                     }
                 }
             }
+        } catch (c: CancellationException) {
+            runCatching { destFile?.delete() }
+            throw c
         } catch (t: Throwable) {
             runCatching { destFile?.delete() }
             null
@@ -660,6 +671,8 @@ class SafeFileReplacer(
             } else {
                 DeleteAttempt(false)
             }
+        } catch (c: CancellationException) {
+            throw c
         } catch (_: Throwable) {
             DeleteAttempt(false)
         }

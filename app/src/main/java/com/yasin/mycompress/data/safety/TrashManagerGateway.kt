@@ -287,7 +287,9 @@ class TrashManagerGateway(
             for (entry in expired) {
                 runCatching { File(entry.trashFilePath).delete() }
                 deletePublicTrashCopy(entry)
+                // P1-29: per-entry failure is tolerated, cancellation is not.
                 runCatching { dao.deleteTrashEntryById(entry.id) }
+                    .onFailure { err -> if (err is CancellationException) throw err }
             }
             expired.size
         } catch (c: CancellationException) {

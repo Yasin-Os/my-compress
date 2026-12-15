@@ -1516,7 +1516,7 @@ private fun CompactArchivesSettingsCard(
             }
         )
         Text(
-            text = "Documents (PDF, DOCX…) always use Max strength so they shrink as much as possible. Text & logs save ~$estPct%.",
+            text = "Documents (PDF, DOCX…) always use Max strength so they shrink as much as possible. Text & logs save ~$estPct%. Note: PDF pages are rebuilt as images — selectable text and links are lost.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

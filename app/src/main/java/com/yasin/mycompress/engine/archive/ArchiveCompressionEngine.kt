@@ -173,13 +173,11 @@ class ArchiveCompressionEngine(
         return when (format) {
             ArchiveFormat.ZSTD_SINGLE -> verifyZstdStream(
                 archiveFile = archiveFile,
-                expectedDecodedBytes = expectedOriginalBytes,
-                verifyUstarHeader = false
+                expectedDecodedBytes = expectedOriginalBytes
             )
-            ArchiveFormat.TAR_ZSTD -> verifyZstdStream(
+            ArchiveFormat.TAR_ZSTD -> verifyTarZstdStream(
                 archiveFile = archiveFile,
-                expectedDecodedBytes = -1L,
-                verifyUstarHeader = true
+                expectedOriginalBytes = expectedOriginalBytes
             )
             ArchiveFormat.ZIP_FALLBACK -> verifyZipStream(
                 archiveFile = archiveFile,
@@ -190,39 +188,129 @@ class ArchiveCompressionEngine(
 
     private fun verifyZstdStream(
         archiveFile: File,
-        expectedDecodedBytes: Long,
-        verifyUstarHeader: Boolean
+        expectedDecodedBytes: Long
     ): Boolean {
         return try {
             ZstdInputStream(BufferedInputStream(FileInputStream(archiveFile), BUFFER_BYTES)).use { zstdIn ->
                 val discard = ByteArray(BUFFER_BYTES)
-                val firstBlock = ByteArray(TarStreamWriter.BLOCK_SIZE)
-                var firstBlockFilled = 0
                 var totalDecoded = 0L
-
                 while (true) {
                     val read = zstdIn.read(discard)
                     if (read < 0) break
-                    if (verifyUstarHeader && firstBlockFilled < firstBlock.size) {
-                        val copyCount = minOf(read, firstBlock.size - firstBlockFilled)
-                        System.arraycopy(discard, 0, firstBlock, firstBlockFilled, copyCount)
-                        firstBlockFilled += copyCount
-                    }
                     totalDecoded += read.toLong()
                 }
-
-                if (verifyUstarHeader) {
-                    if (firstBlockFilled < TarStreamWriter.BLOCK_SIZE) return false
-                    if (totalDecoded % TarStreamWriter.BLOCK_SIZE.toLong() != 0L) return false
-                    val magic = String(firstBlock, 257, 5, StandardCharsets.US_ASCII)
-                    magic == "ustar"
-                } else {
-                    expectedDecodedBytes < 0L || totalDecoded == expectedOriginalOrAny(expectedDecodedBytes, totalDecoded)
-                }
+                expectedDecodedBytes < 0L ||
+                    totalDecoded == expectedOriginalOrAny(expectedDecodedBytes, totalDecoded)
             }
         } catch (_: Exception) {
             false
         }
+    }
+
+    /**
+     * Full TAR verification: decompresses the whole stream and walks every
+     * 512-byte block. Each header's ustar magic, header checksum and declared
+     * entry size are validated, entry data + padding must be fully present,
+     * the two zero end-blocks must exist, and nothing but zero padding may
+     * follow. When the original size is known, the sum of declared entry
+     * sizes must equal it exactly — a truncated archive can never pass.
+     */
+    private fun verifyTarZstdStream(archiveFile: File, expectedOriginalBytes: Long): Boolean {
+        return try {
+            ZstdInputStream(BufferedInputStream(FileInputStream(archiveFile), BUFFER_BYTES)).use { zstdIn ->
+                val block = ByteArray(TarStreamWriter.BLOCK_SIZE)
+                var totalEntryBytes = 0L
+                var entryCount = 0
+                var zeroBlocksSeen = 0
+                while (true) {
+                    val filled = readFully(zstdIn, block)
+                    if (filled == 0) break // clean EOF at a block boundary
+                    if (filled < TarStreamWriter.BLOCK_SIZE) return false // truncated block
+                    if (block.all { it == 0.toByte() }) {
+                        zeroBlocksSeen++
+                        continue
+                    }
+                    // Any non-zero block after the end-of-archive marker is corrupt.
+                    if (zeroBlocksSeen > 0) return false
+                    if (String(block, 257, 5, StandardCharsets.US_ASCII) != "ustar") return false
+                    if (!isValidTarHeaderChecksum(block)) return false
+                    val entrySize = parseTarSizeField(block) ?: return false
+                    // Skip entry data rounded up to a whole number of blocks.
+                    val paddedSize = ((entrySize + TarStreamWriter.BLOCK_SIZE - 1) /
+                        TarStreamWriter.BLOCK_SIZE) * TarStreamWriter.BLOCK_SIZE
+                    if (!skipFully(zstdIn, paddedSize)) return false
+                    totalEntryBytes += entrySize
+                    entryCount++
+                }
+                entryCount > 0 && zeroBlocksSeen >= 2 &&
+                    (expectedOriginalBytes <= 0L || totalEntryBytes == expectedOriginalBytes)
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** Reads until [buf] is full or EOF; returns the number of bytes read. */
+    private fun readFully(input: InputStream, buf: ByteArray): Int {
+        var filled = 0
+        while (filled < buf.size) {
+            val read = input.read(buf, filled, buf.size - filled)
+            if (read < 0) break
+            filled += read
+        }
+        return filled
+    }
+
+    /** Consumes exactly [bytes] from [input]; false if EOF comes first. */
+    private fun skipFully(input: InputStream, bytes: Long): Boolean {
+        val discard = ByteArray(BUFFER_BYTES)
+        var remaining = bytes
+        while (remaining > 0L) {
+            val read = input.read(discard, 0, minOf(discard.size.toLong(), remaining).toInt())
+            if (read < 0) return false
+            remaining -= read.toLong()
+        }
+        return true
+    }
+
+    private fun isValidTarHeaderChecksum(block: ByteArray): Boolean {
+        val stored = parseTarOctal(block, 148, 8) ?: return false
+        var sum = 0L
+        for (i in block.indices) {
+            // The checksum field itself counts as ASCII spaces.
+            sum += if (i in 148 until 156) ' '.code.toLong() else (block[i].toInt() and 0xFF).toLong()
+        }
+        return sum == stored
+    }
+
+    /** Parses the 12-byte size field at offset 124 (octal, or base-256 for >8 GiB). */
+    private fun parseTarSizeField(block: ByteArray): Long? {
+        if ((block[124].toInt() and 0x80) != 0) {
+            var value = (block[124].toInt() and 0x7F).toLong()
+            for (i in 125 until 136) {
+                value = (value shl 8) or (block[i].toInt() and 0xFF).toLong()
+                if (value < 0L) return null // overflow: corrupt header
+            }
+            return value
+        }
+        return parseTarOctal(block, 124, 12)
+    }
+
+    private fun parseTarOctal(block: ByteArray, offset: Int, length: Int): Long? {
+        var value = 0L
+        var sawDigit = false
+        for (i in offset until offset + length) {
+            val c = block[i].toInt() and 0xFF
+            when {
+                c == 0 || c == ' '.code -> if (sawDigit) return value
+                c in '0'.code..'7'.code -> {
+                    value = value * 8L + (c - '0'.code)
+                    sawDigit = true
+                }
+                else -> return null
+            }
+        }
+        return if (sawDigit) value else null
     }
 
     private fun expectedOriginalOrAny(expected: Long, actual: Long): Long =

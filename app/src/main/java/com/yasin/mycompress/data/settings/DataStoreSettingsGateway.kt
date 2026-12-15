@@ -134,8 +134,14 @@ class DataStoreSettingsGateway(
                 turboModeEnabled = prefs[KEY_TURBO_MODE] ?: false,
                 convertPngToWebp = prefs[KEY_PNG_TO_WEBP] ?: false,
                 keepExif = prefs[KEY_KEEP_EXIF] ?: true,
-                customVideoBitrateKbps = if (storedVideoPreset == null && rawVideoBitrate > 0) null else {
-                    if (rawVideoBitrate > 0 && storedVideoPreset != null) rawVideoBitrate else null
+                // Legacy custom bitrate only surfaces while CUSTOM is the active
+                // preset; otherwise it would silently override named presets.
+                customVideoBitrateKbps = if (migratedVideoPreset == VideoQualityPreset.CUSTOM &&
+                    rawVideoBitrate > 0
+                ) {
+                    rawVideoBitrate
+                } else {
+                    null
                 },
                 targetPhotoSizeKb = rawTargetKb.takeIf { it > 0 },
                 videoPreset = migratedVideoPreset,
@@ -306,7 +312,14 @@ class DataStoreSettingsGateway(
                 turboModeEnabled = obj.optBoolean("turboModeEnabled", current.turboModeEnabled),
                 convertPngToWebp = obj.optBoolean("convertPngToWebp", current.convertPngToWebp),
                 keepExif = obj.optBoolean("keepExif", current.keepExif),
-                customVideoBitrateKbps = if (obj.has("videoPreset")) bitrateVal else null,
+                customVideoBitrateKbps = if (obj.has("videoPreset") &&
+                    runCatching { VideoQualityPreset.valueOf(obj.optString("videoPreset", "")) }
+                        .getOrNull() == VideoQualityPreset.CUSTOM
+                ) {
+                    bitrateVal
+                } else {
+                    null
+                },
                 targetPhotoSizeKb = targetKbVal,
                 videoPreset = runCatching {
                     VideoQualityPreset.valueOf(obj.optString("videoPreset", ""))

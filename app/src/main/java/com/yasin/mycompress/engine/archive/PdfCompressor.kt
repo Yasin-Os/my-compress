@@ -13,6 +13,15 @@ import java.io.FileOutputStream
 import kotlin.math.min
 import kotlin.math.sqrt
 
+/** Outcome of a PDF recompress attempt; the original is kept unless SUCCESS. */
+enum class PdfCompressResult {
+    SUCCESS,
+
+    /** User-password protected: PdfRenderer cannot open it, no decrypt path. */
+    PASSWORD_PROTECTED,
+    FAILED
+}
+
 /**
  * Real PDF shrink by RASTERIZING: each page is rendered to an image and the
  * PDF is rebuilt from JPEG-compressed page images.
@@ -31,6 +40,7 @@ object PdfCompressor {
     private const val MAX_PAGE_WIDTH_PX = 1754
     private const val MAX_PAGE_HEIGHT_PX = 4096
     private const val MAX_PAGE_PIXELS = 4_400_000L // ~4.4 MP ≈ 17.6 MB ARGB_8888
+    private const val ENCRYPT_SCAN_TAIL_BYTES = 256 * 1024
 
     /** Source page count, or -1 if unreadable. Used for exact verify. */
     fun probePageCount(context: Context, sourceUri: Uri): Int {
@@ -51,20 +61,26 @@ object PdfCompressor {
         maxPageWidthPx: Int = MAX_PAGE_WIDTH_PX,
         onProgressPercent: ((Int) -> Unit)? = null,
         onChunkCheck: (() -> Unit)? = null
-    ): Boolean {
+    ): PdfCompressResult {
         val pfd: ParcelFileDescriptor = try {
-            context.contentResolver.openFileDescriptor(sourceUri, "r") ?: return false
+            context.contentResolver.openFileDescriptor(sourceUri, "r")
+                ?: return PdfCompressResult.FAILED
         } catch (_: SecurityException) {
-            return false
+            return PdfCompressResult.FAILED
         } catch (_: java.io.IOException) {
-            return false
+            return PdfCompressResult.FAILED
         }
         var sourcePageCount = -1
+        // True once PdfRenderer has opened the document: a failure after
+        // this point is not a password problem (an owner-password PDF with
+        // an empty user password opens and renders fine).
+        var rendererOpened = false
         try {
             pfd.use { descriptor ->
                 PdfRenderer(descriptor).use { renderer ->
                     val pageCount = renderer.pageCount
-                    if (pageCount <= 0) return false
+                    if (pageCount <= 0) return PdfCompressResult.FAILED
+                    rendererOpened = true
                     sourcePageCount = pageCount
                     val document = PdfDocument()
                     try {
@@ -158,23 +174,85 @@ object PdfCompressor {
             // Fail the job (original kept) instead of crashing the app.
             System.gc()
             runCatching { tempOutputFile.delete() }
-            return false
+            return PdfCompressResult.FAILED
         } catch (_: SecurityException) {
-            // Password-protected PDF: PdfRenderer cannot open it without the
-            // password and there is no decrypt fallback, so fail cleanly
-            // (original kept) instead of crashing the job with an exception.
+            // PdfRenderer throws SecurityException for a user-password PDF
+            // it cannot open; there is no decrypt fallback, so report that
+            // specifically (original kept) instead of a generic failure.
             runCatching { tempOutputFile.delete() }
-            return false
+            return if (!rendererOpened && hasEncryptDictionary(context, sourceUri)) {
+                PdfCompressResult.PASSWORD_PROTECTED
+            } else {
+                PdfCompressResult.FAILED
+            }
         } catch (_: java.io.IOException) {
             // Corrupt/unreadable PDF: same clean failure, original kept.
-            // (CancellationException from onChunkCheck is deliberately not
-            // caught here so cancel/watchdog still propagates.)
+            // Some Android versions surface the password case as
+            // IOException from the PdfRenderer constructor instead, so an
+            // open failure on an encrypted document is reported as
+            // password-protected too. (CancellationException from
+            // onChunkCheck is deliberately not caught here so
+            // cancel/watchdog still propagates.)
             runCatching { tempOutputFile.delete() }
-            return false
+            return if (!rendererOpened && hasEncryptDictionary(context, sourceUri)) {
+                PdfCompressResult.PASSWORD_PROTECTED
+            } else {
+                PdfCompressResult.FAILED
+            }
         }
         // Self-verify before reporting success: exact page-count match.
-        return tempOutputFile.length() > 0L &&
+        return if (tempOutputFile.length() > 0L &&
             verifyPdf(tempOutputFile, expectedPageCount = sourcePageCount)
+        ) {
+            PdfCompressResult.SUCCESS
+        } else {
+            PdfCompressResult.FAILED
+        }
+    }
+
+    /**
+     * True when the PDF trailer carries an /Encrypt entry (the document is
+     * encrypted). Only consulted after PdfRenderer failed to open the file,
+     * so an owner-password PDF with an empty user password — which opens
+     * and renders normally — is never misreported as password-protected.
+     * The trailer (or xref-stream dictionary) sits at the end of the file,
+     * so only a bounded tail is scanned.
+     */
+    private fun hasEncryptDictionary(context: Context, sourceUri: Uri): Boolean {
+        val marker = "/Encrypt".toByteArray(Charsets.US_ASCII)
+        return runCatching {
+            val pfd = context.contentResolver.openFileDescriptor(sourceUri, "r")
+                ?: return false
+            pfd.use { descriptor ->
+                val tail = java.io.FileInputStream(descriptor.fileDescriptor).use { input ->
+                    val channel = input.channel
+                    val size = channel.size()
+                    val tailBytes = minOf(size, ENCRYPT_SCAN_TAIL_BYTES.toLong()).toInt()
+                    if (tailBytes <= 0) return@use ByteArray(0)
+                    channel.position(size - tailBytes)
+                    val buf = ByteArray(tailBytes)
+                    var filled = 0
+                    while (filled < tailBytes) {
+                        val read = input.read(buf, filled, tailBytes - filled)
+                        if (read < 0) break
+                        filled += read
+                    }
+                    if (filled == tailBytes) buf else buf.copyOf(filled)
+                }
+                indexOfSubarray(tail, marker) >= 0
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun indexOfSubarray(haystack: ByteArray, needle: ByteArray): Int {
+        if (needle.isEmpty() || haystack.size < needle.size) return -1
+        outer@ for (start in 0..haystack.size - needle.size) {
+            for (offset in needle.indices) {
+                if (haystack[start + offset] != needle[offset]) continue@outer
+            }
+            return start
+        }
+        return -1
     }
 
     /**

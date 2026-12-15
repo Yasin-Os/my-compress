@@ -116,5 +116,5 @@ w: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/
 > Task :app:createReleaseApkListingFileRedirect
 > Task :app:assembleRelease
 
-BUILD SUCCESSFUL in 6m 49s
+BUILD SUCCESSFUL in 6m 11s
 57 actionable tasks: 57 executed

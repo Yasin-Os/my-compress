@@ -333,7 +333,10 @@ class VideoCompressionEngine(
             .setBitrate(targetBitrateBps)
             .build()
 
-        val encoderFactory = encoderFactoryBuilder.build()
+        val encoderFactory = DefaultEncoderFactory.Builder(context)
+            .setRequestedVideoEncoderSettings(videoSettings)
+            .setEnableFallback(true)
+            .build()
 
         val videoEffects = buildList<Effect> {
             if (targetHeightPx != null && targetHeightPx > 0) {

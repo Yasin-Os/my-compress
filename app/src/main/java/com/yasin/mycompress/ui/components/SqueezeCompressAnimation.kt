@@ -80,7 +80,9 @@ fun SqueezeCompressAnimation(
         label = "liveBytes"
     )
     val infiniteTransition = rememberInfiniteTransition(label = "squeezeRhythm")
-    val squeezePulse by infiniteTransition.animateFloat(
+    // Keep as State and read only inside graphicsLayer lambdas (P1-66), so
+    // the endless pulse invalidates the layer, not the whole composition.
+    val squeezePulseState = infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -97,8 +99,6 @@ fun SqueezeCompressAnimation(
     } else {
         0
     }
-    val chipScaleX = 1f - (animatedProgress * 0.06f) - (squeezePulse * 0.03f)
-    val arrowAlpha = 0.65f + (squeezePulse * 0.35f)
 
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -114,14 +114,18 @@ fun SqueezeCompressAnimation(
             modifier = Modifier
                 .padding(end = 6.dp)
                 .graphicsLayer {
-                    translationX = squeezePulse * 6.dp.toPx()
-                    alpha = arrowAlpha
+                    val pulse = squeezePulseState.value
+                    translationX = pulse * 6.dp.toPx()
+                    alpha = 0.65f + (pulse * 0.35f)
                 }
         )
         Column(
             modifier = Modifier
                 .weight(1f)
-                .graphicsLayer { scaleX = chipScaleX }
+                .graphicsLayer {
+                    scaleX = 1f - (animatedProgress * 0.06f) -
+                        (squeezePulseState.value * 0.03f)
+                }
                 .clip(ChipShape)
                 .background(DarkGlassBg)
                 .border(width = 1.dp, color = DarkGlassBorder, shape = ChipShape)
@@ -142,7 +146,7 @@ fun SqueezeCompressAnimation(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "${squeezeFormatBytes(originalBytes)} → ${squeezeFormatBytes(displayBytes)}",
+                        text = "${squeezeFormatBytes(originalBytes)} → ≈ ${squeezeFormatBytes(displayBytes)}",
                         color = TealGlow,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
@@ -159,7 +163,7 @@ fun SqueezeCompressAnimation(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "−${savedPercent}%",
+                        text = "≈ −${savedPercent}%",
                         color = MintAccent,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
@@ -196,8 +200,9 @@ fun SqueezeCompressAnimation(
             modifier = Modifier
                 .padding(start = 6.dp)
                 .graphicsLayer {
-                    translationX = -squeezePulse * 6.dp.toPx()
-                    alpha = arrowAlpha
+                    val pulse = squeezePulseState.value
+                    translationX = -pulse * 6.dp.toPx()
+                    alpha = 0.65f + (pulse * 0.35f)
                 }
         )
     }

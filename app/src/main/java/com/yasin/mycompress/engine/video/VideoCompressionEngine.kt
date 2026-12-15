@@ -3,10 +3,13 @@ package com.yasin.mycompress.engine.video
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.effect.Presentation
+import androidx.media3.transformer.AudioEncoderSettings
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
@@ -65,14 +68,29 @@ class VideoCompressionEngine(
         val retriever = MediaMetadataRetriever()
         return try {
             setRetrieverSource(retriever, sourceUri)
-            val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
-                ?.toIntOrNull() ?: 1920
-            val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
-                ?.toIntOrNull() ?: 1080
+            // Never invent 1920x1080: fabricated dimensions upscale small
+            // videos and produce a wrong bitrate budget. Fall back to the
+            // extractor's track format, then fail (original kept).
+            var rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                ?.toIntOrNull() ?: 0
+            var rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                ?.toIntOrNull() ?: 0
+            var durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull() ?: 0L
+            if (rawW <= 0 || rawH <= 0 || durationMs <= 0L) {
+                val track = probeVideoTrackFormat(sourceUri)
+                if (rawW <= 0) rawW = track?.first ?: 0
+                if (rawH <= 0) rawH = track?.second ?: 0
+                if (durationMs <= 0L) durationMs = track?.third ?: 0L
+            }
+            require(rawW > 0 && rawH > 0) {
+                "Could not determine source video dimensions"
+            }
+            require(durationMs > 0L) {
+                "Could not determine source video duration"
+            }
             val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
                 ?.toIntOrNull() ?: 0
-            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                ?.toLongOrNull()?.coerceAtLeast(1L) ?: 10_000L
             val metaBitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
                 ?.toIntOrNull()
             val fileDerivedBps = if (fallbackSizeBytes > 0L && durationMs > 0L) {
@@ -88,7 +106,9 @@ class VideoCompressionEngine(
                     minOf(metaBitrate, fileDerivedBps)
                 fileDerivedBps != null -> fileDerivedBps
                 metaBitrate != null && metaBitrate > 30_000 -> metaBitrate
-                else -> 8_000_000
+                else -> throw IllegalStateException(
+                    "Could not determine source video bitrate"
+                )
             }
 
             val swapped = rotation == 90 || rotation == 270
@@ -98,8 +118,6 @@ class VideoCompressionEngine(
                 durationMillis = durationMs,
                 sourceBitrateBps = computedBitrate
             )
-        } catch (_: Exception) {
-            ProbedVideoInfo(1920, 1080, 10_000L, 12_000_000)
         } finally {
             runCatching { retriever.release() }
         }
@@ -133,6 +151,7 @@ class VideoCompressionEngine(
             isHevc = true
         )
 
+        val audioBitrateBps = audioReserveBps(probed, options.removeVideoAudio)
         if (options.preferHevcHardware) {
             val hevcAttempt = runCatching {
                 runMedia3Export(
@@ -141,12 +160,21 @@ class VideoCompressionEngine(
                     videoMimeType = MimeTypes.VIDEO_H265,
                     targetHeightPx = if (targetH < probed.displayHeight) targetH else null,
                     targetBitrateBps = hevcBitrateBps,
+                    audioBitrateBps = audioBitrateBps,
                     removeAudio = options.removeVideoAudio,
                     timeoutMs = encodeTimeoutMs(probed.durationMillis),
                     onProgressPercent = onProgressPercent
                 )
             }
-            if (hevcAttempt.isSuccess && tempOutputFile.exists() && tempOutputFile.length() > 256L) {
+            // A "successful" HEVC export can still be corrupt or larger than
+            // the source; only accept it after the same verification the
+            // caller runs, otherwise fall through to the AVC encode below
+            // instead of reporting success with a useless output.
+            val hevcUsable = hevcAttempt.isSuccess &&
+                tempOutputFile.exists() && tempOutputFile.length() > 256L &&
+                (sourceSizeBytes <= 0L || tempOutputFile.length() < sourceSizeBytes) &&
+                verifyEncodedVideo(tempOutputFile, probed.durationMillis)
+            if (hevcUsable) {
                 val suffix = if (options.removeVideoAudio) " (Muted)" else ""
                 return VideoEncodeResult(
                     engineLabel = "Media3 HW H.265$suffix",
@@ -177,6 +205,7 @@ class VideoCompressionEngine(
             videoMimeType = MimeTypes.VIDEO_H264,
             targetHeightPx = if (targetH < probed.displayHeight) targetH else null,
             targetBitrateBps = avcBitrateBps,
+            audioBitrateBps = audioBitrateBps,
             removeAudio = options.removeVideoAudio,
             timeoutMs = encodeTimeoutMs(probed.durationMillis),
             onProgressPercent = onProgressPercent
@@ -296,6 +325,7 @@ class VideoCompressionEngine(
         videoMimeType: String,
         targetHeightPx: Int?,
         targetBitrateBps: Int,
+        audioBitrateBps: Int,
         removeAudio: Boolean,
         timeoutMs: Long,
         onProgressPercent: ((Int) -> Unit)?
@@ -304,10 +334,20 @@ class VideoCompressionEngine(
             .setBitrate(targetBitrateBps)
             .build()
 
-        val encoderFactory = DefaultEncoderFactory.Builder(context)
+        // Cap the AAC encoder at the reserved audio budget. Without explicit
+        // audio settings the encoder could keep a high source audio bitrate
+        // and blow the total-size budget the video bitrate was computed for.
+        val encoderFactoryBuilder = DefaultEncoderFactory.Builder(context)
             .setRequestedVideoEncoderSettings(videoSettings)
             .setEnableFallback(true)
-            .build()
+        if (!removeAudio && audioBitrateBps > 0) {
+            encoderFactoryBuilder.setRequestedAudioEncoderSettings(
+                AudioEncoderSettings.Builder()
+                    .setBitrate(audioBitrateBps)
+                    .build()
+            )
+        }
+        val encoderFactory = encoderFactoryBuilder.build()
 
         val videoEffects = buildList<Effect> {
             if (targetHeightPx != null && targetHeightPx > 0) {
@@ -398,7 +438,14 @@ class VideoCompressionEngine(
 
             cont.invokeOnCancellation {
                 progressJob?.cancel()
-                runCatching { transformer.cancel() }
+                // invokeOnCancellation runs on the cancelling thread, but
+                // Transformer.cancel() must be called on the looper thread
+                // that started it (Main) or it throws and the encode keeps
+                // running. Post the cancel (and final delete) to Main.
+                Handler(Looper.getMainLooper()).post {
+                    runCatching { transformer.cancel() }
+                    runCatching { tempOutputFile.delete() }
+                }
                 runCatching { tempOutputFile.delete() }
             }
         }
@@ -436,13 +483,11 @@ class VideoCompressionEngine(
         options: CompressJobOptions,
         isHevc: Boolean
     ): Int {
-        // Reserve audio stream budget (~64–96 kbps) unless audio is stripped so total MP4 stays under source bitrate
-        val audioReserveBps = if (options.removeVideoAudio) {
-            0
-        } else {
-            minOf(96_000, probed.sourceBitrateBps / 4)
-        }
-        val sourceVideoBudgetBps = (probed.sourceBitrateBps - audioReserveBps).coerceAtLeast(64_000)
+        // Reserve audio stream budget unless audio is stripped so total MP4
+        // stays under source bitrate; the AAC encoder is capped at exactly
+        // this reserve in runMedia3Export.
+        val audioReserve = audioReserveBps(probed, options.removeVideoAudio)
+        val sourceVideoBudgetBps = (probed.sourceBitrateBps - audioReserve).coerceAtLeast(64_000)
 
         val effectiveCustomKbps = options.customVideoBitrateKbps
             ?: if (options.videoPreset == VideoQualityPreset.CUSTOM) {
@@ -483,9 +528,16 @@ class VideoCompressionEngine(
         return minOf(resolutionScaled, sourceCapped).coerceIn(64_000, 45_000_000)
     }
 
+    /** Audio budget reserved from (and enforced on) the AAC encoder. */
+    private fun audioReserveBps(probed: ProbedVideoInfo, removeAudio: Boolean): Int =
+        if (removeAudio) 0 else minOf(96_000, probed.sourceBitrateBps / 4)
+            .coerceAtLeast(16_000)
+
     private fun makeEven(px: Int): Int {
-        val clamped = px.coerceAtLeast(144)
-        return if (clamped % 2 == 0) clamped else clamped + 1
+        // Round DOWN to even: the old 144px floor upscaled (and distorted)
+        // small videos, e.g. 128x96 became 144x144.
+        val clamped = px.coerceAtLeast(2)
+        return if (clamped % 2 == 0) clamped else clamped - 1
     }
 
     private fun hasValidMp4Header(file: File): Boolean {
@@ -497,6 +549,42 @@ class VideoCompressionEngine(
         // ISO Base Media File Format: bytes 4..7 == "ftyp" (or "moov"/"mdat"/"free")
         val boxType = String(header, 4, 4, Charsets.US_ASCII)
         return boxType == "ftyp" || boxType == "moov" || boxType == "free"
+    }
+
+    /** (width, height, durationMs) from the first video track, or null. */
+    private fun probeVideoTrackFormat(uri: Uri): Triple<Int, Int, Long>? {
+        val extractor = android.media.MediaExtractor()
+        return try {
+            if (uri.scheme == "file") {
+                extractor.setDataSource(requireNotNull(uri.path))
+            } else {
+                extractor.setDataSource(context, uri, null)
+            }
+            var result: Triple<Int, Int, Long>? = null
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(android.media.MediaFormat.KEY_MIME) ?: continue
+                if (!mime.startsWith("video/")) continue
+                val w = runCatching {
+                    format.getInteger(android.media.MediaFormat.KEY_WIDTH)
+                }.getOrDefault(0)
+                val h = runCatching {
+                    format.getInteger(android.media.MediaFormat.KEY_HEIGHT)
+                }.getOrDefault(0)
+                val durationMs = runCatching {
+                    format.getLong(android.media.MediaFormat.KEY_DURATION) / 1000L
+                }.getOrDefault(0L)
+                if (w > 0 && h > 0) {
+                    result = Triple(w, h, durationMs)
+                    break
+                }
+            }
+            result
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { extractor.release() }
+        }
     }
 
     private fun setRetrieverSource(retriever: MediaMetadataRetriever, uri: Uri) {

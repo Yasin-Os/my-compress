@@ -66,16 +66,13 @@ class ArchiveCompressionEngine(
         onChunkCheck: (() -> Unit)? = null,
         onProgressPercent: ((Int) -> Unit)? = null
     ): String {
-        // Cap the effective level by file size: levels 17–19 use very large
-        // windows/hash tables (hundreds of MB native RAM) and are extremely
-        // slow on a phone for big files. Small files keep the full slider
-        // range; the returned label reports the level actually used.
+        // Cap the effective level at 13 for every size: levels 14-19 use
+        // very large windows/hash tables (hundreds of MB native RAM) and
+        // are extremely slow on a phone, and the encoder allocates those
+        // tables even for small files, for a negligible size gain over 13.
+        // The returned label reports the level actually used.
         val requestedLevel = zstdLevel.coerceIn(1, 19)
-        val levelCap = when {
-            expectedSourceSize in 0..(8L * 1024 * 1024) -> 19
-            expectedSourceSize in 0..(64L * 1024 * 1024) -> 16
-            else -> 13 // large or unknown size
-        }
+        val levelCap = 13
         val level = minOf(requestedLevel, levelCap)
         onProgressPercent?.invoke(6)
         var processedBytes = 0L

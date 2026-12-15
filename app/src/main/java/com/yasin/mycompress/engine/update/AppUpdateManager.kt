@@ -106,6 +106,29 @@ object AppUpdateParser {
         )
     }
 
+    /**
+     * Re-hashes a cached APK and compares it to the manifest digest.
+     * Blocking file IO — call off the main thread. A missing/short file or
+     * a malformed expected digest never verifies.
+     */
+    fun isApkSha256Verified(file: File, expectedSha256: String): Boolean {
+        val expected = expectedSha256.trim().lowercase(Locale.US)
+        if (!SHA256_HEX_REGEX.matches(expected)) return false
+        return runCatching {
+            if (!file.isFile || file.length() <= 1024L) return@runCatching false
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().buffered().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    if (read > 0) digest.update(buffer, 0, read)
+                }
+            }
+            digest.digest().joinToString("") { "%02x".format(it) } == expected
+        }.getOrDefault(false)
+    }
+
     fun isUpdateAvailable(installedVersionCode: Int, remote: UpdateReleaseInfo): Boolean {
         return remote.versionCode > installedVersionCode
     }

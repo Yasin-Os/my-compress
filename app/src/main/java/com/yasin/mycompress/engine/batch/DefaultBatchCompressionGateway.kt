@@ -108,6 +108,22 @@ class DefaultBatchCompressionGateway(
     @Volatile
     private var activeBatchJob: Job? = null
 
+    /**
+     * P1-27: source URIs currently being compressed by any entry point
+     * (manual batch or auto-scan). A second attempt on the same file is
+     * skipped instead of racing the first one's commit/delete.
+     */
+    private val inFlightSourceUris: MutableSet<String> =
+        Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+
+    /**
+     * P1-23: originals whose deletion still needs user consent, retained
+     * across batches so a dropped consent event does not silently lose them.
+     * Cleared when the system consent result comes back.
+     */
+    private val retainedDeleteConsentUris: MutableSet<Uri> =
+        Collections.newSetFromMap(ConcurrentHashMap<Uri, Boolean>())
+
     // NOTE: there is deliberately no global "batch cancelled" flag. A flag set
     // by cancelBatch() was only reset at manual-batch start, so every later
     // auto-compress document/PDF threw CancellationException forever.
@@ -134,6 +150,7 @@ class DefaultBatchCompressionGateway(
                                         queryRawUriMetadata(uri, parentTreeUri = null)
                                     }
                                 }.onFailure { err ->
+                                    if (err is CancellationException) throw err
                                     CrashReporter.recordNonFatal("inspectSingleUri", err)
                                 }.getOrNull()
                             }
@@ -147,6 +164,7 @@ class DefaultBatchCompressionGateway(
                             val entry = queryRawUriMetadata(uri, parentTreeUri = null)
                             if (entry != null) list.add(entry)
                         }.onFailure { err ->
+                            if (err is CancellationException) throw err
                             CrashReporter.recordNonFatal("inspectSingleUri", err)
                         }
                     }
@@ -177,6 +195,7 @@ class DefaultBatchCompressionGateway(
                 queue.add(rootDoc to rootDoc.uri)
 
                 while (queue.isNotEmpty()) {
+                    currentCoroutineContext().ensureActive()
                     val (dir, dirUri) = queue.removeFirst()
                     val children = runCatching { dir.listFiles() }.getOrDefault(emptyArray())
                     for (child in children) {
@@ -207,6 +226,7 @@ class DefaultBatchCompressionGateway(
                                     )
                                 )
                             }.onFailure { err ->
+                                if (err is CancellationException) throw err
                                 CrashReporter.recordNonFatal("inspectFolderChild", err)
                             }
                         }
@@ -231,22 +251,33 @@ class DefaultBatchCompressionGateway(
         options: CompressJobOptions,
         settings: CompressSettings
     ) {
+        // P1-30: a second Start while a batch is running (double-tap) is
+        // ignored instead of cancelling and restarting the same work.
+        val existing = activeBatchJob
+        if (existing != null && existing.isActive && !existing.isCancelled) return
         // Join the previous batch before starting a new one: cancel() alone
         // let the old job keep running (and commit/delete files) alongside
         // the new batch.
-        activeBatchJob?.cancelAndJoin()
+        existing?.cancelAndJoin()
         activeBatchJob = null
         com.yasin.mycompress.service.CompressForegroundService.start(context)
         isPaused.value = false
 
         val workingMap = ConcurrentHashMap<String, CompressFileItem>(items.size)
+        val seenSourceUris = HashSet<String>()
         val orderedIds = items.map { item ->
+            val sameFileAgain = !seenSourceUris.add(item.uriString)
             val skipAsDuplicate = options.skipDuplicates && item.isDuplicate
             val isCompressibleKind = item.kind == MediaKind.IMAGE ||
                 item.kind == MediaKind.VIDEO ||
                 item.kind == MediaKind.ARCHIVE_CANDIDATE
 
             val initial = when {
+                sameFileAgain -> item.copy(
+                    status = FileJobStatus.SKIPPED,
+                    statusNote = "Same file already in this batch — skipped",
+                    progressPercent = 0
+                )
                 skipAsDuplicate -> item.copy(
                     status = FileJobStatus.SKIPPED,
                     statusNote = "Duplicate of ${item.duplicateOfName} — skipped",
@@ -320,17 +351,28 @@ class DefaultBatchCompressionGateway(
                                 options = options,
                                 settings = settings,
                                 pendingMediaDeleteUris = pendingMediaDeleteUris,
+                                respectPause = true,
                                 onVideoProgress = { pct ->
                                     val clamped = pct.coerceIn(1, 99)
-                                    val cur = workingMap[item.id]
-                                    if (cur != null &&
-                                        cur.status == FileJobStatus.RUNNING &&
-                                        clamped > cur.progressPercent
-                                    ) {
-                                        workingMap[item.id] = cur.copy(
-                                            progressPercent = clamped,
-                                            statusNote = runningLabelFor(item, options)
-                                        )
+                                    // P1-28: atomic per-key update — a late
+                                    // progress tick can no longer read RUNNING,
+                                    // then overwrite the DONE written meanwhile.
+                                    var changed = false
+                                    workingMap.compute(item.id) { _, cur ->
+                                        if (cur != null &&
+                                            cur.status == FileJobStatus.RUNNING &&
+                                            clamped > cur.progressPercent
+                                        ) {
+                                            changed = true
+                                            cur.copy(
+                                                progressPercent = clamped,
+                                                statusNote = runningLabelFor(item, options)
+                                            )
+                                        } else {
+                                            cur
+                                        }
+                                    }
+                                    if (changed) {
                                         engineScope.launch {
                                             publishSnapshot(currentActiveState(), force = false)
                                         }
@@ -409,11 +451,42 @@ class DefaultBatchCompressionGateway(
         options: CompressJobOptions,
         settings: CompressSettings,
         pendingMediaDeleteUris: MutableList<Uri>? = null,
-        onVideoProgress: ((Int) -> Unit)? = null
+        onVideoProgress: ((Int) -> Unit)? = null,
+        respectPause: Boolean = false
     ): CompressFileItem {
         // No shared cancel state to reset here: this entry (manual batch item
         // or headless auto-compress) is governed only by its own coroutine
         // job, so a previously cancelled batch cannot poison it.
+        currentCoroutineContext().ensureActive()
+        // P1-27: never compress the same source from two entry points at once
+        // (e.g. manual batch + auto-scan overlapping on one file).
+        if (!inFlightSourceUris.add(item.uriString)) {
+            return item.copy(
+                status = FileJobStatus.SKIPPED,
+                statusNote = "Already being compressed · Original kept",
+                progressPercent = 0
+            )
+        }
+        try {
+            return compressSingleItemGuarded(
+                item, options, settings, pendingMediaDeleteUris, onVideoProgress, respectPause
+            )
+        } finally {
+            inFlightSourceUris.remove(item.uriString)
+        }
+    }
+
+    private suspend fun compressSingleItemGuarded(
+        item: CompressFileItem,
+        options: CompressJobOptions,
+        settings: CompressSettings,
+        pendingMediaDeleteUris: MutableList<Uri>?,
+        onVideoProgress: ((Int) -> Unit)?,
+        respectPause: Boolean
+    ): CompressFileItem {
+        // P1-37: manual-batch pause gates the item start here too (auto-scan
+        // passes respectPause=false and is never blocked by a batch pause).
+        if (respectPause) awaitIfPaused()
         currentCoroutineContext().ensureActive()
         CrashReporter.updateAction(
             action = "compress_${item.kind.name.lowercase(Locale.US)}",
@@ -434,7 +507,8 @@ class DefaultBatchCompressionGateway(
                     options = options,
                     settings = settings,
                     pendingMediaDeleteUris = pendingMediaDeleteUris,
-                    onItemProgress = onVideoProgress
+                    onItemProgress = onVideoProgress,
+                    respectPause = respectPause
                 )
                 MediaKind.VIDEO -> compressVideoItem(
                     item = item,
@@ -444,7 +518,8 @@ class DefaultBatchCompressionGateway(
                     options = options,
                     settings = settings,
                     pendingMediaDeleteUris = pendingMediaDeleteUris,
-                    onVideoProgress = onVideoProgress
+                    onVideoProgress = onVideoProgress,
+                    respectPause = respectPause
                 )
                 MediaKind.ARCHIVE_CANDIDATE -> compressArchiveItem(
                     item = item,
@@ -454,7 +529,8 @@ class DefaultBatchCompressionGateway(
                     options = options,
                     settings = settings,
                     pendingMediaDeleteUris = pendingMediaDeleteUris,
-                    onItemProgress = onVideoProgress
+                    onItemProgress = onVideoProgress,
+                    respectPause = respectPause
                 )
                 MediaKind.ALREADY_COMPRESSED -> item.copy(
                     status = FileJobStatus.SKIPPED,
@@ -569,12 +645,62 @@ class DefaultBatchCompressionGateway(
     }
 
     override suspend fun onSystemDeleteConsentResult(granted: Boolean) {
-        // Android 11+ MediaStore.createDeleteRequest automatically deletes approved URIs on grant.
+        // Android 11+ MediaStore.createDeleteRequest automatically deletes
+        // approved URIs on grant. Either way the retained request is settled:
+        // granted = deleted by the system, denied = user chose to keep them.
+        retainedDeleteConsentUris.clear()
+    }
+
+    /**
+     * P1-23: delete-consent prompt for background (auto-scan) work, where no
+     * UI collector exists for [deleteConsentRequests]. Tapping the
+     * notification opens the system delete dialog directly.
+     */
+    fun postDeleteConsentNotification(uris: Collection<Uri>) {
+        if (uris.isEmpty()) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val consentIntent = safeFileReplacer.buildMediaStoreDeleteConsentPendingIntent(uris)
+            ?: return
+        runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val channel = NotificationChannel(
+                NOTIFICATION_CHANNEL_ID,
+                "My Compressor Quiet Updates",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply { setShowBadge(false) }
+            nm.createNotificationChannel(channel)
+            val notification = NotificationCompat.Builder(context, NOTIFICATION_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("Approval needed to delete originals")
+                .setContentText(
+                    "Tap to approve deleting ${uris.size} original file(s) after auto-compress"
+                )
+                .setContentIntent(consentIntent)
+                .setAutoCancel(true)
+                .build()
+            nm.notify(NOTIFICATION_ID_DELETE_CONSENT, notification)
+        }.onFailure { err -> CrashReporter.recordNonFatal("postDeleteConsentNotification", err) }
     }
 
     private suspend fun awaitIfPaused() {
         if (isPaused.value) {
             isPaused.first { !it }
+        }
+    }
+
+    /** Blocking pause wait for engine chunk/progress callbacks (P1-37). */
+    private fun waitWhilePausedBlocking(job: Job?) {
+        while (isPaused.value && job?.isActive != false) {
+            try {
+                Thread.sleep(50L)
+            } catch (_: InterruptedException) {
+                throw CancellationException("Interrupted while paused")
+            }
         }
     }
 
@@ -596,10 +722,21 @@ class DefaultBatchCompressionGateway(
         options: CompressJobOptions,
         settings: CompressSettings,
         pendingMediaDeleteUris: MutableList<Uri>?,
-        onItemProgress: ((Int) -> Unit)?
+        onItemProgress: ((Int) -> Unit)?,
+        respectPause: Boolean
     ): CompressFileItem {
         val plan = imageEngine.buildEncodePlan(item.name, item.mimeType, options)
         val tempFile = safeFileReplacer.createStagingTempFile(plan.tempSuffix)
+        // P1-37: the image engine reports progress inline on its encode
+        // thread, so holding the callback while paused holds the encode at
+        // its next checkpoint. (Video progress runs on the Transformer's
+        // thread and must never be blocked this way.)
+        val itemJob = currentCoroutineContext()[Job]
+        val engineProgress: ((Int) -> Unit)? = if (respectPause && onItemProgress != null) {
+            { pct -> waitWhilePausedBlocking(itemJob); onItemProgress(pct) }
+        } else {
+            onItemProgress
+        }
         return try {
             val encodeResult = try {
                 imageEngine.compressToTempFile(
@@ -607,7 +744,7 @@ class DefaultBatchCompressionGateway(
                     plan = plan,
                     options = options,
                     tempOutputFile = tempFile,
-                    onProgressPercent = onItemProgress
+                    onProgressPercent = engineProgress
                 )
             } catch (c: CancellationException) {
                 throw c
@@ -625,6 +762,7 @@ class DefaultBatchCompressionGateway(
             // A cancelled/timed-out job must not commit (and delete the
             // original) after its caller has already reported failure.
             currentCoroutineContext().ensureActive()
+            if (respectPause) awaitIfPaused()
             val outcome = safeFileReplacer.verifyAndCommit(
                 sourceUri = sourceUri,
                 parentTreeUri = parentTreeUri,
@@ -662,7 +800,8 @@ class DefaultBatchCompressionGateway(
         options: CompressJobOptions,
         settings: CompressSettings,
         pendingMediaDeleteUris: MutableList<Uri>?,
-        onVideoProgress: ((Int) -> Unit)?
+        onVideoProgress: ((Int) -> Unit)?,
+        respectPause: Boolean
     ): CompressFileItem {
         val targetName = videoEngine.normalizeOutputFileName(item.name)
         val tempFile = safeFileReplacer.createStagingTempFile(".mp4")
@@ -689,6 +828,9 @@ class DefaultBatchCompressionGateway(
 
             onVideoProgress?.invoke(96)
             currentCoroutineContext().ensureActive()
+            // Video encode itself cannot be paused without engine support;
+            // at minimum the commit (and original delete) waits for resume.
+            if (respectPause) awaitIfPaused()
             val outcome = safeFileReplacer.verifyAndCommit(
                 sourceUri = sourceUri,
                 parentTreeUri = parentTreeUri,
@@ -728,7 +870,8 @@ class DefaultBatchCompressionGateway(
         options: CompressJobOptions,
         settings: CompressSettings,
         pendingMediaDeleteUris: MutableList<Uri>?,
-        onItemProgress: ((Int) -> Unit)?
+        onItemProgress: ((Int) -> Unit)?,
+        respectPause: Boolean
     ): CompressFileItem {
         val plan = archiveEngine.buildSingleFilePlan(item.name, options.archiveFormat)
         // Respect the user's Document Quality slider exactly. Forcing level 19
@@ -766,7 +909,11 @@ class DefaultBatchCompressionGateway(
                         tempOutputFile = tempFile,
                         jpegQuality = settings.effectiveQuality.coerceIn(55, 85),
                         onProgressPercent = onItemProgress,
-                        onChunkCheck = { throwIfItemCancelled() }
+                        onChunkCheck = {
+                            throwIfItemCancelled()
+                            if (respectPause) waitWhilePausedBlocking(itemJob)
+                            throwIfItemCancelled()
+                        }
                     )
                     if (!ok) error("PDF render failed")
                     "PDF Recompress"
@@ -779,13 +926,9 @@ class DefaultBatchCompressionGateway(
                     tempOutputFile = tempFile,
                     onChunkCheck = {
                         throwIfItemCancelled()
-                        while (isPaused.value && itemJob?.isActive != false) {
-                            try {
-                                Thread.sleep(50L)
-                            } catch (_: InterruptedException) {
-                                throw CancellationException("Interrupted while paused")
-                            }
-                        }
+                        // Only a manual batch pauses here; an auto-scan item
+                        // must not freeze because a batch is paused (P1-37).
+                        if (respectPause) waitWhilePausedBlocking(itemJob)
                         throwIfItemCancelled()
                     },
                     onProgressPercent = onItemProgress
@@ -804,6 +947,7 @@ class DefaultBatchCompressionGateway(
 
             onItemProgress?.invoke(96)
             currentCoroutineContext().ensureActive()
+            if (respectPause) awaitIfPaused()
             val outcome = safeFileReplacer.verifyAndCommit(
                 sourceUri = sourceUri,
                 parentTreeUri = parentTreeUri,
@@ -850,7 +994,10 @@ class DefaultBatchCompressionGateway(
     ): CompressFileItem {
         return when (outcome) {
             is CommitOutcome.Committed -> {
-                outcome.pendingDeleteConsentUri?.let { pendingMediaDeleteUris?.add(it) }
+                outcome.pendingDeleteConsentUri?.let { uri ->
+                    pendingMediaDeleteUris?.add(uri)
+                    retainedDeleteConsentUris.add(uri)
+                }
                 outcome.recoveryIntentSender?.let { _deleteConsentRequests.tryEmit(it) }
 
                 val saved = (item.originalSizeBytes - outcome.outputSizeBytes).coerceAtLeast(0L)
@@ -870,10 +1017,19 @@ class DefaultBatchCompressionGateway(
                         )
                     )
                 }.onFailure { err ->
+                    if (err is CancellationException) throw err
                     CrashReporter.recordNonFatal("insertHistory", err)
                 }
 
-                val detail = listOfNotNull(engineLabel, resolutionNote).joinToString(" · ")
+                val deleteNote = when {
+                    outcome.pendingDeleteConsentUri != null ||
+                        outcome.recoveryIntentSender != null ->
+                        "Original delete needs your approval"
+                    outcome.originalDeleteFailed -> "Original could not be deleted"
+                    else -> null
+                }
+                val detail = listOfNotNull(engineLabel, resolutionNote, deleteNote)
+                    .joinToString(" · ")
                 item.copy(
                     status = FileJobStatus.DONE,
                     compressedSizeBytes = outcome.outputSizeBytes,
@@ -1181,6 +1337,7 @@ class DefaultBatchCompressionGateway(
         const val NOTIFICATION_CHANNEL_ID = "my_compress_quiet_done"
         const val NOTIFICATION_ID_BATCH = 1001
         const val NOTIFICATION_ID_AUTO = 1002
+        const val NOTIFICATION_ID_DELETE_CONSENT = 1003
 
         private val HEX_DIGITS = "0123456789abcdef".toCharArray()
         private val fingerprintBufferPool = ThreadLocal<ByteArray>()

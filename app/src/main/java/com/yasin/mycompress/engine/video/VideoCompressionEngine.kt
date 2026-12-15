@@ -335,6 +335,7 @@ class VideoCompressionEngine(
      * the first was invalid), so a failed/worse retry never loses a
      * usable result. Cancellation always propagates.
      */
+    // budget retry v3
     private suspend fun encodeWithBudgetRetry(
         sourceUri: Uri,
         tempOutputFile: File,

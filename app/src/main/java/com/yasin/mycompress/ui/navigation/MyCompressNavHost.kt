@@ -1,5 +1,13 @@
 package com.yasin.mycompress.ui.navigation
 
+import androidx.compose.material.icons.filled.SystemUpdate
+
+import androidx.compose.foundation.layout.Spacer
+
+import androidx.compose.foundation.layout.Column
+
+import androidx.compose.material3.AlertDialog
+
 import android.content.IntentSender
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition

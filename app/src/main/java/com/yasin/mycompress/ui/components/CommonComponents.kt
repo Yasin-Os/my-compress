@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -34,7 +35,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -90,6 +93,30 @@ object FormatUtils {
             else -> "0 MB"
         }
     }
+}
+
+/** Confirmation gate for destructive actions (P1-71): nothing is deleted on one tap. */
+@Composable
+fun ConfirmDestructiveDialog(
+    title: String,
+    text: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(text) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(confirmLabel, color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 /**
@@ -601,6 +628,19 @@ fun TrashItemCardRow(
     val sizeText = remember(item.originalSizeBytes, item.daysRemaining) {
         "${FormatUtils.formatBytes(item.originalSizeBytes)} · ${item.daysRemaining}d left"
     }
+    var showDeleteConfirm by remember(item.id) { mutableStateOf(false) }
+    if (showDeleteConfirm && onDelete != null) {
+        ConfirmDestructiveDialog(
+            title = "Delete permanently?",
+            text = "\"${item.originalName}\" will be removed from Trash and cannot be restored.",
+            confirmLabel = "Delete",
+            onConfirm = {
+                showDeleteConfirm = false
+                onDelete(item.id)
+            },
+            onDismiss = { showDeleteConfirm = false }
+        )
+    }
     Surface(
         shape = AppCardDefaults.Shape,
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -651,7 +691,7 @@ fun TrashItemCardRow(
             }
             if (onDelete != null) {
                 Spacer(modifier = Modifier.width(6.dp))
-                TextButton(onClick = { onDelete(item.id) }) {
+                TextButton(onClick = { showDeleteConfirm = true }) {
                     Text("Delete", color = MaterialTheme.colorScheme.error)
                 }
             }
@@ -689,6 +729,19 @@ fun TrashBottomSheet(
     onEmptyAll: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
+    var showEmptyConfirm by remember { mutableStateOf(false) }
+    if (showEmptyConfirm && onEmptyAll != null) {
+        ConfirmDestructiveDialog(
+            title = "Empty Trash?",
+            text = "All ${items.size} original(s) in Trash will be permanently deleted and cannot be restored.",
+            confirmLabel = "Empty Trash",
+            onConfirm = {
+                showEmptyConfirm = false
+                onEmptyAll()
+            },
+            onDismiss = { showEmptyConfirm = false }
+        )
+    }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -713,7 +766,7 @@ fun TrashBottomSheet(
                     )
                 }
                 if (items.isNotEmpty() && onEmptyAll != null) {
-                    TextButton(onClick = onEmptyAll) {
+                    TextButton(onClick = { showEmptyConfirm = true }) {
                         Text("Empty All", color = MaterialTheme.colorScheme.error)
                     }
                 }

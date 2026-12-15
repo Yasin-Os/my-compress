@@ -107,7 +107,11 @@ class MyCompressApplication : Application() {
             runCatching { trashGateway.ensurePublicTrashFolder() }
                 .onFailure { CrashReporter.recordNonFatal("ensurePublicTrashFolder", it) }
             runCatching { trashGateway.purgeExpiredTrash() }
-                .onFailure { CrashReporter.recordNonFatal("purgeExpiredTrash", it) }
+                .onFailure { err ->
+                    // P1-29: never swallow cancellation.
+                    if (err is kotlinx.coroutines.CancellationException) throw err
+                    CrashReporter.recordNonFatal("purgeExpiredTrash", err)
+                }
             runCatching { safeFileReplacer.cleanupAllStagingFiles() }
                 .onFailure { CrashReporter.recordNonFatal("cleanupAllStagingFiles", it) }
             settingsGateway.prewarmThemeSnapshot()

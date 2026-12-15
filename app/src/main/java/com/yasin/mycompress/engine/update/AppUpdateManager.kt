@@ -35,8 +35,14 @@ object AppUpdateParser {
     const val LATEST_JSON_URL =
         "https://raw.githubusercontent.com/Yasin-Os/my-compress-releases/main/latest.json"
     const val LATEST_JSON_FALLBACK_URL = "https://my-compressor.asf.run/latest.json"
+    private const val FALLBACK_HOST = "my-compressor.asf.run"
+    private const val FALLBACK_MANIFEST_PATH = "/latest.json"
 
     private val SHA256_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
+
+    // versionName is interpolated into a cache filename; only allow a safe,
+    // path-free token (no separators, no "..", no leading dot/dash).
+    private val VERSION_NAME_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9._+\\-]*$")
 
     fun validateAllowedUpdateUrl(urlString: String): String {
         val trimmed = urlString.trim()
@@ -54,6 +60,25 @@ object AppUpdateParser {
         return trimmed
     }
 
+    /**
+     * Manifest URLs only: the primary raw.githubusercontent.com location OR the
+     * exact fallback `https://my-compressor.asf.run/latest.json`. The APK URL
+     * itself stays restricted to [validateAllowedUpdateUrl] regardless of
+     * which manifest source served it.
+     */
+    fun validateAllowedManifestUrl(urlString: String): String {
+        val trimmed = urlString.trim()
+        if (trimmed == LATEST_JSON_FALLBACK_URL) return trimmed
+        val parsed = runCatching { URI(trimmed) }.getOrNull()
+            ?: throw IllegalArgumentException("Malformed update URL")
+        val isFallback = parsed.scheme?.lowercase(Locale.US) == "https" &&
+            parsed.host?.lowercase(Locale.US) == FALLBACK_HOST &&
+            parsed.path == FALLBACK_MANIFEST_PATH &&
+            parsed.query == null && parsed.fragment == null
+        if (isFallback) return trimmed
+        return validateAllowedUpdateUrl(trimmed)
+    }
+
     fun parseLatestJson(jsonText: String): UpdateReleaseInfo {
         val obj = JSONObject(jsonText)
         val versionCode = obj.getInt("versionCode")
@@ -61,6 +86,9 @@ object AppUpdateParser {
 
         val versionName = obj.getString("versionName").trim()
         require(versionName.isNotEmpty()) { "Missing versionName" }
+        require(VERSION_NAME_REGEX.matches(versionName) && !versionName.contains("..")) {
+            "Invalid versionName"
+        }
 
         val apkUrl = validateAllowedUpdateUrl(obj.getString("apkUrl"))
 
@@ -132,9 +160,12 @@ class DefaultAppUpdateGateway(
             try {
                 val body = runCatching {
                     fetchManifestText(
-                        AppUpdateParser.validateAllowedUpdateUrl(AppUpdateParser.LATEST_JSON_URL))
-                }.getOrElse {
-                    fetchManifestText(AppUpdateParser.LATEST_JSON_FALLBACK_URL)
+                        AppUpdateParser.validateAllowedManifestUrl(AppUpdateParser.LATEST_JSON_URL))
+                }.getOrElse { err ->
+                    if (err is CancellationException) throw err
+                    fetchManifestText(
+                        AppUpdateParser.validateAllowedManifestUrl(
+                            AppUpdateParser.LATEST_JSON_FALLBACK_URL))
                 }
                 val release = AppUpdateParser.parseLatestJson(body)
                 if (AppUpdateParser.isUpdateAvailable(installedVersionCode, release)) {
@@ -166,7 +197,15 @@ class DefaultAppUpdateGateway(
         dir.listFiles()?.forEach { runCatching { it.delete() } }
 
         val partFile = File(dir, "update_${release.versionCode}.apk.part")
-        val finalFile = File(dir, "my-compress-v${release.versionName}-arm64-v8a.apk")
+        val safeVersionName = release.versionName.replace(Regex("[^A-Za-z0-9._+\\-]"), "_")
+            .replace("..", "_").trim('.', '_').ifEmpty { release.versionCode.toString() }
+        val finalFile = File(dir, "my-compress-v$safeVersionName-arm64-v8a.apk")
+        // Defense in depth: the staged APK must stay inside the updates cache dir.
+        if (finalFile.canonicalFile.parentFile != dir.canonicalFile ||
+            partFile.canonicalFile.parentFile != dir.canonicalFile
+        ) {
+            return@withContext VerifiedApkOutcome.Failed("Blocked unsafe update file path.")
+        }
 
         var remoteStream: RemoteApkStream? = null
         try {
@@ -269,6 +308,7 @@ class DefaultAppUpdateGateway(
         private const val STREAM_BUFFER_BYTES = 32 * 1024
         private const val PROGRESS_THROTTLE_MS = 80L
         private const val MIN_VALID_APK_BYTES = 1024L
+        private const val MAX_REDIRECTS = 5
 
         private fun checkActiveNetwork(context: Context): Boolean {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -278,13 +318,48 @@ class DefaultAppUpdateGateway(
             return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
         }
 
+        /**
+         * Opens a connection WITHOUT automatic redirects; each redirect hop is
+         * re-validated against [validate] before it is followed, so a 3xx can
+         * never bounce update traffic to an arbitrary HTTPS host.
+         */
+        private fun openValidatedConnection(
+            urlString: String,
+            validate: (String) -> String,
+            configure: HttpsURLConnection.() -> Unit
+        ): HttpsURLConnection {
+            var current = validate(urlString)
+            repeat(MAX_REDIRECTS + 1) { hop ->
+                val conn = (URL(current).openConnection() as HttpsURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = CONNECT_TIMEOUT_MS
+                    readTimeout = READ_TIMEOUT_MS
+                    useCaches = false
+                    instanceFollowRedirects = false
+                    configure()
+                }
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val location = conn.getHeaderField("Location")
+                    conn.disconnect()
+                    if (location.isNullOrBlank() || hop == MAX_REDIRECTS) {
+                        throw IllegalStateException("HTTP $code")
+                    }
+                    // Resolve relative redirects, then re-validate the target.
+                    current = validate(URL(URL(current), location).toString())
+                } else {
+                    return conn
+                }
+            }
+            throw IllegalStateException("Too many redirects")
+        }
+
         private fun defaultFetchHttpsText(urlString: String): String {
-            AppUpdateParser.validateAllowedUpdateUrl(urlString)
-            val conn = (URL(urlString).openConnection() as HttpsURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
+            val conn = openValidatedConnection(
+                urlString,
+                AppUpdateParser::validateAllowedManifestUrl
+            ) {
                 readTimeout = CONNECT_TIMEOUT_MS
-                useCaches = false
                 setRequestProperty("Accept", "application/json")
             }
             try {
@@ -299,13 +374,10 @@ class DefaultAppUpdateGateway(
         }
 
         private fun defaultOpenHttpsStream(urlString: String): RemoteApkStream {
-            AppUpdateParser.validateAllowedUpdateUrl(urlString)
-            val conn = (URL(urlString).openConnection() as HttpsURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                useCaches = false
-            }
+            val conn = openValidatedConnection(
+                urlString,
+                AppUpdateParser::validateAllowedUpdateUrl
+            ) {}
             val code = conn.responseCode
             if (code != HttpsURLConnection.HTTP_OK) {
                 conn.disconnect()

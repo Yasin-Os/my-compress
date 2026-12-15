@@ -31,7 +31,10 @@ class CompressForegroundService : Service() {
         } else {
             startForeground(ID, notification)
         }
-        return START_STICKY
+        // NOT_STICKY: if the process is killed mid-batch there is no work
+        // left to resume, so the service must not resurrect itself with a
+        // permanent "Compressing…" notification.
+        return START_NOT_STICKY
     }
 
     companion object {

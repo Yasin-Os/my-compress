@@ -35,8 +35,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.util.ArrayDeque
@@ -71,10 +69,17 @@ class DefaultAutoCompressGateway(
     private val batchGateway: DefaultBatchCompressionGateway
 ) : AutoCompressGateway {
 
-    private val scanMutex = Mutex()
-
-    /** P1-31: a scan requested while one is running is queued, not dropped. */
-    @Volatile
+    /**
+     * P1-31: scan queue state, guarded by [scanStateLock]. The running flag
+     * and the queued-rescan flag are only ever read/written under the lock,
+     * and the decision to stop (no rescan queued + mark not running) is one
+     * atomic step — a scan requested at the very last moment, after the
+     * final pass but before the runner releases, is therefore either seen
+     * by the runner (which loops) or starts a new runner itself, never
+     * queued into a flag nobody will consume until the next trigger.
+     */
+    private val scanStateLock = Any()
+    private var scanRunning = false
     private var rescanRequested = false
 
     override val watchedFolders: Flow<List<WatchedFolderItem>> =
@@ -129,14 +134,23 @@ class DefaultAutoCompressGateway(
                 dao.deleteSeenFilesForFolder(folderEntity.id)
             }
 
-            // Enforce the "only-new-files" rule: snapshot all files already inside this folder as seen
+            // Enforce the "only-new-files" rule: snapshot files already
+            // inside this folder as seen. P1-36: the snapshot traversal is
+            // capped at the same visited bound as a scan (it used to be
+            // unbounded, so adding a huge folder could run forever / OOM).
+            // Both traversals walk the same BFS order and count visited
+            // children the same way, so every file a scan can reach was
+            // snapshotted; files beyond the bound are reached by neither.
+            // Inserts are chunked so one giant transaction/list is avoided.
             if (!compressExistingNow && existing == null && rootDoc != null) {
-                val initialDocs = listCandidateDocuments(rootDoc)
-                if (initialDocs.isNotEmpty()) {
-                    val snapshotEntities = initialDocs.map { doc ->
-                        buildSeenEntity(folderEntity.id, doc)
-                    }
-                    dao.insertSeenFiles(snapshotEntities)
+                val initialDocs = listCandidateDocuments(
+                    rootDoc = rootDoc,
+                    maxCandidates = MAX_VISITED_CHILDREN
+                ).docs
+                initialDocs.chunked(SEEN_INSERT_CHUNK_SIZE).forEach { chunk ->
+                    dao.insertSeenFiles(
+                        chunk.map { doc -> buildSeenEntity(folderEntity.id, doc) }
+                    )
                 }
             }
 
@@ -194,21 +208,45 @@ class DefaultAutoCompressGateway(
         onFileDetected: ((String) -> Unit)? = null,
         propagateErrors: Boolean = false
     ): Int {
-        if (!scanMutex.tryLock()) {
-            // P1-31: queue one follow-up pass instead of silently dropping
-            // the request (e.g. a folder added mid-scan).
-            rescanRequested = true
-            return 0
+        synchronized(scanStateLock) {
+            if (scanRunning) {
+                // P1-31: queue one follow-up pass instead of silently
+                // dropping the request (e.g. a folder added mid-scan).
+                rescanRequested = true
+                return 0
+            }
+            scanRunning = true
+            rescanRequested = false
         }
         try {
             var total = 0
-            do {
-                rescanRequested = false
+            while (true) {
                 total += scanOnce(onFileDetected, propagateErrors)
-            } while (rescanRequested)
-            return total
-        } finally {
-            scanMutex.unlock()
+                // Atomic stop decision (P1-31): if a rescan was queued at
+                // any point up to here — including the final moment after
+                // the pass ended — loop; otherwise mark not-running in the
+                // same lock hold, so a request arriving right after starts
+                // its own runner instead of queueing into a dead flag.
+                val runAgain = synchronized(scanStateLock) {
+                    if (rescanRequested) {
+                        rescanRequested = false
+                        true
+                    } else {
+                        scanRunning = false
+                        false
+                    }
+                }
+                if (!runAgain) return total
+            }
+        } catch (t: Throwable) {
+            // Cancellation/failure: release the runner slot. A queued rescan
+            // is dropped here — the periodic/content-trigger work is the
+            // backstop, and a cancelled caller must not spin a new pass.
+            synchronized(scanStateLock) {
+                scanRunning = false
+                rescanRequested = false
+            }
+            throw t
         }
     }
 
@@ -217,6 +255,15 @@ class DefaultAutoCompressGateway(
         propagateErrors: Boolean
     ): Int = withContext(Dispatchers.IO) {
             try {
+                // P1-36: prune seen rows whose watched folder no longer
+                // exists (e.g. removed while a scan was in flight).
+                try {
+                    dao.deleteOrphanedSeenFiles()
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    CrashReporter.recordNonFatal("pruneOrphanedSeenFiles", t)
+                }
                 val enabledFolders = dao.getEnabledWatchedFolders()
                 if (enabledFolders.isEmpty()) return@withContext 0
 
@@ -234,6 +281,15 @@ class DefaultAutoCompressGateway(
                     if (!UriSafetyGuard.isSafeUserSelectedUri(context, treeUri)) continue
                     val rootDoc = runCatching { DocumentFile.fromTreeUri(context, treeUri) }.getOrNull()
                         ?: continue
+                    // A missing/unreadable root (folder deleted, permission
+                    // revoked, SD card out) must not look like an empty
+                    // folder: skipping keeps seen rows intact instead of
+                    // pruning them and later treating every existing file
+                    // as new (P1-36).
+                    val rootUsable = runCatching {
+                        rootDoc.exists() && rootDoc.canRead()
+                    }.getOrDefault(false)
+                    if (!rootUsable) continue
 
                     val seenKeys = dao.getSeenKeysForFolder(folder.id).toHashSet()
                     // P1-22: retry state rides in marker rows of the seen
@@ -263,7 +319,7 @@ class DefaultAutoCompressGateway(
 
                     // P1-36: traversal skips seen files and caps candidates,
                     // so a huge folder cannot make one scan run forever.
-                    val currentDocs = listCandidateDocuments(
+                    val listing = listCandidateDocuments(
                         rootDoc = rootDoc,
                         folderId = folder.id,
                         seenKeys = seenKeys,
@@ -271,6 +327,7 @@ class DefaultAutoCompressGateway(
                         settingsFingerprint = settingsFingerprint,
                         maxCandidates = MAX_CANDIDATES_PER_FOLDER
                     )
+                    val currentDocs = listing.docs
 
                     // P1-21: persist each seen-mark immediately, not at folder
                     // end — a process death mid-folder no longer re-compresses
@@ -284,6 +341,49 @@ class DefaultAutoCompressGateway(
                         } catch (t: Throwable) {
                             CrashReporter.recordNonFatal("persistSeen", t)
                         }
+                    }
+
+                    // P1-36: delete seen rows by exact key, chunked under
+                    // SQLite's variable limit. Best-effort: a failed prune
+                    // only leaves stale rows for the next pass.
+                    suspend fun deleteSeenKeys(keys: Collection<String>) {
+                        if (keys.isEmpty()) return
+                        seenKeys.removeAll(keys.toSet())
+                        try {
+                            keys.chunked(SEEN_DELETE_CHUNK_SIZE).forEach { chunk ->
+                                dao.deleteSeenFilesByKeys(chunk)
+                            }
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (t: Throwable) {
+                            CrashReporter.recordNonFatal("pruneSeenFiles", t)
+                        }
+                    }
+
+                    // P1-36: prune superseded #fail/#skip marker rows for a
+                    // file, keeping at most the one current marker. Without
+                    // this, every settings change / failed attempt added a
+                    // row forever.
+                    suspend fun pruneMarkerRows(baseKey: String, keepKey: String?) {
+                        val staleMarkers = seenKeys.filter { key ->
+                            key != keepKey &&
+                                (key.startsWith(baseKey + FAIL_MARKER) ||
+                                    key.startsWith(baseKey + SKIP_MARKER))
+                        }
+                        deleteSeenKeys(staleMarkers)
+                    }
+
+                    // P1-36: if the traversal visited the whole folder
+                    // (no cap hit, no listing failure), seen rows whose file
+                    // is no longer present are provably stale and pruned.
+                    // On a capped/failed traversal nothing is pruned, so a
+                    // still-existing file can never lose its seen row and be
+                    // re-compressed as "new".
+                    listing.visitedFileKeys?.let { visitedKeys ->
+                        val staleKeys = seenKeys.filter { key ->
+                            baseSeenKey(key) !in visitedKeys
+                        }
+                        deleteSeenKeys(staleKeys)
                     }
 
                     var folderCompressed = 0
@@ -400,12 +500,14 @@ class DefaultAutoCompressGateway(
                                 failCounts[baseKey] = attempts
                                 if (attempts >= MAX_FAILED_ATTEMPTS) {
                                     persistSeen(seenEntity)
+                                    // Final: marker rows are dead weight (P1-36).
+                                    pruneMarkerRows(baseKey, keepKey = null)
                                 } else {
+                                    val markerKey = baseKey + FAIL_MARKER + attempts
                                     persistSeen(
-                                        seenEntity.copy(
-                                            compositeKey = baseKey + FAIL_MARKER + attempts
-                                        )
+                                        seenEntity.copy(compositeKey = markerKey)
                                     )
+                                    pruneMarkerRows(baseKey, keepKey = markerKey)
                                 }
                             }
                             FileJobStatus.SKIPPED -> {
@@ -417,15 +519,27 @@ class DefaultAutoCompressGateway(
                                     continue
                                 }
                                 persistSeen(seenEntity)
+                                val markerKey =
+                                    baseKey + SKIP_MARKER + settingsFingerprint
                                 persistSeen(
-                                    seenEntity.copy(
-                                        compositeKey = baseKey + SKIP_MARKER + settingsFingerprint
-                                    )
+                                    seenEntity.copy(compositeKey = markerKey)
                                 )
+                                // Keep only the latest skip fingerprint: older
+                                // ones only saved one re-try if settings
+                                // revert, at the cost of a row per settings
+                                // change forever (P1-36).
+                                pruneMarkerRows(baseKey, keepKey = markerKey)
                                 skipFingerprints.getOrPut(baseKey) { HashSet() }
                                     .add(settingsFingerprint)
                             }
-                            else -> persistSeen(seenEntity)
+                            else -> {
+                                // DONE / DONE_ORIGINAL_KEPT: final. Pruning
+                                // markers also stops a kept original from
+                                // being re-compressed after a settings change
+                                // via a stale skip marker (P1-36).
+                                persistSeen(seenEntity)
+                                pruneMarkerRows(baseKey, keepKey = null)
+                            }
                         }
                     }
 
@@ -554,17 +668,24 @@ class DefaultAutoCompressGateway(
         }
     }
 
+    /** Result of [listCandidateDocuments]. [visitedFileKeys] is non-null
+     *  only when the traversal provably visited the whole tree (scan path,
+     *  no cap hit, no listing failure) — the only case where absent seen
+     *  rows may be pruned as stale (P1-36). */
+    private data class CandidateListing(
+        val docs: List<DocumentFile>,
+        val visitedFileKeys: Set<String>?
+    )
+
     /**
      * BFS over a watched tree. P1-36 bounds: at most [MAX_VISITED_CHILDREN]
      * children are examined and at most [maxCandidates] files collected, with
-     * cancellation checkpoints, so a huge folder cannot make a scan run
-     * forever. When [folderId]/[seenKeys] are given (scan path), already-seen
-     * files are skipped during traversal so later passes reach deeper files
-     * instead of re-collecting the same head of the tree; a file skipped
-     * under different settings is still collected for retry (P1-22).
-     * The snapshot path (folder just added) passes no seen set and no
-     * candidate cap, so the only-new-files snapshot stays complete up to the
-     * visited bound.
+     * cancellation checkpoints, so a huge folder cannot make a scan — or the
+     * initial folder-add snapshot, which now shares the same visited bound —
+     * run forever. When [folderId]/[seenKeys] are given (scan path),
+     * already-seen files are skipped during traversal so later passes reach
+     * deeper files instead of re-collecting the same head of the tree; a file
+     * skipped under different settings is still collected for retry (P1-22).
      */
     private suspend fun listCandidateDocuments(
         rootDoc: DocumentFile,
@@ -573,21 +694,32 @@ class DefaultAutoCompressGateway(
         skipFingerprints: Map<String, Set<String>> = emptyMap(),
         settingsFingerprint: String = "",
         maxCandidates: Int = Int.MAX_VALUE
-    ): List<DocumentFile> {
+    ): CandidateListing {
         val docs = ArrayList<DocumentFile>()
         val queue = ArrayDeque<DocumentFile>()
         queue.add(rootDoc)
         var visitedChildren = 0
+        var traversalComplete = folderId != null
+        val visitedFileKeys = HashSet<String>()
 
         while (queue.isNotEmpty() && docs.size < maxCandidates) {
             currentCoroutineContext().let { if (!it.isActive) throw CancellationException() }
             val dir = queue.removeFirst()
-            val children = runCatching { dir.listFiles() }.getOrDefault(emptyArray())
+            val children = runCatching { dir.listFiles() }.getOrNull()
+            if (children == null) {
+                // A failed listing must not look like an empty directory,
+                // or seen rows under it would be pruned as "stale".
+                traversalComplete = false
+                continue
+            }
             for (child in children) {
-                // Snapshot path (folderId == null) is a one-time user action
-                // and must stay complete, so only scans are visited-capped.
-                if (folderId != null && ++visitedChildren > MAX_VISITED_CHILDREN) return docs
-                if (docs.size >= maxCandidates) break
+                if (++visitedChildren > MAX_VISITED_CHILDREN) {
+                    return CandidateListing(docs, visitedFileKeys = null)
+                }
+                if (docs.size >= maxCandidates) {
+                    traversalComplete = false
+                    break
+                }
                 val name = child.name ?: continue
                 if (name.startsWith(".")) continue
                 val uriStr = child.uri.toString()
@@ -604,6 +736,7 @@ class DefaultAutoCompressGateway(
                 } else if (child.isFile) {
                     if (folderId != null) {
                         val key = "$folderId|$uriStr|${child.length().coerceAtLeast(0L)}"
+                        visitedFileKeys.add(key)
                         if (key in seenKeys) {
                             val skips = skipFingerprints[key]
                             if (skips.isNullOrEmpty() || settingsFingerprint in skips) continue
@@ -613,7 +746,20 @@ class DefaultAutoCompressGateway(
                 }
             }
         }
-        return docs
+        if (docs.size >= maxCandidates) traversalComplete = false
+        return CandidateListing(
+            docs = docs,
+            visitedFileKeys = if (traversalComplete) visitedFileKeys else null
+        )
+    }
+
+    /** Base seen key with any #fail=/#skip= marker suffix stripped. */
+    private fun baseSeenKey(key: String): String {
+        val failIdx = key.lastIndexOf(FAIL_MARKER)
+        if (failIdx > 0) return key.substring(0, failIdx)
+        val skipIdx = key.lastIndexOf(SKIP_MARKER)
+        if (skipIdx > 0) return key.substring(0, skipIdx)
+        return key
     }
 
     private fun isOutputContainerDir(dir: DocumentFile): Boolean {
@@ -760,6 +906,8 @@ class DefaultAutoCompressGateway(
         private const val MAX_FAILED_ATTEMPTS = 3
         private const val MAX_CANDIDATES_PER_FOLDER = 240
         private const val MAX_VISITED_CHILDREN = 50_000
+        private const val SEEN_INSERT_CHUNK_SIZE = 500
+        private const val SEEN_DELETE_CHUNK_SIZE = 400
         private const val SCHEDULE_PREFS_NAME = "auto_compress_schedule"
         private const val SCHEDULE_CONSTRAINTS_KEY = "constraints" 
         const val PERIODIC_WORK_NAME = "my_compress_target_folder_periodic"

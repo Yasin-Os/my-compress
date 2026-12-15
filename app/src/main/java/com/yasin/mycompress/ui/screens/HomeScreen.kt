@@ -81,6 +81,7 @@ fun HomeScreen(
     onPauseBatch: () -> Unit,
     onResumeBatch: () -> Unit,
     onClearBatch: () -> Unit,
+    onCancelBatch: () -> Unit = {},
     onRunBenchmark: () -> Unit,
     onUpdateNow: () -> Unit = {},
     onDismissUpdate: () -> Unit = {}
@@ -150,6 +151,23 @@ fun HomeScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Running/paused batch must be visible & controllable from Home (P0-19)
+            if (state.batchState == BatchRunState.RUNNING ||
+                state.batchState == BatchRunState.PAUSED
+            ) {
+                item(key = "active_batch_status", contentType = "batch_status_card") {
+                    CompactBatchStatusCard(
+                        state = state,
+                        onOpenCompressSetup = onOpenCompressSetup,
+                        onOpenCompressedFolder = onOpenCompressedFolder,
+                        onPauseBatch = onPauseBatch,
+                        onResumeBatch = onResumeBatch,
+                        onClearBatch = onClearBatch,
+                        onCancelBatch = onCancelBatch
+                    )
+                }
+            }
+
             // 2. Hero Space Saved & Device Storage Summary Card
             item(key = "compact_stats_header", contentType = "stats_card") {
                 CompactStatsHeaderCard(
@@ -575,7 +593,8 @@ private fun CompactBatchStatusCard(
     onOpenCompressedFolder: () -> Unit,
     onPauseBatch: () -> Unit,
     onResumeBatch: () -> Unit,
-    onClearBatch: () -> Unit
+    onClearBatch: () -> Unit,
+    onCancelBatch: () -> Unit = {}
 ) {
     val estSaved = remember(state.files, state.jobOptions, state.settings) {
         state.estimatedSavedBytesCurrent
@@ -694,6 +713,7 @@ private fun CompactBatchStatusCard(
                     TextButton(onClick = onClearBatch) { Text("Clear") }
                 }
                 BatchRunState.RUNNING -> {
+                    TextButton(onClick = onCancelBatch) { Text("Cancel") }
                     FilledTonalButton(
                         onClick = onPauseBatch,
                         shape = AppCardDefaults.InnerShape
@@ -709,6 +729,7 @@ private fun CompactBatchStatusCard(
                     }
                 }
                 BatchRunState.PAUSED -> {
+                    TextButton(onClick = onCancelBatch) { Text("Cancel") }
                     Button(
                         onClick = onResumeBatch,
                         shape = AppCardDefaults.InnerShape

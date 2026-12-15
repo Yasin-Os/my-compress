@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
 import com.yasin.mycompress.diagnostics.CrashReporter
 import com.yasin.mycompress.ui.contract.OriginalsPolicy
@@ -19,7 +20,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.Collections
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 object UriSafetyGuard {
     private val FORBIDDEN_PATH_PREFIXES = listOf(
@@ -116,13 +119,34 @@ class SafeFileReplacer(
     private val stagingDir: File
         get() = File(context.cacheDir, "compress_staging").apply { mkdirs() }
 
+    /**
+     * P0-5: staging files currently handed out to in-flight work (manual batch
+     * or auto-scan sharing this instance). Cleanup must never delete these
+     * while they are fresh; a registered file untouched for over an hour is
+     * treated as abandoned.
+     */
+    private val activeStagingPaths: MutableSet<String> =
+        Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+
     fun createStagingTempFile(suffix: String): File {
         val cleanSuffix = if (suffix.startsWith(".")) suffix else ".$suffix"
-        return File(stagingDir, "stage_${UUID.randomUUID()}$cleanSuffix")
+        val file = File(stagingDir, "stage_${UUID.randomUUID()}$cleanSuffix")
+        activeStagingPaths += file.absolutePath
+        return file
     }
 
     fun cleanupAllStagingFiles() {
-        stagingDir.listFiles()?.forEach { runCatching { it.delete() } }
+        val now = System.currentTimeMillis()
+        stagingDir.listFiles()?.forEach { file ->
+            val ageMillis = now - file.lastModified()
+            val inUse = file.absolutePath in activeStagingPaths &&
+                ageMillis <= STAGING_ACTIVE_MAX_AGE_MILLIS
+            if (!inUse && runCatching { file.delete() }.getOrDefault(false)) {
+                activeStagingPaths -= file.absolutePath
+            }
+        }
+        // Prune registrations whose files are already gone (normal completion).
+        activeStagingPaths.removeAll { !File(it).exists() }
     }
 
     suspend fun verifyAndCommit(
@@ -158,6 +182,19 @@ class SafeFileReplacer(
 
             if (outputBytes < MIN_SANE_OUTPUT_BYTES) {
                 return@withContext CommitOutcome.FailedVerification("Output failed size sanity ($outputBytes B)")
+            }
+
+            // P0-6: unknown original size must never skip the smaller-check.
+            // probeSourceByteLength already tried stat/query/stream-count; if the
+            // size is still unknown, refuse to commit (and therefore never delete
+            // the original) whenever smaller-than-original or original removal
+            // is in play.
+            if (effectiveOriginalBytes <= 0L &&
+                (requireSmallerThanOriginal || originalsPolicy != OriginalsPolicy.KEEP_ORIGINAL)
+            ) {
+                return@withContext CommitOutcome.FailedVerification(
+                    "Original size unknown · Original kept"
+                )
             }
 
             // HARD v0.3 RULE: Never commit an output that is equal to or larger than the original!
@@ -227,16 +264,47 @@ class SafeFileReplacer(
             CommitOutcome.FailedVerification("Commit error (${t.javaClass.simpleName})")
         } finally {
             runCatching { tempFile.delete() }
+            activeStagingPaths -= tempFile.absolutePath
         }
     }
 
+    /**
+     * Measures the original size when the caller did not know it: file stat,
+     * then OpenableColumns.SIZE, then asset-fd length, and finally an exact
+     * stream byte count. Returns 0 only when every route fails.
+     */
     private fun probeSourceByteLength(sourceUri: Uri): Long {
         if (sourceUri.scheme == "file") {
             return runCatching { File(requireNotNull(sourceUri.path)).length() }.getOrDefault(0L)
         }
-        return runCatching {
+        val queried = runCatching {
+            context.contentResolver.query(
+                sourceUri, arrayOf(OpenableColumns.SIZE), null, null, null
+            )?.use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else 0L
+            } ?: 0L
+        }.getOrDefault(0L)
+        if (queried > 0L) return queried
+
+        val fromFd = runCatching {
             context.contentResolver.openAssetFileDescriptor(sourceUri, "r")?.use { afd ->
                 afd.length.coerceAtLeast(0L)
+            } ?: 0L
+        }.getOrDefault(0L)
+        if (fromFd > 0L) return fromFd
+
+        // Last resort: count the stream exactly (slow for huge files, but this
+        // only runs when no size metadata exists, and guessing is not an option).
+        return runCatching {
+            context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                val buffer = ByteArray(STREAM_BUFFER_BYTES)
+                var total = 0L
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read
+                }
+                total
             } ?: 0L
         }.getOrDefault(0L)
     }
@@ -498,5 +566,6 @@ class SafeFileReplacer(
         const val LEGACY_ROOT_FOLDER_NAME = "MyCompress"
         private const val MIN_SANE_OUTPUT_BYTES = 12L
         private const val STREAM_BUFFER_BYTES = 64 * 1024
+        private const val STAGING_ACTIVE_MAX_AGE_MILLIS = 60L * 60L * 1000L
     }
 }

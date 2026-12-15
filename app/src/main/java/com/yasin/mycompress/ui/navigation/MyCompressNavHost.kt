@@ -497,20 +497,13 @@ fun MyCompressNavHost(
                     horizontalArrangement =
                         androidx.compose.foundation.layout.Arrangement.SpaceBetween
                 ) {
-                    if (dl is com.yasin.mycompress.ui.contract.UpdateDownloadState.Downloading) {
-                        androidx.compose.material3.CircularProgressIndicator(
-                            progress = { dl.progressFraction.coerceIn(0f, 1f) },
-                            modifier = Modifier.size(18.dp),
-                            color = Color(0xFF2CE0FF),
-                            strokeWidth = 2.dp
-                        )
-                        Spacer(modifier = Modifier.size(8.dp))
-                    }
                     Text(
                         text = when (dl) {
                             is com.yasin.mycompress.ui.contract.UpdateDownloadState.Downloading ->
-                                "Updating v${visibleSlimUpdate.versionName} \u2022 " +
-                                    "${(dl.progressFraction.coerceIn(0f,1f)*100).toInt()}%"
+                                "Downloading v${visibleSlimUpdate.versionName} \u2022 " +
+                                    "${(dl.progressFraction.coerceIn(0f,1f)*100).toInt()}% \u2022 " +
+                                    "${dl.downloadedBytes / 1048576}.${(dl.downloadedBytes % 1048576) * 10 / 1048576}/" +
+                                    "${dl.totalBytes / 1048576}.${(dl.totalBytes % 1048576) * 10 / 1048576} MB"
                             is com.yasin.mycompress.ui.contract.UpdateDownloadState.ReadyToInstall ->
                                 "Update v${visibleSlimUpdate.versionName} Ready"
                             else -> "Update v${visibleSlimUpdate.versionName} available"

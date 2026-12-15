@@ -1,7 +1,6 @@
 package com.yasin.mycompress.ui.theme
 
 import android.app.Activity
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -483,12 +482,11 @@ fun MyCompressTheme(
     customSurfaceTintArgb: Int = CompressSettings.DEFAULT_CUSTOM_SURFACE_TINT_ARGB,
     content: @Composable () -> Unit
 ) {
-    val systemDark = isSystemInDarkTheme()
-    val darkTheme = when (themeMode) {
-        AppThemeMode.SYSTEM -> systemDark
-        AppThemeMode.LIGHT -> false
-        AppThemeMode.DARK -> true
-    }
+    // LiveLandingBackground is always dark (every BackgroundTheme palette),
+    // so content over it must use the dark scheme; a light scheme puts dark
+    // text on the dark background and is unreadable (P0-20). themeMode is
+    // still stored in settings for when light backgrounds exist.
+    val darkTheme = true
 
     val colorScheme = remember(
         darkTheme,

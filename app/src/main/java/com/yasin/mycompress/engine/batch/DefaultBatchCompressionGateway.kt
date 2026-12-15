@@ -16,6 +16,7 @@ import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import com.yasin.mycompress.data.db.CompressionHistoryEntity
 import com.yasin.mycompress.data.db.MyCompressDao
+import com.yasin.mycompress.data.db.pruneHistoryKeepingRecent
 import com.yasin.mycompress.data.safety.CommitOutcome
 import com.yasin.mycompress.data.safety.SafeFileReplacer
 import com.yasin.mycompress.data.safety.UriSafetyGuard
@@ -440,7 +441,11 @@ class DefaultBatchCompressionGateway(
             it.status == FileJobStatus.QUEUED
         }
         val totalActionable = actionableItems.size
+        // Progress counter: every finished item (DONE/FAILED/SKIPPED).
         val completedCounter = AtomicInteger(0)
+        // P2-87: notification counter: DONE items only, so the completion
+        // notification never claims failed/skipped files as compressed.
+        val doneCounter = AtomicInteger(0)
         val savedBytesCounter = AtomicLong(0L)
         val lastEmitMillis = AtomicLong(0L)
         val pendingMediaDeleteUris = Collections.synchronizedList(mutableListOf<Uri>())
@@ -522,6 +527,7 @@ class DefaultBatchCompressionGateway(
                             workingMap[item.id] = updated
                             if (updated.status == FileJobStatus.DONE) {
                                 savedBytesCounter.addAndGet(updated.savedBytes)
+                                doneCounter.incrementAndGet()
                             }
                             completedCounter.incrementAndGet()
                             publishSnapshot(currentActiveState(), force = false)
@@ -544,10 +550,12 @@ class DefaultBatchCompressionGateway(
                         ?.let { sender -> emitDeleteConsentRequest(sender, consentUris) }
                 }
 
-                if (settings.notificationsEnabled && completedCounter.get() > 0) {
+                // P2-87: only notify when at least one file actually
+                // finished DONE, and count those files only.
+                if (settings.notificationsEnabled && doneCounter.get() > 0) {
                     postQuietCompletionNotification(
                         title = "Compression complete",
-                        completedCount = completedCounter.get(),
+                        doneCount = doneCounter.get(),
                         savedBytes = savedBytesCounter.get(),
                         notificationId = NOTIFICATION_ID_BATCH
                     )
@@ -716,9 +724,13 @@ class DefaultBatchCompressionGateway(
         )
     }
 
+    /**
+     * [doneCount] must count DONE items only (P2-87) — callers must not
+     * pass a finished-items total that includes FAILED/SKIPPED.
+     */
     fun postQuietCompletionNotification(
         title: String,
-        completedCount: Int,
+        doneCount: Int,
         savedBytes: Long,
         notificationId: Int
     ) {
@@ -742,7 +754,7 @@ class DefaultBatchCompressionGateway(
             val notification = NotificationCompat.Builder(context, NOTIFICATION_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle(title)
-                .setContentText("$completedCount files · Saved $savedMb")
+                .setContentText("$doneCount files · Saved $savedMb")
                 .setSilent(true)
                 .setAutoCancel(true)
                 .build()
@@ -1178,7 +1190,14 @@ class DefaultBatchCompressionGateway(
         // the slider and the auto-compress level cap.
         val docExt = item.name.substringAfterLast('.', "").lowercase(java.util.Locale.US)
         val effectiveZstdLevel = options.archiveZstdLevel.coerceIn(1, 19)
-        val isPdf = docExt == "pdf"
+        // P2-89: PDF by MIME/magic (item.mimeType is sniff-corrected at
+        // inspect time); the extension only counts when the MIME type is
+        // generic, so a ZIP named ".pdf" is archived, not PDF-rendered,
+        // and a PDF named ".bin" still gets the PDF path.
+        val lowerItemMime = item.mimeType.lowercase(java.util.Locale.US)
+        val isPdf = lowerItemMime == "application/pdf" ||
+            (docExt == "pdf" &&
+                (lowerItemMime.isBlank() || lowerItemMime == "application/octet-stream"))
         val tempFile = safeFileReplacer.createStagingTempFile(
             if (isPdf) ".pdf" else plan.tempSuffix
         )
@@ -1342,6 +1361,9 @@ class DefaultBatchCompressionGateway(
                             completedAtMillis = System.currentTimeMillis()
                         )
                     )
+                    // P2-84: keep history (and the totals scan over it)
+                    // bounded; older rows fold into lifetime rollups.
+                    dao.pruneHistoryKeepingRecent()
                 }.onFailure { err ->
                     if (err is CancellationException) throw err
                     CrashReporter.recordNonFatal("insertHistory", err)
@@ -1436,11 +1458,15 @@ class DefaultBatchCompressionGateway(
                 }
             }
         }
-        // Fast-path MIME from extension when unambiguous to save a Binder IPC per picked photo
-        val extMime = guessMimeFromKnownExtensionOrNull(name)
-        val mime = extMime
-            ?: runCatching { context.contentResolver.getType(uri) }.getOrNull()
-            ?: guessMimeFromName(name)
+        // P2-89: the provider's MIME type wins over the file-name
+        // extension (a video named ".jpg" must not enter the image
+        // engine). Extension guessing is only the fallback when the
+        // provider reports nothing specific; magic-byte sniffing in
+        // buildInspectedItem() is the final arbiter on conflict.
+        val providerMime = runCatching { context.contentResolver.getType(uri) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+        val mime = providerMime ?: guessMimeFromName(name)
         return RawInspectedEntry(
             uri = uri,
             parentTreeUri = parentTreeUri,
@@ -1466,7 +1492,9 @@ class DefaultBatchCompressionGateway(
             }
         }
 
-        val seenFingerprints = HashMap<String, String>()
+        // Fast fingerprint -> candidates sharing it. A candidate is only
+        // marked duplicate after a full-file hash match (P2-88).
+        val seenFingerprints = HashMap<String, MutableList<DuplicateCandidate>>()
         val results = ArrayList<CompressFileItem>(entries.size)
         for (entry in entries) {
             val hasSizeCollision = entry.sizeBytes > 0L && (sizeCounts[entry.sizeBytes] ?: 0) >= 2
@@ -1484,35 +1512,116 @@ class DefaultBatchCompressionGateway(
         return results
     }
 
+    /** A size+head/tail fingerprint match awaiting full-hash confirmation. */
+    private class DuplicateCandidate(
+        val uri: Uri,
+        val displayName: String,
+        val sizeBytes: Long
+    ) {
+        var fullHash: String? = null
+        var fullHashComputed: Boolean = false
+    }
+
+    private data class TypeClassification(
+        val isSupportedImage: Boolean,
+        val isVideo: Boolean,
+        val isAlreadyCompressed: Boolean
+    )
+
+    /**
+     * P2-89: classify by MIME type, with the extension only as a fallback
+     * when the MIME type is missing/generic. A specific MIME type is
+     * authoritative: "video/mp4" named ".jpg" is a video, "image/jpeg"
+     * named ".mp4" is an image, "application/zip" named ".jpg" is neither.
+     */
+    private fun classifyByMimeOrExtension(
+        displayName: String,
+        lowerMime: String
+    ): TypeClassification {
+        val ext = displayName.substringAfterLast('.', "").lowercase(Locale.US)
+        val mimeIsSpecific = lowerMime.isNotBlank() &&
+            lowerMime != "application/octet-stream" && !lowerMime.endsWith("/*")
+        val isSupportedImage = lowerMime in SUPPORTED_IMAGE_MIMES ||
+            (!mimeIsSpecific && ext in SUPPORTED_IMAGE_EXTS)
+        val isVideo = lowerMime.startsWith("video/") ||
+            (!mimeIsSpecific && ext in VIDEO_EXTS)
+        val isAlreadyCompressed = !isSupportedImage && !isVideo &&
+            (lowerMime in ALREADY_COMPRESSED_MIMES ||
+                ArchiveCompressionEngine.isAlreadyCompressedExtension(displayName, lowerMime))
+        return TypeClassification(isSupportedImage, isVideo, isAlreadyCompressed)
+    }
+
     private fun buildInspectedItem(
         uri: Uri,
         parentTreeUri: Uri?,
         displayName: String,
         mimeType: String,
         sizeBytes: Long,
-        seenFingerprints: MutableMap<String, String>?
+        seenFingerprints: MutableMap<String, MutableList<DuplicateCandidate>>?
     ): CompressFileItem {
-        val lowerMime = mimeType.lowercase(Locale.US)
-        val ext = displayName.substringAfterLast('.', "").lowercase(Locale.US)
-
-        val isSupportedImage = lowerMime in SUPPORTED_IMAGE_MIMES || ext in SUPPORTED_IMAGE_EXTS
-        val isVideo = lowerMime.startsWith("video/") || ext in VIDEO_EXTS
-        val isAlreadyCompressed = !isSupportedImage && !isVideo &&
-            ArchiveCompressionEngine.isAlreadyCompressedExtension(displayName, lowerMime)
+        var effectiveMime = mimeType
+        var classification = classifyByMimeOrExtension(
+            displayName, effectiveMime.lowercase(Locale.US)
+        )
+        // P2-89: magic bytes are the final arbiter. Sniff only when the
+        // file is headed for a lossy engine (image/video) or its type is
+        // generic — those are the cases where a wrong type does damage;
+        // a specifically-typed archive candidate needs no extra read.
+        // Unknown magic keeps the MIME/extension classification.
+        val lowerMime = effectiveMime.lowercase(Locale.US)
+        val mimeIsGeneric = lowerMime.isBlank() ||
+            lowerMime == "application/octet-stream" || lowerMime.endsWith("/*")
+        if (classification.isSupportedImage || classification.isVideo || mimeIsGeneric) {
+            val sniffedMime = sniffMimeType(uri, displayName)
+            if (sniffedMime != null && sniffedMime != lowerMime) {
+                effectiveMime = sniffedMime
+                classification = classifyByMimeOrExtension(displayName, sniffedMime)
+            }
+        }
+        val isSupportedImage = classification.isSupportedImage
+        val isVideo = classification.isVideo
+        val isAlreadyCompressed = classification.isAlreadyCompressed
 
         val fingerprint = if (seenFingerprints != null && sizeBytes > 0L && !isAlreadyCompressed) {
             computeFastFingerprint(uri, sizeBytes)
         } else {
             null
         }
+        // P2-88: same size + same head/tail is only a candidate match.
+        // Two different files can share both (e.g. same camera header and
+        // footer, different middle) and must not be skipped as duplicates,
+        // so confirm with a full-file SHA-256 before marking duplicate.
+        // An unreadable file (hash failure) is never marked duplicate.
         val duplicateOf = if (fingerprint != null && seenFingerprints != null) {
-            val existing = seenFingerprints[fingerprint]
-            if (existing == null) {
-                seenFingerprints[fingerprint] = displayName
-                null
-            } else {
-                existing
+            val candidates = seenFingerprints.getOrPut(fingerprint) { mutableListOf() }
+            var matchedName: String? = null
+            var ownFullHash: String? = null
+            var ownFullHashComputed = false
+            for (candidate in candidates) {
+                if (!candidate.fullHashComputed) {
+                    candidate.fullHash = computeFullHash(candidate.uri, candidate.sizeBytes)
+                    candidate.fullHashComputed = true
+                }
+                if (!ownFullHashComputed) {
+                    ownFullHash = computeFullHash(uri, sizeBytes)
+                    ownFullHashComputed = true
+                }
+                if (ownFullHash != null && ownFullHash == candidate.fullHash) {
+                    matchedName = candidate.displayName
+                    break
+                }
             }
+            if (matchedName == null) {
+                candidates.add(
+                    DuplicateCandidate(uri, displayName, sizeBytes).also { own ->
+                        if (ownFullHashComputed) {
+                            own.fullHash = ownFullHash
+                            own.fullHashComputed = true
+                        }
+                    }
+                )
+            }
+            matchedName
         } else {
             null
         }
@@ -1554,7 +1663,9 @@ class DefaultBatchCompressionGateway(
             uriString = uri.toString(),
             parentTreeUriString = parentTreeUri?.toString(),
             name = displayName,
-            mimeType = mimeType,
+            // Magic/provider MIME, not the extension guess (P2-89), so the
+            // engines and history see the real type.
+            mimeType = effectiveMime,
             kind = kind,
             originalSizeBytes = sizeBytes,
             status = initialStatus,
@@ -1585,13 +1696,17 @@ class DefaultBatchCompressionGateway(
             if (uri.scheme == "file") {
                 val file = File(requireNotNull(uri.path))
                 RandomAccessFile(file, "r").use { raf ->
-                    val headRead = raf.read(buf)
-                    if (headRead > 0) digest.update(buf, 0, headRead)
+                    // readFully: a single read() may return short and make
+                    // identical files fingerprint differently (P2-88).
+                    val headLen = minOf(window.toLong(), sizeBytes).toInt()
+                    raf.readFully(buf, 0, headLen)
+                    digest.update(buf, 0, headLen)
                     if (sizeBytes > window) {
-                        val tailOffset = (sizeBytes - window).coerceAtLeast(headRead.toLong())
+                        val tailOffset = (sizeBytes - window).coerceAtLeast(headLen.toLong())
                         raf.seek(tailOffset)
-                        val tailRead = raf.read(buf)
-                        if (tailRead > 0) digest.update(buf, 0, tailRead)
+                        val tailLen = minOf(window.toLong(), sizeBytes - tailOffset).toInt()
+                        raf.readFully(buf, 0, tailLen)
+                        digest.update(buf, 0, tailLen)
                     }
                 }
             } else {
@@ -1600,13 +1715,26 @@ class DefaultBatchCompressionGateway(
                     pfd.use { desc ->
                         FileInputStream(desc.fileDescriptor).use { fis ->
                             val ch = fis.channel
-                            val headBuf = java.nio.ByteBuffer.wrap(buf)
-                            val headRead = ch.read(headBuf, 0L)
+                            fun readWindowAt(offset: Long, length: Int): Int {
+                                val byteBuf = java.nio.ByteBuffer.wrap(buf, 0, length)
+                                var total = 0
+                                while (total < length) {
+                                    val read = ch.read(byteBuf, offset + total)
+                                    if (read < 0) break
+                                    total += read
+                                }
+                                return total
+                            }
+                            val headLen = minOf(window.toLong(), sizeBytes).toInt()
+                            val headRead = readWindowAt(0L, headLen)
                             if (headRead > 0) digest.update(buf, 0, headRead)
                             if (sizeBytes > window) {
-                                val tailOffset = (sizeBytes - window).coerceAtLeast(headRead.coerceAtLeast(0).toLong())
-                                val tailBuf = java.nio.ByteBuffer.wrap(buf)
-                                val tailRead = ch.read(tailBuf, tailOffset)
+                                val tailOffset = (sizeBytes - window)
+                                    .coerceAtLeast(headRead.toLong())
+                                val tailLen = minOf(
+                                    window.toLong(), sizeBytes - tailOffset
+                                ).toInt()
+                                val tailRead = readWindowAt(tailOffset, tailLen)
                                 if (tailRead > 0) digest.update(buf, 0, tailRead)
                             }
                         }
@@ -1627,6 +1755,118 @@ class DefaultBatchCompressionGateway(
             bytesToHexFast(digest.digest())
         }.getOrNull()
     }
+
+    /**
+     * P2-88: full-file SHA-256 (streaming, bounded RAM), used only to
+     * confirm a size+head/tail fingerprint match before a file is skipped
+     * as a duplicate. Returns null on any read failure or when the bytes
+     * read do not match [sizeBytes] (file changed under us) — callers must
+     * treat null as "not a duplicate", never as a match.
+     */
+    internal fun computeFullHash(uri: Uri, sizeBytes: Long): String? {
+        if (sizeBytes <= 0L) return null
+        return runCatching {
+            val digest = MessageDigest.getInstance("SHA-256")
+            var s = sizeBytes
+            repeat(8) {
+                digest.update((s and 0xFF).toByte())
+                s = s ushr 8
+            }
+            val input = if (uri.scheme == "file") {
+                FileInputStream(File(requireNotNull(uri.path)))
+            } else {
+                context.contentResolver.openInputStream(uri) ?: return null
+            }
+            var total = 0L
+            input.use { stream ->
+                val buf = ByteArray(FINGERPRINT_WINDOW_BYTES)
+                while (true) {
+                    val read = stream.read(buf)
+                    if (read < 0) break
+                    digest.update(buf, 0, read)
+                    total += read
+                }
+            }
+            if (total != sizeBytes) return null
+            bytesToHexFast(digest.digest())
+        }.getOrNull()
+    }
+
+    /**
+     * P2-89: identify a file by its magic bytes (first 16 bytes).
+     * Returns null when the signature is unknown or unreadable — callers
+     * then keep the provider-MIME/extension classification.
+     */
+    private fun sniffMimeType(uri: Uri, displayName: String): String? {
+        val head = readHeadBytes(uri, MAGIC_SNIFF_BYTES) ?: return null
+        if (head.size < 4) return null
+        fun startsWith(vararg bytes: Int): Boolean =
+            head.size >= bytes.size &&
+                bytes.indices.all { (head[it].toInt() and 0xFF) == bytes[it] }
+        fun asciiAt(offset: Int, text: String): Boolean =
+            head.size >= offset + text.length &&
+                text.indices.all { head[offset + it] == text[it].code.toByte() }
+
+        return when {
+            startsWith(0xFF, 0xD8, 0xFF) -> "image/jpeg"
+            startsWith(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) -> "image/png"
+            asciiAt(0, "GIF87a") || asciiAt(0, "GIF89a") -> "image/gif"
+            asciiAt(0, "RIFF") && asciiAt(8, "WEBP") -> "image/webp"
+            asciiAt(0, "RIFF") && asciiAt(8, "AVI ") -> "video/x-msvideo"
+            asciiAt(0, "RIFF") && asciiAt(8, "WAVE") -> "audio/wav"
+            // ISO-BMFF: size(4) + "ftyp" + major brand(4).
+            asciiAt(4, "ftyp") -> when {
+                asciiAt(8, "qt  ") -> "video/quicktime"
+                asciiAt(8, "3gp") -> "video/3gpp"
+                asciiAt(8, "heic") || asciiAt(8, "heix") ||
+                    asciiAt(8, "heif") || asciiAt(8, "mif1") -> "image/heic"
+                asciiAt(8, "avif") -> "image/avif"
+                asciiAt(8, "M4A ") -> "audio/mp4"
+                else -> "video/mp4"
+            }
+            // EBML: Matroska or WebM; the extension breaks the tie.
+            startsWith(0x1A, 0x45, 0xDF, 0xA3) ->
+                if (displayName.endsWith(".webm", ignoreCase = true)) {
+                    "video/webm"
+                } else {
+                    "video/x-matroska"
+                }
+            asciiAt(0, "%PDF-") -> "application/pdf"
+            startsWith(0x50, 0x4B, 0x03, 0x04) ||
+                startsWith(0x50, 0x4B, 0x05, 0x06) ||
+                startsWith(0x50, 0x4B, 0x07, 0x08) -> "application/zip"
+            startsWith(0x1F, 0x8B) -> "application/gzip"
+            startsWith(0x28, 0xB5, 0x2F, 0xFD) -> "application/zstd"
+            startsWith(0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C) ->
+                "application/x-7z-compressed"
+            asciiAt(0, "Rar!") -> "application/vnd.rar"
+            asciiAt(0, "ID3") ||
+                startsWith(0xFF, 0xFB) || startsWith(0xFF, 0xF3) ||
+                startsWith(0xFF, 0xF2) -> "audio/mpeg"
+            asciiAt(0, "fLaC") -> "audio/flac"
+            asciiAt(0, "OggS") -> "audio/ogg"
+            else -> null
+        }
+    }
+
+    private fun readHeadBytes(uri: Uri, maxBytes: Int): ByteArray? =
+        runCatching {
+            val input = if (uri.scheme == "file") {
+                FileInputStream(File(requireNotNull(uri.path)))
+            } else {
+                context.contentResolver.openInputStream(uri) ?: return null
+            }
+            input.use { stream ->
+                val buf = ByteArray(maxBytes)
+                var total = 0
+                while (total < maxBytes) {
+                    val read = stream.read(buf, total, maxBytes - total)
+                    if (read < 0) break
+                    total += read
+                }
+                if (total == 0) null else buf.copyOf(total)
+            }
+        }.getOrNull()
 
     private fun hasMyCompressCategorySubdir(dir: DocumentFile): Boolean {
         val children = runCatching { dir.listFiles() }.getOrDefault(emptyArray())
@@ -1690,9 +1930,18 @@ class DefaultBatchCompressionGateway(
             return String(out)
         }
 
+        private const val MAGIC_SNIFF_BYTES = 16
+
         val SUPPORTED_IMAGE_MIMES = setOf("image/jpeg", "image/jpg", "image/png", "image/webp")
         val SUPPORTED_IMAGE_EXTS = setOf("jpg", "jpeg", "png", "webp")
         val VIDEO_EXTS = setOf("mp4", "mkv", "mov", "webm", "avi", "3gp", "m4v", "ts")
+
+        // P2-89: already-compressed by MIME even when the name lies
+        // (e.g. HEIC bytes in a ".jpg" file must not be flattened).
+        val ALREADY_COMPRESSED_MIMES = setOf(
+            "image/heic", "image/heif", "image/avif",
+            "application/vnd.rar", "application/x-rar-compressed"
+        )
         val DOCUMENT_EXTS = setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "epub", "rtf")
     }
 }

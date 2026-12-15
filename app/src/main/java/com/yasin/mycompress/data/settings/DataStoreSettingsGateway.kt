@@ -15,6 +15,7 @@ import com.yasin.mycompress.ui.contract.AccentPalette
 import com.yasin.mycompress.ui.contract.AppThemeMode
 import com.yasin.mycompress.ui.contract.ArchiveFormat
 import com.yasin.mycompress.ui.contract.CompressSettings
+import com.yasin.mycompress.ui.contract.CustomVideoBitrate
 import com.yasin.mycompress.ui.contract.MaxResolution
 import com.yasin.mycompress.ui.contract.OriginalsPolicy
 import com.yasin.mycompress.ui.contract.QualityPreset
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import java.io.IOException
 import java.util.Locale
@@ -139,13 +141,13 @@ class DataStoreSettingsGateway(
                 customVideoBitrateKbps = if (migratedVideoPreset == VideoQualityPreset.CUSTOM &&
                     rawVideoBitrate > 0
                 ) {
-                    rawVideoBitrate
+                    CustomVideoBitrate.clamp(rawVideoBitrate)
                 } else {
                     null
                 },
                 targetPhotoSizeKb = rawTargetKb.takeIf { it > 0 },
                 videoPreset = migratedVideoPreset,
-                videoCustomBitrateKbps = storedVideoCustomKbps.coerceIn(400, 25_000),
+                videoCustomBitrateKbps = CustomVideoBitrate.clamp(storedVideoCustomKbps),
                 videoMaxResolution = prefs[KEY_VIDEO_MAX_RES]
                     ?.let { runCatching { MaxResolution.valueOf(it) }.getOrNull() }
                     ?: (prefs[KEY_MAX_RES]
@@ -210,10 +212,10 @@ class DataStoreSettingsGateway(
             prefs[KEY_TURBO_MODE] = normalized.turboModeEnabled
             prefs[KEY_PNG_TO_WEBP] = normalized.convertPngToWebp
             prefs[KEY_KEEP_EXIF] = normalized.keepExif
-            prefs[KEY_CUSTOM_VIDEO_BITRATE] = normalized.customVideoBitrateKbps ?: -1
+            prefs[KEY_CUSTOM_VIDEO_BITRATE] = normalized.customVideoBitrateKbps?.let(CustomVideoBitrate::clamp) ?: -1
             prefs[KEY_TARGET_PHOTO_SIZE_KB] = normalized.targetPhotoSizeKb?.takeIf { it > 0 } ?: -1
             prefs[KEY_VIDEO_PRESET] = normalized.videoPreset.name
-            prefs[KEY_VIDEO_CUSTOM_BITRATE] = normalized.videoCustomBitrateKbps.coerceIn(400, 25_000)
+            prefs[KEY_VIDEO_CUSTOM_BITRATE] = CustomVideoBitrate.clamp(normalized.videoCustomBitrateKbps)
             prefs[KEY_VIDEO_MAX_RES] = normalized.videoMaxResolution.name
             prefs[KEY_PREFER_HEVC] = normalized.preferHevcHardware
             prefs[KEY_REMOVE_VIDEO_AUDIO] = normalized.removeVideoAudio
@@ -270,12 +272,17 @@ class DataStoreSettingsGateway(
             put("autoChargingOnly", s.autoChargingOnly)
             put("autoIdleOnly", s.autoIdleOnly)
             put("checkUpdatesEnabled", s.checkUpdatesEnabled)
+            put("backgroundTheme", s.backgroundTheme)
         }.toString(2)
     }
 
     override suspend fun importBackupJson(jsonText: String): Boolean {
         return runCatching {
             val obj = JSONObject(jsonText)
+            // P2-80: an empty/unrecognized object (e.g. "{}") is not a
+            // backup: report failure instead of claiming "restored" while
+            // rewriting the current settings unchanged.
+            if (KNOWN_BACKUP_KEYS.none { obj.has(it) }) return@runCatching false
             val current = settings.first()
             val bitrateVal = if (obj.isNull("customVideoBitrateKbps")) {
                 null
@@ -316,7 +323,7 @@ class DataStoreSettingsGateway(
                     runCatching { VideoQualityPreset.valueOf(obj.optString("videoPreset", "")) }
                         .getOrNull() == VideoQualityPreset.CUSTOM
                 ) {
-                    bitrateVal
+                    bitrateVal?.let(CustomVideoBitrate::clamp)
                 } else {
                     null
                 },
@@ -327,7 +334,7 @@ class DataStoreSettingsGateway(
                 videoCustomBitrateKbps = obj.optInt(
                     "videoCustomBitrateKbps",
                     bitrateVal ?: current.videoCustomBitrateKbps
-                ).coerceIn(400, 25_000),
+                ).let(CustomVideoBitrate::clamp),
                 videoMaxResolution = runCatching {
                     MaxResolution.valueOf(obj.optString("videoMaxResolution", current.videoMaxResolution.name))
                 }.getOrDefault(current.videoMaxResolution),
@@ -344,15 +351,41 @@ class DataStoreSettingsGateway(
                 skipDuplicatesByDefault = obj.optBoolean("skipDuplicatesByDefault", current.skipDuplicatesByDefault),
                 autoChargingOnly = obj.optBoolean("autoChargingOnly", current.autoChargingOnly),
                 autoIdleOnly = obj.optBoolean("autoIdleOnly", current.autoIdleOnly),
-                checkUpdatesEnabled = obj.optBoolean("checkUpdatesEnabled", current.checkUpdatesEnabled)
+                checkUpdatesEnabled = obj.optBoolean("checkUpdatesEnabled", current.checkUpdatesEnabled),
+                // P2-80: background theme round-trips; unknown names keep current.
+                backgroundTheme = obj.optString("backgroundTheme", current.backgroundTheme)
+                    .takeIf { it in KNOWN_BACKGROUND_THEMES } ?: current.backgroundTheme
             )
             updateSettings(restored)
             true
-        }.getOrDefault(false)
+        }.getOrElse { err ->
+            if (err is CancellationException) throw err
+            false
+        }
     }
 
     companion object {
         private const val FAST_THEME_PREFS_NAME = "my_compress_fast_theme"
+
+        private val KNOWN_BACKGROUND_THEMES =
+            setOf("LANDING", "AURORA", "OCEAN", "SUNSET", "MINIMAL")
+
+        /** Keys [exportBackupJson] writes (plus legacy aliases); an import
+         *  containing none of these is not a settings backup. */
+        private val KNOWN_BACKUP_KEYS = setOf(
+            "schemaVersion", "themeMode", "accentPalette", "customPrimaryArgb",
+            "customPrimaryHex", "useCustomSurfaceTint", "customSurfaceTintArgb",
+            "customSurfaceTintHex", "defaultPreset", "customQuality",
+            "defaultMaxResolution", "turboModeEnabled", "convertPngToWebp",
+            "keepExif", "customVideoBitrateKbps", "targetPhotoSizeKb",
+            "videoPreset", "videoCustomBitrateKbps", "videoMaxResolution",
+            "preferHevcHardware", "removeVideoAudio", "archiveLevel",
+            "archiveFormat", "originalsPolicy", "notificationsEnabled",
+            "skipDuplicatesByDefault", "outputBaseLabel",
+            "calibratedMozJpegSavingRatioQ82", "calibratedTurboSavingRatioQ82",
+            "autoChargingOnly", "autoIdleOnly", "checkUpdatesEnabled",
+            "backgroundTheme"
+        )
 
         fun forceOpaqueArgb(argb: Int): Int = (0xFF shl 24) or (argb and 0x00FFFFFF)
 

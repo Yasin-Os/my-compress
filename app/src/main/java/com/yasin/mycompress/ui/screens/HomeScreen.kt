@@ -8,7 +8,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,8 +58,6 @@ import com.yasin.mycompress.ui.contract.CompressSettings
 import com.yasin.mycompress.ui.contract.MyCompressUiState
 import com.yasin.mycompress.ui.contract.SavedTotals
 import com.yasin.mycompress.ui.contract.StorageOverview
-import com.yasin.mycompress.ui.contract.UpdateDownloadState
-import com.yasin.mycompress.ui.contract.UpdateReleaseInfo
 import com.yasin.mycompress.ui.contract.WatchedFolderItem
 import com.yasin.mycompress.ui.icons.MyCompressIcons
 import java.util.Locale
@@ -72,7 +69,6 @@ fun HomeScreen(
     state: MyCompressUiState,
     bottomBarPadding: PaddingValues = PaddingValues(),
     onPickPhotosAndVideos: () -> Unit,
-    onPickAnyFiles: () -> Unit,
     onPickFolder: () -> Unit,
     onAddAutoCompressFolder: () -> Unit,
     onRunAutoScanNow: () -> Unit,
@@ -82,9 +78,7 @@ fun HomeScreen(
     onResumeBatch: () -> Unit,
     onClearBatch: () -> Unit,
     onCancelBatch: () -> Unit = {},
-    onRunBenchmark: () -> Unit,
-    onUpdateNow: () -> Unit = {},
-    onDismissUpdate: () -> Unit = {}
+    onRunBenchmark: () -> Unit
 ) {
     Scaffold(
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
@@ -120,7 +114,6 @@ fun HomeScreen(
                         onClick = onOpenCompressedFolder,
                         shape = RoundedCornerShape(50),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier.height(34.dp)
                     ) {
                         Icon(
                             MyCompressIcons.Folder,
@@ -181,10 +174,7 @@ fun HomeScreen(
                     isInspecting = state.isInspectingSelection,
                     settings = state.settings,
                     onPickPhotosAndVideos = onPickPhotosAndVideos,
-                    onPickAnyFiles = onPickAnyFiles,
-                    onPickFolder = onPickFolder,
-                    onOpenCompressedFolder = onOpenCompressedFolder,
-                    onAddAutoCompressFolder = onAddAutoCompressFolder
+                    onPickFolder = onPickFolder
                 )
             }
 
@@ -205,53 +195,6 @@ fun HomeScreen(
                     onRunBenchmark = onRunBenchmark
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun UpdateAvailableCard(
-    release: UpdateReleaseInfo,
-    downloadState: UpdateDownloadState,
-    onUpdateNow: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val isDownloading = downloadState is UpdateDownloadState.Downloading
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.40f)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(
-                imageVector = MyCompressIcons.SystemUpdate,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp)
-            )
-            Text(
-                text = if (isDownloading) {
-                    val pct = ((downloadState as UpdateDownloadState.Downloading)
-                        .progressFraction.coerceIn(0f, 1f) * 100f).roundToInt()
-                    "Updating… $pct%"
-                } else "Update v${release.versionName} available",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f),
-                maxLines = 1
-            )
-            Button(
-                onClick = onUpdateNow,
-                enabled = !isDownloading,
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-            ) { Text("Update") }
-            TextButton(onClick = onDismiss, enabled = !isDownloading) { Text("Later") }
         }
     }
 }
@@ -299,7 +242,8 @@ private fun CompactStatsHeaderCard(
                                 Text(
                                     "${FormatUtils.formatBytes(item.originalBytes)} -> " +
                                         "${FormatUtils.formatBytes(item.compressedBytes)} " +
-                                        "(-${FormatUtils.formatBytes(item.savedBytes)})",
+                                        "(${if (item.savedBytes >= 0L) "-" else "+"}" +
+                                        "${FormatUtils.formatBytes(kotlin.math.abs(item.savedBytes))})",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -321,15 +265,6 @@ private fun CompactStatsHeaderCard(
     }
     val totalStr = remember(storageOverview.totalBytes) {
         FormatUtils.formatBytes(storageOverview.totalBytes)
-    }
-    val photosStr = remember(savedTotals.imageSavedBytes) {
-        FormatUtils.formatCompactMb(savedTotals.imageSavedBytes)
-    }
-    val videosStr = remember(savedTotals.videoSavedBytes) {
-        FormatUtils.formatCompactMb(savedTotals.videoSavedBytes)
-    }
-    val archivesStr = remember(savedTotals.archiveSavedBytes) {
-        FormatUtils.formatCompactMb(savedTotals.archiveSavedBytes)
     }
 
     Surface(
@@ -483,10 +418,7 @@ private fun PrimaryActionCard(
     isInspecting: Boolean,
     settings: CompressSettings,
     onPickPhotosAndVideos: () -> Unit,
-    onPickAnyFiles: () -> Unit,
-    onPickFolder: () -> Unit,
-    onOpenCompressedFolder: () -> Unit,
-    onAddAutoCompressFolder: () -> Unit = {}
+    onPickFolder: () -> Unit
 ) {
     val profileSummary = remember(
         settings.effectiveQuality,
@@ -501,38 +433,12 @@ private fun PrimaryActionCard(
         subtitle = profileSummary,
         icon = MyCompressIcons.SqueezedFileLogo,
         verticalSpacing = 10.dp,
+        // No Output chip here: the top-bar Output button is the one
+        // entry point (P2-92 duplicate).
         trailingHeader = if (isInspecting) {
             { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) }
         } else {
-            {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .clickable(onClick = onOpenCompressedFolder)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                    ) {
-                        Icon(
-                            imageVector = MyCompressIcons.Folder,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = settings.outputBaseLabel.substringAfterLast('/'),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
+            null
         }
     ) {
         Button(
@@ -552,34 +458,19 @@ private fun PrimaryActionCard(
             )
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        // No Auto-Compress button here: the Auto-Compress card below
+        // owns add-folder (P2-92 duplicate).
+        FilledTonalButton(
+            onClick = onPickFolder,
+            enabled = !isInspecting,
+            shape = AppCardDefaults.InnerShape,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp)
         ) {
-            FilledTonalButton(
-                onClick = onPickFolder,
-                enabled = !isInspecting,
-                shape = AppCardDefaults.InnerShape,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(44.dp)
-            ) {
-                Icon(MyCompressIcons.ArchiveFile, contentDescription = null, modifier = Modifier.size(17.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Files")
-            }
-            FilledTonalButton(
-                onClick = onAddAutoCompressFolder,
-                enabled = !isInspecting,
-                shape = AppCardDefaults.InnerShape,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(44.dp)
-            ) {
-                Icon(MyCompressIcons.Folder, contentDescription = null, modifier = Modifier.size(17.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Auto-Compress")
-            }
+            Icon(MyCompressIcons.ArchiveFile, contentDescription = null, modifier = Modifier.size(17.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Files")
         }
     }
 }
@@ -871,7 +762,6 @@ private fun AutoCompressHomeCard(
                         onClick = onAddAutoFolder,
                         shape = RoundedCornerShape(11.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier.height(34.dp)
                     ) {
                         Text("+ Folder", style = MaterialTheme.typography.labelMedium)
                     }
@@ -881,7 +771,6 @@ private fun AutoCompressHomeCard(
                         enabled = !isAutoScanRunning,
                         shape = RoundedCornerShape(11.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.height(34.dp)
                     ) {
                         if (isAutoScanRunning) {
                             CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp)
@@ -894,7 +783,6 @@ private fun AutoCompressHomeCard(
                         onClick = onAddAutoFolder,
                         shape = RoundedCornerShape(11.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.height(34.dp)
                     ) {
                         Text("+ Add", style = MaterialTheme.typography.labelMedium)
                     }
@@ -1114,7 +1002,6 @@ private fun SpeedBenchmarkHomeCard(
                     enabled = !benchmark.isRunning,
                     shape = RoundedCornerShape(11.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    modifier = Modifier.height(34.dp)
                 ) {
                     if (benchmark.isRunning) {
                         CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp)

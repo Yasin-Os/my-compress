@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
@@ -184,66 +185,8 @@ fun MyCompressNavHost(
     }
 
 
-    // MyCloud SlimTopUpdateBar: 44dp pill at top, no big popup
-    val slimUpdate = effectiveState.visibleHomeUpdate
-    if (slimUpdate != null) {
-        val dl = effectiveState.update.downloadState
-        Box(modifier = Modifier.fillMaxSize()) {
-            androidx.compose.material3.Surface(
-                shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
-                color = Color(0xFF141824).copy(alpha = 0.96f),
-                border = androidx.compose.foundation.BorderStroke(
-                    1.dp, Color(0xFF2CE0FF).copy(alpha = 0.4f)),
-                shadowElevation = 10.dp,
-                modifier = Modifier
-                    .align(androidx.compose.ui.Alignment.TopCenter)
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-                    .fillMaxWidth()
-                    .height(44.dp)
-            ) {
-                androidx.compose.foundation.layout.Row(
-                    modifier = Modifier.fillMaxSize()
-                        .padding(start = 14.dp, end = 6.dp),
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                    horizontalArrangement =
-                        androidx.compose.foundation.layout.Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = when (dl) {
-                            is com.yasin.mycompress.ui.contract.UpdateDownloadState.Downloading ->
-                                "Updating v${slimUpdate.versionName} \u2022 " +
-                                    "${(dl.progressFraction.coerceIn(0f,1f)*100).toInt()}%"
-                            is com.yasin.mycompress.ui.contract.UpdateDownloadState.ReadyToInstall ->
-                                "Update v${slimUpdate.versionName} Ready"
-                            else -> "Update v${slimUpdate.versionName} available"
-                        },
-                        color = Color.White, fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold, maxLines = 1,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Button(
-                        onClick = { viewModel.startUpdateDownloadAndInstall() },
-                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF2CE0FF)),
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                        modifier = Modifier.height(28.dp)
-                    ) {
-                        Text(
-                            if (dl is com.yasin.mycompress.ui.contract.UpdateDownloadState.ReadyToInstall)
-                                "Install Now" else "Update",
-                            color = Color(0xFF070B14), fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    TextButton(onClick = { viewModel.dismissAvailableUpdate() }) {
-                        Text("Later", color = Color.White.copy(alpha = 0.8f), fontSize = 11.5.sp)
-                    }
-                }
-            }
-        }
-    }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         containerColor = Color.Transparent,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
@@ -313,6 +256,7 @@ fun MyCompressNavHost(
                         onPauseBatch = viewModel::pauseBatch,
                         onResumeBatch = viewModel::resumeBatch,
                         onClearBatch = viewModel::clearBatchList,
+                        onCancelBatch = viewModel::cancelBatch,
                         onRunBenchmark = viewModel::runBenchmark,
                         onUpdateNow = viewModel::startUpdateDownloadAndInstall,
                         onDismissUpdate = viewModel::dismissAvailableUpdate
@@ -446,5 +390,67 @@ fun MyCompressNavHost(
                 }
             }
         }
+    }
+
+    // MyCloud SlimTopUpdateBar: 44dp pill at top, no big popup
+    val slimUpdate = effectiveState.visibleHomeUpdate
+    if (slimUpdate != null) {
+        val dl = effectiveState.update.downloadState
+        Box(modifier = Modifier.fillMaxSize()) {
+            androidx.compose.material3.Surface(
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
+                color = Color(0xFF141824).copy(alpha = 0.96f),
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp, Color(0xFF2CE0FF).copy(alpha = 0.4f)),
+                shadowElevation = 10.dp,
+                modifier = Modifier
+                    .align(androidx.compose.ui.Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .fillMaxWidth()
+                    .height(44.dp)
+            ) {
+                androidx.compose.foundation.layout.Row(
+                    modifier = Modifier.fillMaxSize()
+                        .padding(start = 14.dp, end = 6.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    horizontalArrangement =
+                        androidx.compose.foundation.layout.Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = when (dl) {
+                            is com.yasin.mycompress.ui.contract.UpdateDownloadState.Downloading ->
+                                "Updating v${slimUpdate.versionName} \u2022 " +
+                                    "${(dl.progressFraction.coerceIn(0f,1f)*100).toInt()}%"
+                            is com.yasin.mycompress.ui.contract.UpdateDownloadState.ReadyToInstall ->
+                                "Update v${slimUpdate.versionName} Ready"
+                            else -> "Update v${slimUpdate.versionName} available"
+                        },
+                        color = Color.White, fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold, maxLines = 1,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = { viewModel.startUpdateDownloadAndInstall() },
+                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF2CE0FF)),
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier.height(28.dp)
+                    ) {
+                        Text(
+                            if (dl is com.yasin.mycompress.ui.contract.UpdateDownloadState.ReadyToInstall)
+                                "Install Now" else "Update",
+                            color = Color(0xFF070B14), fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    TextButton(onClick = { viewModel.dismissAvailableUpdate() }) {
+                        Text("Later", color = Color.White.copy(alpha = 0.8f), fontSize = 11.5.sp)
+                    }
+                }
+            }
+        }
+    }
     }
 }

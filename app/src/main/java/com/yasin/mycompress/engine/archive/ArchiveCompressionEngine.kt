@@ -66,7 +66,17 @@ class ArchiveCompressionEngine(
         onChunkCheck: (() -> Unit)? = null,
         onProgressPercent: ((Int) -> Unit)? = null
     ): String {
-        val level = zstdLevel.coerceIn(1, 19)
+        // Cap the effective level by file size: levels 17–19 use very large
+        // windows/hash tables (hundreds of MB native RAM) and are extremely
+        // slow on a phone for big files. Small files keep the full slider
+        // range; the returned label reports the level actually used.
+        val requestedLevel = zstdLevel.coerceIn(1, 19)
+        val levelCap = when {
+            expectedSourceSize in 0..(8L * 1024 * 1024) -> 19
+            expectedSourceSize in 0..(64L * 1024 * 1024) -> 16
+            else -> 13 // large or unknown size
+        }
+        val level = minOf(requestedLevel, levelCap)
         onProgressPercent?.invoke(6)
         var processedBytes = 0L
         var lastReportedPct = 6
@@ -140,7 +150,7 @@ class ArchiveCompressionEngine(
                 openUriStream(sourceUri).use { input ->
                     ZipOutputStream(BufferedOutputStream(FileOutputStream(tempOutputFile), BUFFER_BYTES)).use { zipOut ->
                         zipOut.setLevel(zipLevel)
-                        val entry = ZipEntry(originalName)
+                        val entry = ZipEntry(sanitizeEntryName(originalName))
                         zipOut.putNextEntry(entry)
                         val buf = ByteArray(BUFFER_BYTES)
                         while (true) {
@@ -191,8 +201,11 @@ class ArchiveCompressionEngine(
         expectedDecodedBytes: Long
     ): Boolean {
         return try {
-            ZstdInputStream(BufferedInputStream(FileInputStream(archiveFile), BUFFER_BYTES)).use { zstdIn ->
-                val discard = ByteArray(BUFFER_BYTES)
+            // Full-stream decode is deliberate delete-safety verification
+            // (frame checksum + exact size) and is not weakened; a larger
+            // discard buffer just reduces syscall/JNI overhead.
+            ZstdInputStream(BufferedInputStream(FileInputStream(archiveFile), VERIFY_BUFFER_BYTES)).use { zstdIn ->
+                val discard = ByteArray(VERIFY_BUFFER_BYTES)
                 var totalDecoded = 0L
                 while (true) {
                     val read = zstdIn.read(discard)
@@ -239,8 +252,14 @@ class ArchiveCompressionEngine(
                     val paddedSize = ((entrySize + TarStreamWriter.BLOCK_SIZE - 1) /
                         TarStreamWriter.BLOCK_SIZE) * TarStreamWriter.BLOCK_SIZE
                     if (!skipFully(zstdIn, paddedSize)) return false
-                    totalEntryBytes += entrySize
-                    entryCount++
+                    // GNU longname ('L') and pax ('x'/'g') headers carry
+                    // metadata, not file data: they must not count toward
+                    // the expected original size.
+                    val typeFlag = block[156].toInt().toChar()
+                    if (typeFlag != 'L' && typeFlag != 'x' && typeFlag != 'g') {
+                        totalEntryBytes += entrySize
+                        entryCount++
+                    }
                 }
                 entryCount > 0 && zeroBlocksSeen >= 2 &&
                     (expectedOriginalBytes <= 0L || totalEntryBytes == expectedOriginalBytes)
@@ -263,7 +282,7 @@ class ArchiveCompressionEngine(
 
     /** Consumes exactly [bytes] from [input]; false if EOF comes first. */
     private fun skipFully(input: InputStream, bytes: Long): Boolean {
-        val discard = ByteArray(BUFFER_BYTES)
+        val discard = ByteArray(VERIFY_BUFFER_BYTES)
         var remaining = bytes
         while (remaining > 0L) {
             val read = input.read(discard, 0, minOf(discard.size.toLong(), remaining).toInt())
@@ -319,26 +338,44 @@ class ArchiveCompressionEngine(
     private fun verifyZipStream(archiveFile: File, expectedOriginalBytes: Long): Boolean {
         return try {
             ZipInputStream(BufferedInputStream(FileInputStream(archiveFile), BUFFER_BYTES)).use { zipIn ->
-                val entry = zipIn.nextEntry ?: return false
-                val crc = CRC32()
+                // Verify EVERY entry (the old code stopped after the first,
+                // so a corrupt later entry passed): full read + CRC32 each,
+                // and the summed uncompressed size must match exactly.
                 val buf = ByteArray(BUFFER_BYTES)
                 var total = 0L
+                var entryCount = 0
                 while (true) {
-                    val read = zipIn.read(buf)
-                    if (read < 0) break
-                    crc.update(buf, 0, read)
-                    total += read.toLong()
+                    val entry = zipIn.nextEntry ?: break
+                    entryCount++
+                    val crc = CRC32()
+                    var entryBytes = 0L
+                    while (true) {
+                        val read = zipIn.read(buf)
+                        if (read < 0) break
+                        crc.update(buf, 0, read)
+                        entryBytes += read.toLong()
+                    }
+                    val declaredCrc = entry.crc
+                    if (declaredCrc != -1L && declaredCrc != crc.value) return false
+                    if (entry.size != -1L && entry.size != entryBytes) return false
+                    total += entryBytes
+                    zipIn.closeEntry()
                 }
-                val declaredCrc = entry.crc
-                zipIn.closeEntry()
-                val crcMatches = declaredCrc == -1L || declaredCrc == crc.value
-                val sizeMatches = expectedOriginalBytes <= 0L || total == expectedOriginalBytes
-                crcMatches && sizeMatches
+                entryCount > 0 &&
+                    (expectedOriginalBytes <= 0L || total == expectedOriginalBytes)
             }
         } catch (_: Exception) {
             false
         }
     }
+
+    /** Zip-slip guard: no absolute roots, no "." / ".." segments. */
+    private fun sanitizeEntryName(name: String): String =
+        name.replace('\\', '/')
+            .split('/')
+            .filter { it.isNotEmpty() && it != "." && it != ".." }
+            .joinToString("/")
+            .ifBlank { "file" }
 
     private fun measureStreamLength(uri: Uri): Long {
         openUriStream(uri).use { stream ->
@@ -372,6 +409,7 @@ class ArchiveCompressionEngine(
 
     companion object {
         private const val BUFFER_BYTES = 64 * 1024
+        private const val VERIFY_BUFFER_BYTES = 256 * 1024
 
         private val ALREADY_COMPRESSED_EXTENSIONS = setOf(
             "zst", "tzst", "zip", "gz", "tgz", "bz2", "xz", "lz4", "lzma", "7z", "rar",

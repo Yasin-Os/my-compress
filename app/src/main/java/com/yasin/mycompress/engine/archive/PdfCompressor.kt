@@ -52,8 +52,13 @@ object PdfCompressor {
         onProgressPercent: ((Int) -> Unit)? = null,
         onChunkCheck: (() -> Unit)? = null
     ): Boolean {
-        val pfd: ParcelFileDescriptor = context.contentResolver
-            .openFileDescriptor(sourceUri, "r") ?: return false
+        val pfd: ParcelFileDescriptor = try {
+            context.contentResolver.openFileDescriptor(sourceUri, "r") ?: return false
+        } catch (_: SecurityException) {
+            return false
+        } catch (_: java.io.IOException) {
+            return false
+        }
         var sourcePageCount = -1
         try {
             pfd.use { descriptor ->
@@ -152,6 +157,18 @@ object PdfCompressor {
         } catch (oom: OutOfMemoryError) {
             // Fail the job (original kept) instead of crashing the app.
             System.gc()
+            runCatching { tempOutputFile.delete() }
+            return false
+        } catch (_: SecurityException) {
+            // Password-protected PDF: PdfRenderer cannot open it without the
+            // password and there is no decrypt fallback, so fail cleanly
+            // (original kept) instead of crashing the job with an exception.
+            runCatching { tempOutputFile.delete() }
+            return false
+        } catch (_: java.io.IOException) {
+            // Corrupt/unreadable PDF: same clean failure, original kept.
+            // (CancellationException from onChunkCheck is deliberately not
+            // caught here so cancel/watchdog still propagates.)
             runCatching { tempOutputFile.delete() }
             return false
         }

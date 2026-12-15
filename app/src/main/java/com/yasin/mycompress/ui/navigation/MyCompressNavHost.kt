@@ -1,6 +1,5 @@
 package com.yasin.mycompress.ui.navigation
 
-import androidx.compose.material.icons.filled.SystemUpdate
 
 import androidx.compose.foundation.layout.Spacer
 
@@ -485,7 +484,7 @@ fun MyCompressNavHost(
             onDismissRequest = { viewModel.dismissAvailableUpdate() },
             icon = {
                 Icon(
-                    imageVector = androidx.compose.material.icons.Icons.Default.SystemUpdate,
+                    imageVector = androidx.compose.material.icons.Icons.Default.Refresh,
                     contentDescription = null,
                     tint = Color(0xFF2CE0FF),
                     modifier = Modifier.size(28.dp)

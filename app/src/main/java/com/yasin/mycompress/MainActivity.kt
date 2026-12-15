@@ -33,6 +33,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.yasin.mycompress.diagnostics.CrashReporter
 import com.yasin.mycompress.engine.autocompress.BatteryOptimizationHelper
+import com.yasin.mycompress.engine.update.AppUpdateParser
 import com.yasin.mycompress.ui.components.LaunchSquashSplash
 import com.yasin.mycompress.ui.contract.AccentPalette
 import com.yasin.mycompress.ui.contract.AppThemeMode
@@ -61,17 +62,20 @@ class MainActivity : ComponentActivity() {
 
     private var pendingInstallApkPath: String? = null
 
-    // Last onResume refresh/scan, for throttling (P1-74). 0 = never ran.
-    private var lastResumeWorkElapsedMs: Long = 0L
+    // Manifest SHA-256 for the pending APK, saved/restored with the path so
+    // the cached file is re-verified before install even after rotation /
+    // process death in the install-permission settings screen (P1-58).
+    private var pendingInstallApkSha256: String? = null
 
     private val unknownSourcesSettingsLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
         val pending = pendingInstallApkPath
         if (pending != null) {
-            pendingInstallApkPath = null
+            val pendingSha256 = pendingInstallApkSha256
+            clearPendingInstall()
             if (canInstallPackagesCompat()) {
-                launchSystemPackageInstaller(pending)
+                verifyAndLaunchInstaller(pending, pendingSha256)
             } else {
                 viewModel.showUserMessage("Allow 'Install unknown apps' to install updates.")
             }
@@ -184,6 +188,15 @@ class MainActivity : ComponentActivity() {
         // the "install unknown apps" settings screen (P1-73).
         pendingInstallApkPath =
             savedInstanceState?.getString(KEY_PENDING_INSTALL_APK_PATH)
+        pendingInstallApkSha256 =
+            savedInstanceState?.getString(KEY_PENDING_INSTALL_APK_SHA256)
+        // Resume-scan throttle survives rotation via the companion and
+        // process death via saved state (P1-74).
+        val savedResumeWorkMs =
+            savedInstanceState?.getLong(KEY_LAST_RESUME_WORK_ELAPSED_MS, 0L) ?: 0L
+        if (savedResumeWorkMs > lastResumeWorkElapsedMs) {
+            lastResumeWorkElapsedMs = savedResumeWorkMs
+        }
         enableEdgeToEdge()
 
         setContent {
@@ -321,6 +334,8 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString(KEY_PENDING_INSTALL_APK_PATH, pendingInstallApkPath)
+        outState.putString(KEY_PENDING_INSTALL_APK_SHA256, pendingInstallApkSha256)
+        outState.putLong(KEY_LAST_RESUME_WORK_ELAPSED_MS, lastResumeWorkElapsedMs)
     }
 
     override fun onResume() {
@@ -330,7 +345,10 @@ class MainActivity : ComponentActivity() {
         // First resume always runs; after that at most once a minute. The
         // pending-install check below still runs on every resume.
         val nowElapsedMs = SystemClock.elapsedRealtime()
+        // last > now means the saved stamp predates a reboot (elapsedRealtime
+        // reset): treat as expired rather than suppressing scans.
         if (lastResumeWorkElapsedMs == 0L ||
+            lastResumeWorkElapsedMs > nowElapsedMs ||
             nowElapsedMs - lastResumeWorkElapsedMs >= RESUME_WORK_THROTTLE_MS
         ) {
             lastResumeWorkElapsedMs = nowElapsedMs
@@ -345,8 +363,9 @@ class MainActivity : ComponentActivity() {
         }
         val pending = pendingInstallApkPath
         if (pending != null && canInstallPackagesCompat()) {
-            pendingInstallApkPath = null
-            launchSystemPackageInstaller(pending)
+            val pendingSha256 = pendingInstallApkSha256
+            clearPendingInstall()
+            verifyAndLaunchInstaller(pending, pendingSha256)
         }
     }
 
@@ -501,7 +520,7 @@ class MainActivity : ComponentActivity() {
         runCatching {
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "My Compressor v2.9.0 Diagnostic Crash Log")
+                putExtra(Intent.EXTRA_SUBJECT, "My Compressor v3.0.0 Diagnostic Crash Log")
                 putExtra(Intent.EXTRA_TEXT, logText)
             }
             startActivity(Intent.createChooser(intent, "Share crash log"))
@@ -518,19 +537,54 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun installVerifiedUpdateApk(apkFilePath: String) {
+    private fun clearPendingInstall() {
+        pendingInstallApkPath = null
+        pendingInstallApkSha256 = null
+    }
+
+    /**
+     * Re-verifies the cached APK's SHA-256 against the manifest digest
+     * immediately before launching the installer; on any mismatch (or a
+     * missing digest, e.g. state saved by an older version) the file is
+     * deleted and never installed (P1-58).
+     */
+    private fun verifyAndLaunchInstaller(apkFilePath: String, expectedSha256: String?) {
+        lifecycleScope.launch {
+            val verified = withContext(Dispatchers.IO) {
+                !expectedSha256.isNullOrBlank() &&
+                    AppUpdateParser.isApkSha256Verified(File(apkFilePath), expectedSha256)
+            }
+            if (!verified) {
+                withContext(Dispatchers.IO) {
+                    runCatching { File(apkFilePath).delete() }
+                }
+                viewModel.showUserMessage(
+                    "SHA-256 verification failed — file deleted. Tap Update again."
+                )
+                return@launch
+            }
+            launchSystemPackageInstaller(apkFilePath)
+        }
+    }
+
+    private fun installVerifiedUpdateApk(apkFilePath: String, expectedSha256: String) {
         lifecycleScope.launch {
             val validApk = withContext(Dispatchers.IO) {
-                val apkFile = File(apkFilePath)
-                apkFile.exists() && apkFile.isFile && apkFile.length() > 0L
+                AppUpdateParser.isApkSha256Verified(File(apkFilePath), expectedSha256)
             }
             if (!validApk) {
-                viewModel.showUserMessage("Verified update file missing. Tap Update again.")
+                withContext(Dispatchers.IO) {
+                    runCatching { File(apkFilePath).delete() }
+                }
+                viewModel.showUserMessage(
+                    "SHA-256 verification failed — file deleted. Tap Update again."
+                )
                 return@launch
             }
 
             if (!canInstallPackagesCompat()) {
                 pendingInstallApkPath = apkFilePath
+                pendingInstallApkSha256 = expectedSha256
                 val launchedScoped = runCatching {
                     val intent = Intent(
                         Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -555,7 +609,7 @@ class MainActivity : ComponentActivity() {
                 if (launchedGeneral) {
                     viewModel.showUserMessage("Allow installs from My Compressor, then return.")
                 } else {
-                    pendingInstallApkPath = null
+                    clearPendingInstall()
                     viewModel.showUserMessage("Enable 'Install unknown apps' for My Compressor in Settings.")
                 }
                 return@launch
@@ -615,7 +669,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private companion object {
+        // Last onResume refresh/scan, for throttling (P1-74). Companion-held
+        // so rotation (new Activity instance) cannot reset the throttle;
+        // also mirrored into saved state for process death. 0 = never ran.
+        @Volatile
+        var lastResumeWorkElapsedMs: Long = 0L
+
         const val KEY_PENDING_INSTALL_APK_PATH = "pendingInstallApkPath"
+        const val KEY_LAST_RESUME_WORK_ELAPSED_MS = "lastResumeWorkElapsedMs"
+        const val KEY_PENDING_INSTALL_APK_SHA256 = "pendingInstallApkSha256"
         const val MAX_SETTINGS_BACKUP_BYTES = 1024 * 1024
         const val RESUME_WORK_THROTTLE_MS = 60_000L
     }

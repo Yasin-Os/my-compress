@@ -73,6 +73,10 @@ class DefaultAutoCompressGateway(
 
     private val scanMutex = Mutex()
 
+    /** P1-31: a scan requested while one is running is queued, not dropped. */
+    @Volatile
+    private var rescanRequested = false
+
     override val watchedFolders: Flow<List<WatchedFolderItem>> =
         dao.observeWatchedFolders().map { entities ->
             entities.map { entity -> entity.toUiItem() }
@@ -85,14 +89,28 @@ class DefaultAutoCompressGateway(
         try {
             if (!UriSafetyGuard.isSafeUserSelectedUri(context, treeUri)) return@withContext null
 
-            // Persist read + write SAF permission across app restarts and device reboots
+            // Persist read + write SAF permission across app restarts and device reboots.
+            // P1-32: if the grant cannot be persisted, the folder would be
+            // added but never scan after a restart — fail loudly instead.
             val permFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
                 Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            runCatching {
+            val persisted = runCatching {
                 context.contentResolver.takePersistableUriPermission(treeUri, permFlags)
+            }.isSuccess || context.contentResolver.persistedUriPermissions.any { perm ->
+                perm.uri == treeUri && perm.isReadPermission && perm.isWritePermission
+            }
+            if (!persisted) {
+                CrashReporter.recordNonFatal(
+                    "addTargetFolderPermission",
+                    SecurityException("Persistable URI permission not granted for $treeUri")
+                )
+                return@withContext null
             }
 
             val rootDoc = DocumentFile.fromTreeUri(context, treeUri)
+            if (rootDoc == null || !rootDoc.exists() || !rootDoc.canRead()) {
+                return@withContext null
+            }
             val label = resolveReadableFolderName(treeUri, rootDoc?.name)
             val uriStr = treeUri.toString()
 
@@ -144,7 +162,10 @@ class DefaultAutoCompressGateway(
                 dao.setWatchedFolderEnabled(folderId, enabled)
                 val settings = settingsGateway.settings.first()
                 syncWorkSchedule(settings.autoChargingOnly, settings.autoIdleOnly)
-            }.onFailure { CrashReporter.recordNonFatal("setFolderEnabled", it) }
+            }.onFailure {
+                if (it is CancellationException) throw it
+                CrashReporter.recordNonFatal("setFolderEnabled", it)
+            }
             Unit
         }
 
@@ -154,7 +175,10 @@ class DefaultAutoCompressGateway(
             dao.deleteWatchedFolder(folderId)
             val settings = settingsGateway.settings.first()
             syncWorkSchedule(settings.autoChargingOnly, settings.autoIdleOnly)
-        }.onFailure { CrashReporter.recordNonFatal("removeTargetFolder", it) }
+        }.onFailure {
+            if (it is CancellationException) throw it
+            CrashReporter.recordNonFatal("removeTargetFolder", it)
+        }
         Unit
     }
 
@@ -167,10 +191,31 @@ class DefaultAutoCompressGateway(
      * backs up originals per the 7-day Trash policy, and posts a quiet summary notification.
      */
     suspend fun scanAllEnabledFolders(
-        onFileDetected: ((String) -> Unit)? = null
-    ): Int = withContext(Dispatchers.IO) {
-        if (!scanMutex.tryLock()) return@withContext 0
+        onFileDetected: ((String) -> Unit)? = null,
+        propagateErrors: Boolean = false
+    ): Int {
+        if (!scanMutex.tryLock()) {
+            // P1-31: queue one follow-up pass instead of silently dropping
+            // the request (e.g. a folder added mid-scan).
+            rescanRequested = true
+            return 0
+        }
         try {
+            var total = 0
+            do {
+                rescanRequested = false
+                total += scanOnce(onFileDetected, propagateErrors)
+            } while (rescanRequested)
+            return total
+        } finally {
+            scanMutex.unlock()
+        }
+    }
+
+    private suspend fun scanOnce(
+        onFileDetected: ((String) -> Unit)?,
+        propagateErrors: Boolean
+    ): Int = withContext(Dispatchers.IO) {
             try {
                 val enabledFolders = dao.getEnabledWatchedFolders()
                 if (enabledFolders.isEmpty()) return@withContext 0
@@ -180,6 +225,9 @@ class DefaultAutoCompressGateway(
 
                 var totalCompressedInPass = 0
                 var totalSavedBytesInPass = 0L
+                // P1-23: originals needing delete consent during this scan;
+                // surfaced as a notification after the pass (no UI in background).
+                val pendingConsentUris = java.util.Collections.synchronizedList(mutableListOf<Uri>())
 
                 for (folder in enabledFolders) {
                     val treeUri = runCatching { Uri.parse(folder.treeUri) }.getOrNull() ?: continue
@@ -188,17 +236,75 @@ class DefaultAutoCompressGateway(
                         ?: continue
 
                     val seenKeys = dao.getSeenKeysForFolder(folder.id).toHashSet()
-                    val currentDocs = listCandidateDocuments(rootDoc)
-                    val newlySeenToPersist = ArrayList<SeenFolderFileEntity>()
+                    // P1-22: retry state rides in marker rows of the seen
+                    // table (no schema change): "<key>#fail=N" counts failed
+                    // attempts, "<key>#skip=<settings>" records the settings
+                    // a no-gain skip happened under.
+                    val failCounts = HashMap<String, Int>()
+                    val skipFingerprints = HashMap<String, MutableSet<String>>()
+                    for (key in seenKeys) {
+                        val failIdx = key.lastIndexOf(FAIL_MARKER)
+                        if (failIdx > 0) {
+                            val n = key.substring(failIdx + FAIL_MARKER.length).toIntOrNull()
+                            if (n != null) {
+                                val base = key.substring(0, failIdx)
+                                failCounts[base] = maxOf(failCounts[base] ?: 0, n)
+                            }
+                            continue
+                        }
+                        val skipIdx = key.lastIndexOf(SKIP_MARKER)
+                        if (skipIdx > 0) {
+                            val base = key.substring(0, skipIdx)
+                            skipFingerprints.getOrPut(base) { HashSet() }
+                                .add(key.substring(skipIdx + SKIP_MARKER.length))
+                        }
+                    }
+                    val settingsFingerprint = settingsFingerprint(options)
+
+                    // P1-36: traversal skips seen files and caps candidates,
+                    // so a huge folder cannot make one scan run forever.
+                    val currentDocs = listCandidateDocuments(
+                        rootDoc = rootDoc,
+                        folderId = folder.id,
+                        seenKeys = seenKeys,
+                        skipFingerprints = skipFingerprints,
+                        settingsFingerprint = settingsFingerprint,
+                        maxCandidates = MAX_CANDIDATES_PER_FOLDER
+                    )
+
+                    // P1-21: persist each seen-mark immediately, not at folder
+                    // end — a process death mid-folder no longer re-compresses
+                    // (and duplicates) everything already done.
+                    suspend fun persistSeen(entity: SeenFolderFileEntity) {
+                        seenKeys.add(entity.compositeKey)
+                        try {
+                            dao.insertSeenFiles(listOf(entity))
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (t: Throwable) {
+                            CrashReporter.recordNonFatal("persistSeen", t)
+                        }
+                    }
 
                     var folderCompressed = 0
                     var folderSaved = 0L
 
+                    // P1-22: never-failed files first, so a permanently
+                    // failing file cannot eat the whole pass quota.
+                    val candidates = currentDocs
+                        .map { doc -> doc to buildSeenEntity(folder.id, doc) }
+                        .sortedBy { (_, entity) -> failCounts[entity.compositeKey] ?: 0 }
+
                     var processedThisPass = 0
-                    for (doc in currentDocs) {
+                    for ((doc, seenEntity) in candidates) {
                         if (processedThisPass >= 40) break
-                        val seenEntity = buildSeenEntity(folder.id, doc)
-                        if (seenEntity.compositeKey in seenKeys) continue
+                        val baseKey = seenEntity.compositeKey
+                        if (baseKey in seenKeys) {
+                            // Seen, but skipped under different settings:
+                            // retry now that quality/preset changed (P1-22).
+                            val skips = skipFingerprints[baseKey]
+                            if (skips.isNullOrEmpty() || settingsFingerprint in skips) continue
+                        }
                         if (isTransientInFlightFile(seenEntity.fileName, seenEntity.sizeBytes)) continue
                         // Still being written (camera/download/copy): compressing
                         // now would capture a truncated file and then delete the
@@ -211,14 +317,12 @@ class DefaultAutoCompressGateway(
                             parentTreeUri = treeUri
                         )
                         if (item == null) {
-                            newlySeenToPersist.add(seenEntity)
-                            seenKeys.add(seenEntity.compositeKey)
+                            persistSeen(seenEntity)
                             continue
                         }
 
                         if (item.kind == MediaKind.ALREADY_COMPRESSED) {
-                            newlySeenToPersist.add(seenEntity)
-                            seenKeys.add(seenEntity.compositeKey)
+                            persistSeen(seenEntity)
                             continue
                         }
 
@@ -232,10 +336,11 @@ class DefaultAutoCompressGateway(
                         processedThisPass++
                         // Animation starts only now: a new file was actually detected
                         onFileDetected?.invoke(item.name)
-                        var outcomeItem = compressWithWatchdog(batchGateway, 
+                        var outcomeItem = compressWithWatchdog(batchGateway,
                             item = item,
                             options = options,
-                            settings = settings
+                            settings = settings,
+                            pendingConsentUris = pendingConsentUris
                         )
                         // High quality (e.g. Q95) often cannot shrink a photo.
                         // Retry lower until it actually gets smaller.
@@ -244,20 +349,14 @@ class DefaultAutoCompressGateway(
                         ) {
                             for (retryQuality in listOf(82, 70, 58)) {
                                 if (retryQuality >= options.quality) continue
-                                outcomeItem = compressWithWatchdog(batchGateway, 
+                                outcomeItem = compressWithWatchdog(batchGateway,
                                     item = item,
                                     options = options.copy(quality = retryQuality),
-                                    settings = settings
+                                    settings = settings,
+                                    pendingConsentUris = pendingConsentUris
                                 )
                                 if (outcomeItem.status == FileJobStatus.DONE) break
                             }
-                        }
-
-                        if (outcomeItem.status == FileJobStatus.DONE) {
-                            folderCompressed++
-                            folderSaved += outcomeItem.savedBytes
-                            totalCompressedInPass++
-                            totalSavedBytesInPass += outcomeItem.savedBytes
                         }
 
                         // Video that did not shrink: step the preset down and retry,
@@ -270,34 +369,76 @@ class DefaultAutoCompressGateway(
                                 com.yasin.mycompress.ui.contract.VideoQualityPreset.SMALL
                             ).filter { it.maxSourceFraction < options.videoPreset.maxSourceFraction }
                             for (retryPreset in ladder) {
-                                outcomeItem = compressWithWatchdog(batchGateway, 
+                                outcomeItem = compressWithWatchdog(batchGateway,
                                     item = item,
                                     options = options.copy(
                                         videoPreset = retryPreset,
                                         customVideoBitrateKbps = null
                                     ),
-                                    settings = settings
+                                    settings = settings,
+                                    pendingConsentUris = pendingConsentUris
                                 )
                                 if (outcomeItem.status == FileJobStatus.DONE) break
                             }
                         }
 
-                        // Failed files stay unseen so the next scan retries them
-                        if (outcomeItem.status != FileJobStatus.FAILED) {
-                            newlySeenToPersist.add(seenEntity)
-                            seenKeys.add(seenEntity.compositeKey)
+                        // Count after both ladders: a video that only shrank
+                        // on a retry preset was previously not counted.
+                        if (outcomeItem.status == FileJobStatus.DONE) {
+                            folderCompressed++
+                            folderSaved += outcomeItem.savedBytes
+                            totalCompressedInPass++
+                            totalSavedBytesInPass += outcomeItem.savedBytes
+                        }
+
+                        when (outcomeItem.status) {
+                            FileJobStatus.FAILED -> {
+                                // P1-22: bounded retries. After
+                                // MAX_FAILED_ATTEMPTS the file is marked seen
+                                // (original kept) instead of retrying forever.
+                                val attempts = (failCounts[baseKey] ?: 0) + 1
+                                failCounts[baseKey] = attempts
+                                if (attempts >= MAX_FAILED_ATTEMPTS) {
+                                    persistSeen(seenEntity)
+                                } else {
+                                    persistSeen(
+                                        seenEntity.copy(
+                                            compositeKey = baseKey + FAIL_MARKER + attempts
+                                        )
+                                    )
+                                }
+                            }
+                            FileJobStatus.SKIPPED -> {
+                                // Skipped only because a manual batch is
+                                // compressing this file right now (P1-27
+                                // guard): leave unseen so a later scan
+                                // retries if that batch does not finish it.
+                                if (outcomeItem.statusNote?.startsWith("Already being compressed") == true) {
+                                    continue
+                                }
+                                persistSeen(seenEntity)
+                                persistSeen(
+                                    seenEntity.copy(
+                                        compositeKey = baseKey + SKIP_MARKER + settingsFingerprint
+                                    )
+                                )
+                                skipFingerprints.getOrPut(baseKey) { HashSet() }
+                                    .add(settingsFingerprint)
+                            }
+                            else -> persistSeen(seenEntity)
                         }
                     }
 
-                    if (newlySeenToPersist.isNotEmpty()) {
-                        dao.insertSeenFiles(newlySeenToPersist)
-                    }
                     dao.recordWatchedFolderScanResult(
                         id = folder.id,
                         addedCount = folderCompressed,
                         addedSavedBytes = folderSaved,
                         scanMillis = System.currentTimeMillis()
                     )
+                }
+
+                if (pendingConsentUris.isNotEmpty()) {
+                    batchGateway.postDeleteConsentNotification(pendingConsentUris)
                 }
 
                 if (totalCompressedInPass > 0 && settings.notificationsEnabled) {
@@ -314,13 +455,13 @@ class DefaultAutoCompressGateway(
                 throw c
             } catch (t: Throwable) {
                 CrashReporter.recordNonFatal("scanAllEnabledFolders", t)
+                // P1-34: the background worker needs the failure so it can
+                // retry instead of reporting success.
+                if (propagateErrors) throw t
                 0
             } finally {
                 CrashReporter.updateAction("idle")
             }
-        } finally {
-            scanMutex.unlock()
-        }
     }
 
     override suspend fun syncWorkSchedule(chargingOnly: Boolean, idleOnly: Boolean) =
@@ -328,9 +469,13 @@ class DefaultAutoCompressGateway(
             runCatching {
                 val workManager = WorkManager.getInstance(context)
                 val hasEnabled = dao.getEnabledWatchedFolders().isNotEmpty()
+                val schedulePrefs = context.getSharedPreferences(
+                    SCHEDULE_PREFS_NAME, Context.MODE_PRIVATE
+                )
                 if (!hasEnabled) {
                     workManager.cancelUniqueWork(PERIODIC_WORK_NAME)
                     workManager.cancelUniqueWork(CONTENT_TRIGGER_WORK_NAME)
+                    schedulePrefs.edit().remove(SCHEDULE_CONSTRAINTS_KEY).apply()
                     return@runCatching
                 }
 
@@ -346,14 +491,34 @@ class DefaultAutoCompressGateway(
                     .setConstraints(periodicConstraints)
                     .build()
 
+                // P1-33: UPDATE on every launch reset the 15-minute period,
+                // so frequent launches could starve the periodic scan. Only
+                // UPDATE when the constraints actually changed; otherwise
+                // KEEP the existing schedule (KEEP also enqueues if absent).
+                val constraintsKey = "$chargingOnly|$idleOnly"
+                val constraintsChanged =
+                    schedulePrefs.getString(SCHEDULE_CONSTRAINTS_KEY, null) != constraintsKey
                 workManager.enqueueUniquePeriodicWork(
                     PERIODIC_WORK_NAME,
-                    ExistingPeriodicWorkPolicy.UPDATE,
+                    if (constraintsChanged) {
+                        ExistingPeriodicWorkPolicy.UPDATE
+                    } else {
+                        ExistingPeriodicWorkPolicy.KEEP
+                    },
                     periodicRequest
                 )
+                if (constraintsChanged) {
+                    schedulePrefs.edit().putString(SCHEDULE_CONSTRAINTS_KEY, constraintsKey).apply()
+                }
 
-                armMediaContentTriggerWork(workManager, chargingOnly, idleOnly)
+                // KEEP, not REPLACE: replacing a pending trigger discards the
+                // content change it was about to fire for (P1-33). The worker
+                // re-arms with fresh constraints after each run.
+                armMediaContentTriggerWork(
+                    workManager, chargingOnly, idleOnly, ExistingWorkPolicy.KEEP
+                )
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 // WorkManager may not be initialized in plain unit tests unless WorkManagerTestInitHelper is used
                 CrashReporter.recordNonFatal("syncWorkSchedule", err)
             }
@@ -363,7 +528,8 @@ class DefaultAutoCompressGateway(
     internal fun armMediaContentTriggerWork(
         workManager: WorkManager,
         chargingOnly: Boolean,
-        idleOnly: Boolean
+        idleOnly: Boolean,
+        policy: ExistingWorkPolicy = ExistingWorkPolicy.REPLACE
     ) {
         runCatching {
             val triggerConstraints = Constraints.Builder()
@@ -382,21 +548,46 @@ class DefaultAutoCompressGateway(
 
             workManager.enqueueUniqueWork(
                 CONTENT_TRIGGER_WORK_NAME,
-                ExistingWorkPolicy.REPLACE,
+                policy,
                 triggerWork
             )
         }
     }
 
-    private fun listCandidateDocuments(rootDoc: DocumentFile): List<DocumentFile> {
+    /**
+     * BFS over a watched tree. P1-36 bounds: at most [MAX_VISITED_CHILDREN]
+     * children are examined and at most [maxCandidates] files collected, with
+     * cancellation checkpoints, so a huge folder cannot make a scan run
+     * forever. When [folderId]/[seenKeys] are given (scan path), already-seen
+     * files are skipped during traversal so later passes reach deeper files
+     * instead of re-collecting the same head of the tree; a file skipped
+     * under different settings is still collected for retry (P1-22).
+     * The snapshot path (folder just added) passes no seen set and no
+     * candidate cap, so the only-new-files snapshot stays complete up to the
+     * visited bound.
+     */
+    private suspend fun listCandidateDocuments(
+        rootDoc: DocumentFile,
+        folderId: String? = null,
+        seenKeys: Set<String> = emptySet(),
+        skipFingerprints: Map<String, Set<String>> = emptyMap(),
+        settingsFingerprint: String = "",
+        maxCandidates: Int = Int.MAX_VALUE
+    ): List<DocumentFile> {
         val docs = ArrayList<DocumentFile>()
         val queue = ArrayDeque<DocumentFile>()
         queue.add(rootDoc)
+        var visitedChildren = 0
 
-        while (queue.isNotEmpty()) {
+        while (queue.isNotEmpty() && docs.size < maxCandidates) {
+            currentCoroutineContext().let { if (!it.isActive) throw CancellationException() }
             val dir = queue.removeFirst()
             val children = runCatching { dir.listFiles() }.getOrDefault(emptyArray())
             for (child in children) {
+                // Snapshot path (folderId == null) is a one-time user action
+                // and must stay complete, so only scans are visited-capped.
+                if (folderId != null && ++visitedChildren > MAX_VISITED_CHILDREN) return docs
+                if (docs.size >= maxCandidates) break
                 val name = child.name ?: continue
                 if (name.startsWith(".")) continue
                 val uriStr = child.uri.toString()
@@ -411,6 +602,13 @@ class DefaultAutoCompressGateway(
                     }
                     queue.addLast(child)
                 } else if (child.isFile) {
+                    if (folderId != null) {
+                        val key = "$folderId|$uriStr|${child.length().coerceAtLeast(0L)}"
+                        if (key in seenKeys) {
+                            val skips = skipFingerprints[key]
+                            if (skips.isNullOrEmpty() || settingsFingerprint in skips) continue
+                        }
+                    }
                     docs.add(child)
                 }
             }
@@ -500,7 +698,8 @@ class DefaultAutoCompressGateway(
         gateway: DefaultBatchCompressionGateway,
         item: com.yasin.mycompress.ui.contract.CompressFileItem,
         options: com.yasin.mycompress.ui.contract.CompressJobOptions,
-        settings: com.yasin.mycompress.ui.contract.CompressSettings
+        settings: com.yasin.mycompress.ui.contract.CompressSettings,
+        pendingConsentUris: MutableList<Uri>? = null
     ): com.yasin.mycompress.ui.contract.CompressFileItem {
         val limit = when (item.kind) {
             MediaKind.VIDEO -> 480_000L
@@ -516,7 +715,12 @@ class DefaultAutoCompressGateway(
         // therefore cannot commit/delete afterwards or race its own retry.
         return try {
             withTimeout(limit) {
-                gateway.compressSingleItemHeadless(item, options, settings)
+                gateway.compressSingleItemHeadless(
+                    item = item,
+                    options = options,
+                    settings = settings,
+                    pendingMediaDeleteUris = pendingConsentUris
+                )
             }
         } catch (timeout: TimeoutCancellationException) {
             // If the caller itself was cancelled, propagate instead of
@@ -530,9 +734,34 @@ class DefaultAutoCompressGateway(
         }
     }
 
+    /** Compact fingerprint of the options that decide whether a file can
+     *  shrink; a no-gain skip is only final for the same fingerprint (P1-22). */
+    private fun settingsFingerprint(
+        options: com.yasin.mycompress.ui.contract.CompressJobOptions
+    ): String = listOf(
+        options.quality.toString(),
+        options.maxResolution.name,
+        options.turboModeEnabled.toString(),
+        options.convertPngToWebp.toString(),
+        (options.targetPhotoSizeKb ?: 0).toString(),
+        options.videoPreset.name,
+        (options.customVideoBitrateKbps ?: 0).toString(),
+        options.videoMaxResolution.name,
+        options.preferHevcHardware.toString(),
+        options.archiveZstdLevel.toString(),
+        options.archiveFormat.name
+    ).joinToString("-")
+
     companion object {
         // A file modified more recently than this may still be written.
         private const val STILL_WRITING_QUIET_MS = 10_000L
+        private const val FAIL_MARKER = "#fail="
+        private const val SKIP_MARKER = "#skip="
+        private const val MAX_FAILED_ATTEMPTS = 3
+        private const val MAX_CANDIDATES_PER_FOLDER = 240
+        private const val MAX_VISITED_CHILDREN = 50_000
+        private const val SCHEDULE_PREFS_NAME = "auto_compress_schedule"
+        private const val SCHEDULE_CONSTRAINTS_KEY = "constraints" 
         const val PERIODIC_WORK_NAME = "my_compress_target_folder_periodic"
         const val CONTENT_TRIGGER_WORK_NAME = "my_compress_target_folder_trigger"
 

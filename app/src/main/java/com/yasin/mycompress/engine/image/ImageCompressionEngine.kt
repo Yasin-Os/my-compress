@@ -21,14 +21,17 @@ data class ImageEncodePlan(
     val targetDisplayName: String,
     val targetMimeType: String,
     val tempSuffix: String,
-    val format: TargetImageFormat
+    val format: TargetImageFormat,
+    /** Non-null when re-encoding would destroy content (e.g. GIF animation): fail, keep original. */
+    val unsupportedReason: String? = null
 )
 
 enum class TargetImageFormat {
     JPEG,
     PNG,
     WEBP_LOSSLESS,
-    WEBP_LOSSY
+    WEBP_LOSSY,
+    UNSUPPORTED
 }
 
 data class ImageEncodeResult(
@@ -51,13 +54,39 @@ class ImageCompressionEngine(
         val lowerMime = sourceMimeType.lowercase()
         val isPng = lowerMime == "image/png" || lowerName.endsWith(".png")
         val isWebp = lowerMime == "image/webp" || lowerName.endsWith(".webp")
+        val isGif = lowerMime == "image/gif" || lowerName.endsWith(".gif")
+        // Formats that can carry transparency (or depth/aux data) must not be
+        // flattened to JPEG, which silently drops the alpha channel.
+        val isAlphaCapableOther = lowerMime in ALPHA_CAPABLE_MIMES ||
+            ALPHA_CAPABLE_EXTENSIONS.any { lowerName.endsWith(it) }
+        val hasTargetSize = (options.targetPhotoSizeKb ?: 0) > 0
+        // Lossless WebP ignores both the quality slider and the target-KB cap,
+        // so it is only chosen at near-max quality with no size target.
+        val webpFormat = if (options.quality >= 98 && !hasTargetSize) {
+            TargetImageFormat.WEBP_LOSSLESS
+        } else {
+            TargetImageFormat.WEBP_LOSSY
+        }
 
         return when {
-            isPng && options.convertPngToWebp -> ImageEncodePlan(
+            // BitmapFactory decodes only the first GIF frame and there is no
+            // GIF encoder: re-encoding would silently destroy the animation.
+            // Refuse (job fails, original kept) instead of flattening it.
+            isGif -> ImageEncodePlan(
+                targetDisplayName = originalName,
+                targetMimeType = "image/gif",
+                tempSuffix = ".gif",
+                format = TargetImageFormat.UNSUPPORTED,
+                unsupportedReason = "Animated GIF cannot be re-encoded without losing animation"
+            )
+            // A target-KB cap can never be met by lossless PNG, so an explicit
+            // size target converts PNG to (alpha-preserving) lossy WebP even
+            // when the PNG-to-WebP toggle is off.
+            isPng && (options.convertPngToWebp || hasTargetSize) -> ImageEncodePlan(
                 targetDisplayName = replaceExtension(originalName, ".webp"),
                 targetMimeType = "image/webp",
                 tempSuffix = ".webp",
-                format = TargetImageFormat.WEBP_LOSSLESS
+                format = webpFormat
             )
             isPng -> ImageEncodePlan(
                 targetDisplayName = originalName,
@@ -69,11 +98,13 @@ class ImageCompressionEngine(
                 targetDisplayName = originalName,
                 targetMimeType = "image/webp",
                 tempSuffix = ".webp",
-                format = if (options.quality >= 98) {
-                    TargetImageFormat.WEBP_LOSSLESS
-                } else {
-                    TargetImageFormat.WEBP_LOSSY
-                }
+                format = webpFormat
+            )
+            isAlphaCapableOther -> ImageEncodePlan(
+                targetDisplayName = replaceExtension(originalName, ".webp"),
+                targetMimeType = "image/webp",
+                tempSuffix = ".webp",
+                format = TargetImageFormat.WEBP_LOSSY
             )
             else -> {
                 val normalizedName = if (lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg")) {
@@ -102,6 +133,7 @@ class ImageCompressionEngine(
         tempOutputFile: File,
         onProgressPercent: ((Int) -> Unit)? = null
     ): ImageEncodeResult {
+        plan.unsupportedReason?.let { throw IllegalStateException(it) }
         onProgressPercent?.invoke(10)
         val scratchBuf = obtainDecodeScratchBuffer()
         // Pass 1: Read image bounds without allocating pixel memory
@@ -130,9 +162,12 @@ class ImageCompressionEngine(
 
         var working: Bitmap = decoded
         try {
-            // If user opted to STRIP EXIF, bake any EXIF rotation/flip into the pixels first
-            // so the stripped image never renders sideways.
-            if (!options.keepExif && exifSnapshot.orientation != ExifInterface.ORIENTATION_NORMAL &&
+            // Always bake EXIF rotation/flip into the pixels. PNG output gets
+            // no EXIF written back, and a failed EXIF write on JPEG/WebP would
+            // otherwise leave the image sideways; when EXIF is kept, the
+            // written orientation is reset to NORMAL (see writeExifSnapshot)
+            // so viewers never rotate it a second time.
+            if (exifSnapshot.orientation != ExifInterface.ORIENTATION_NORMAL &&
                 exifSnapshot.orientation != ExifInterface.ORIENTATION_UNDEFINED
             ) {
                 val upright = applyExifOrientationToBitmap(working, exifSnapshot.orientation)
@@ -180,8 +215,11 @@ class ImageCompressionEngine(
                 while (tempOutputFile.length() > maxAllowedBytes && activeQuality > 32 && attempt < 4) {
                     attempt++
                     val ratio = maxAllowedBytes.toDouble() / tempOutputFile.length().coerceAtLeast(1L).toDouble()
+                    // maxOf(32, …): at quality 33–37 the old upper bound
+                    // (activeQuality - 6) fell below the 32 floor and
+                    // coerceIn threw IllegalArgumentException.
                     val stepped = (activeQuality * ratio.coerceIn(0.45, 0.85)).roundToInt()
-                        .coerceIn(32, activeQuality - 6)
+                        .coerceIn(32, maxOf(32, activeQuality - 6))
                     activeQuality = stepped
                     onProgressPercent?.invoke((68 + attempt * 5).coerceAtMost(86))
                     engineUsed = encodeBitmapToTemp(
@@ -340,6 +378,7 @@ class ImageCompressionEngine(
                         // RIFF size counts everything after its own 8-byte header.
                         riffSize == length - 8L
                     }
+                    TargetImageFormat.UNSUPPORTED -> false
                 }
             }
         }.getOrDefault(false)
@@ -354,18 +393,27 @@ class ImageCompressionEngine(
         val quality = options.quality.coerceIn(1, 100)
         return when (format) {
             TargetImageFormat.JPEG -> {
+                var mozAttempted = false
                 if (!options.turboModeEnabled && MozJpegNative.isNativeLoaded) {
-                    val ok = MozJpegNative.encodeToFile(bitmap, quality, tempOutputFile)
-                    if (!ok) throw IllegalStateException("MozJPEG JNI encode failed")
-                    "MozJPEG JNI"
-                } else {
-                    BufferedOutputStream(FileOutputStream(tempOutputFile), 64 * 1024).use { out ->
-                        val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
-                        if (!ok) throw IllegalStateException("Turbo JPEG encode failed")
-                        out.flush()
+                    mozAttempted = true
+                    // A MozJPEG failure (or partial file) must not fail the
+                    // whole job: fall through to the Turbo encoder below,
+                    // which truncates and rewrites the temp file.
+                    val ok = try {
+                        MozJpegNative.encodeToFile(bitmap, quality, tempOutputFile)
+                    } catch (_: Exception) {
+                        false
                     }
-                    "Turbo (libjpeg-turbo)"
+                    if (ok && tempOutputFile.length() > 0L) {
+                        return "MozJPEG JNI"
+                    }
                 }
+                BufferedOutputStream(FileOutputStream(tempOutputFile), 64 * 1024).use { out ->
+                    val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                    if (!ok) throw IllegalStateException("Turbo JPEG encode failed")
+                    out.flush()
+                }
+                if (mozAttempted) "Turbo (MozJPEG fallback)" else "Turbo (libjpeg-turbo)"
             }
             TargetImageFormat.WEBP_LOSSLESS -> {
                 BufferedOutputStream(FileOutputStream(tempOutputFile), 64 * 1024).use { out ->
@@ -405,6 +453,8 @@ class ImageCompressionEngine(
                 }
                 "PNG Lossless"
             }
+            TargetImageFormat.UNSUPPORTED ->
+                throw IllegalStateException("Unsupported image format for re-encoding")
         }
     }
 
@@ -556,6 +606,12 @@ class ImageCompressionEngine(
             for ((tag, value) in snapshot.attributes) {
                 outExif.setAttribute(tag, value)
             }
+            // Orientation is already baked into the pixels; writing the old
+            // value back would make viewers rotate the image a second time.
+            outExif.setAttribute(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL.toString()
+            )
             outExif.setAttribute(ExifInterface.TAG_IMAGE_WIDTH, width.toString())
             outExif.setAttribute(ExifInterface.TAG_IMAGE_LENGTH, height.toString())
             outExif.saveAttributes()
@@ -570,12 +626,15 @@ class ImageCompressionEngine(
             ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
             ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
             ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
+            // 5 (TRANSPOSE) and 7 (TRANSVERSE) were swapped: with
+            // preScale(-1,1) applied first, transpose (x,y)->(y,x) needs a
+            // 270° rotation and transverse (x,y)->(-y,-x) needs 90°.
             ExifInterface.ORIENTATION_TRANSPOSE -> {
-                matrix.postRotate(90f)
+                matrix.postRotate(270f)
                 matrix.preScale(-1f, 1f)
             }
             ExifInterface.ORIENTATION_TRANSVERSE -> {
-                matrix.postRotate(270f)
+                matrix.postRotate(90f)
                 matrix.preScale(-1f, 1f)
             }
             else -> return source
@@ -600,6 +659,13 @@ class ImageCompressionEngine(
         const val MAX_VERIFY_PIXELS = 6_000_000L // RGB_565 verify decode ≈ 12 MB
         const val DECODE_SCRATCH_BYTES = 64 * 1024
         val decodeScratchPool = ThreadLocal<ByteArray>()
+        val ALPHA_CAPABLE_MIMES = setOf(
+            "image/heic", "image/heif", "image/avif",
+            "image/bmp", "image/x-ms-bmp", "image/tiff"
+        )
+        val ALPHA_CAPABLE_EXTENSIONS = listOf(
+            ".heic", ".heif", ".avif", ".bmp", ".tif", ".tiff"
+        )
         val PRESERVED_EXIF_TAGS = listOf(
             ExifInterface.TAG_ORIENTATION,
             ExifInterface.TAG_DATETIME,

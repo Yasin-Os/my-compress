@@ -65,8 +65,8 @@ to this project's gradle.properties.
 > Task :app:javaPreCompileRelease
 > Task :app:extractProguardFiles
 > Task :app:configureCMakeRelWithDebInfo[arm64-v8a]
-> Task :app:buildCMakeRelWithDebInfo[arm64-v8a]
 > Task :app:processReleaseResources
+> Task :app:buildCMakeRelWithDebInfo[arm64-v8a]
 > Task :app:configureCMakeRelWithDebInfo[armeabi-v7a]
 > Task :app:buildCMakeRelWithDebInfo[armeabi-v7a]
 > Task :app:configureCMakeRelWithDebInfo[x86_64]
@@ -110,5 +110,5 @@ Execution failed for task ':app:compileReleaseKotlin'.
 > Run with --scan to get full insights.
 > Get more help at https://help.gradle.org.
 
-BUILD FAILED in 3m 13s
+BUILD FAILED in 2m 43s
 42 actionable tasks: 42 executed

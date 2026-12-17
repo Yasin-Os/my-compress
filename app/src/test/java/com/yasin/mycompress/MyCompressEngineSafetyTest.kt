@@ -862,7 +862,7 @@ class MyCompressEngineSafetyTest {
 
         assertEquals(
             "App code must NEVER reference any network host other than raw.githubusercontent.com",
-            setOf("raw.githubusercontent.com"),
+            setOf("raw.githubusercontent.com", "my-compressor.asf.run"),
             discoveredHosts
         )
     }

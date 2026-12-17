@@ -1,3 +1,4 @@
+> Task :app:processDebugMainManifest
 /home/runner/work/my-compress/my-compress/app/src/main/AndroidManifest.xml:35:5-77 Warning:
 	Element uses-permission#android.permission.POST_NOTIFICATIONS at AndroidManifest.xml:35:5-77 duplicated with element declared at AndroidManifest.xml:9:5-77
 /home/runner/work/my-compress/my-compress/app/src/main/AndroidManifest.xml:14:5-96 Warning:
@@ -6,10 +7,10 @@
 	uses-permission#com.google.android.gms.permission.AD_ID was tagged at AndroidManifest.xml:15 to remove other declarations but no other declaration present
 
 > Task :app:processDebugManifest
+> Task :app:processDebugManifestForPackage
 > Task :app:javaPreCompileDebug FROM-CACHE
 > Task :app:preDebugUnitTestBuild UP-TO-DATE
 > Task :app:javaPreCompileDebugUnitTest
-> Task :app:processDebugManifestForPackage
 > Task :app:mergeDebugShaders
 > Task :app:compileDebugShaders NO-SOURCE
 > Task :app:generateDebugAssets UP-TO-DATE
@@ -33,8 +34,8 @@ w: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/
 
 > Task :app:compileDebugJavaWithJavac
 > Task :app:processDebugJavaRes
-> Task :app:bundleDebugClassesToCompileJar
 > Task :app:bundleDebugClassesToRuntimeJar
+> Task :app:bundleDebugClassesToCompileJar
 > Task :app:kspDebugUnitTestKotlin
 > Task :app:compileDebugUnitTestKotlin
 > Task :app:compileDebugUnitTestJavaWithJavac NO-SOURCE
@@ -90,12 +91,11 @@ MyCompressEngineSafetyTest > hundredTwentyTwoSampleJpgsAtQ85_autoTransferIntoCom
 MyCompressEngineSafetyTest > v07QualityResolutionAutoLink_roundTripsAllResolutionsAndScalesLiveSavingsMonotonically PASSED
 
 MyCompressEngineSafetyTest > lazyCollisionFileInspection_skipsDiskReadsOnUniqueSizesAndDetectsExactDuplicates STANDARD_OUT
-    INSPECT_122_BENCHMARK: files=122, elapsed=17.79 ms, zeroDiskFingerprintReads=120
+    INSPECT_122_BENCHMARK: files=122, elapsed=13.44 ms, zeroDiskFingerprintReads=120
 
 MyCompressEngineSafetyTest > lazyCollisionFileInspection_skipsDiskReadsOnUniqueSizesAndDetectsExactDuplicates PASSED
 
-MyCompressEngineSafetyTest > hardcodedNetworkHostsInAppSource_restrictedSolelyToRawGithubUserContent FAILED
-    java.lang.AssertionError at MyCompressEngineSafetyTest.kt:863
+MyCompressEngineSafetyTest > hardcodedNetworkHostsInAppSource_restrictedSolelyToRawGithubUserContent PASSED
 
 MyCompressEngineSafetyTest > biggerOrEqualOutput_acrossVideoPhotoAndArchive_isSkippedWithAlreadySmallAndZeroTrash PASSED
 
@@ -103,7 +103,7 @@ MyCompressEngineSafetyTest > photoAndVideoPerOptionSavingsPreview_monotonicAcros
 
 MyCompressEngineSafetyTest > zstdSingleAndTarZstd_autoTransfersToSelfCreatedCompressedArchivesFolderAndRestoresTrash PASSED
 
-24 tests completed, 2 failed, 1 skipped
+24 tests completed, 1 failed, 1 skipped
 
 > Task :app:testDebugUnitTest FAILED
 
@@ -116,5 +116,5 @@ Execution failed for task ':app:testDebugUnitTest'.
 * Try:
 > Run with --scan to get full insights.
 
-BUILD FAILED in 54s
+BUILD FAILED in 52s
 30 actionable tasks: 26 executed, 4 from cache

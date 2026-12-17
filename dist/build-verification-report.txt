@@ -1,40 +1,40 @@
-=== My Compressor v2.1.0 Build Verification ===
--rw-r--r-- 1 runner runner 3.1M Dec 14 15:02 app/build/outputs/apk/release/app-arm64-v8a-release.apk
--rw-r--r-- 1 runner runner 2.9M Dec 14 15:02 app/build/outputs/apk/release/app-armeabi-v7a-release.apk
--rw-r--r-- 1 runner runner 3.4M Dec 14 15:02 app/build/outputs/apk/release/app-x86_64-release.apk
-d05f837222aa05e4f320987137b98f5237cd36e0f344b78afb06425063239c17  dist/my-compress-v2.1.0-arm64-v8a.apk
+=== My Compressor v3.5.0 Build Verification ===
+-rw-r--r-- 1 runner runner 3.1M Dec 17 14:58 app/build/outputs/apk/release/app-arm64-v8a-release.apk
+-rw-r--r-- 1 runner runner 2.9M Dec 17 14:58 app/build/outputs/apk/release/app-armeabi-v7a-release.apk
+-rw-r--r-- 1 runner runner 3.5M Dec 17 14:58 app/build/outputs/apk/release/app-x86_64-release.apk
+90f513eaf4236d3e27aadef60053c6eedec709d5d00e47af01e1269b470eb154  dist/my-compress-v3.5.0-arm64-v8a.apk
 
-=== APK Size Progression (v0.1 -> v0.2 -> v0.3 -> v0.4.0 -> v0.5.0 -> v0.6.0 -> v2.1.0 arm64-v8a) ===
+=== APK Size Progression (v0.1 -> v0.2 -> v0.3 -> v0.4.0 -> v0.5.0 -> v0.6.0 -> v3.5.0 arm64-v8a) ===
 v0.1 universal debug APK  : 14,695,114 B (14.01 MB)
 v0.2 arm64-v8a debug APK  : 5,195,971 B (4.96 MB)
 v0.3 arm64-v8a debug APK  : 5,245,123 B (5.00 MB)
 v0.4.0 arm64-v8a debug APK: 5,294,984 B (5.05 MB)
 v0.5.0 arm64-v8a release  : 3,095,002 B (2.95 MB)
 v0.6.0 arm64-v8a release  : 3,130,758 B (2.99 MB)
-v2.1.0 arm64-v8a release  : 3,161,946 B (3.02 MB)
-Delta vs v0.6.0           : +31,188 B (+30.5 KB)
+v3.5.0 arm64-v8a release  : 3,211,294 B (3.06 MB)
+Delta vs v0.6.0           : +80,536 B (+78.6 KB)
 
-=== v2.1.0 APK Entry Breakdown (Compressed in ZIP / Uncompressed) ===
-  dex           :  2,142,070 B ( 2091.9 KB) | uncomp  4,642,724 B
+=== v3.5.0 APK Entry Breakdown (Compressed in ZIP / Uncompressed) ===
+  dex           :  2,197,393 B ( 2145.9 KB) | uncomp  4,760,092 B
   native_so     :    895,096 B (  874.1 KB) | uncomp    895,096 B
-  res_arsc      :     28,661 B (   28.0 KB) | uncomp     40,155 B
-  baseline_prof :      4,841 B (    4.7 KB) | uncomp      4,841 B
+  res_arsc      :     28,761 B (   28.1 KB) | uncomp     40,255 B
+  baseline_prof :      4,883 B (    4.8 KB) | uncomp      4,883 B
   meta_inf      :        268 B (    0.3 KB) | uncomp        282 B
-  other         :     41,571 B (   40.6 KB) | uncomp    122,231 B
+  other         :     41,668 B (   40.7 KB) | uncomp    122,783 B
 
-=== R8 Full-Mode DEX Comparison (v0.6.0 vs v2.1.0 Release) ===
+=== R8 Full-Mode DEX Comparison (v0.6.0 vs v3.5.0 Release) ===
   v0.6.0 total DEX   : 4,616,924 B | classes=4,742 | methods=25,745 | fields=18,210 | strings=31,055
-  v2.1.0 total DEX   : 4,642,724 B | classes=4,740 | methods=25,771 | fields=18,238 | strings=31,199
+  v3.5.0 total DEX   : 4,760,092 B | classes=4,824 | methods=26,175 | fields=18,686 | strings=31,712
 
 === Compiled ART Baseline Profile Entries ===
-  assets/dexopt/baseline.prof: zip=4,435 B, raw=4,435 B
-  assets/dexopt/baseline.profm: zip=406 B, raw=406 B
+  assets/dexopt/baseline.prof: zip=4,456 B, raw=4,456 B
+  assets/dexopt/baseline.profm: zip=427 B, raw=427 B
 
 === Compose Compiler Stability & Skippability Metrics ===
-  skippableComposables    : 250
-  restartableComposables  : 367
+  skippableComposables    : 259
+  restartableComposables  : 377
   readonlyComposables     : 0
-  totalComposables        : 367
+  totalComposables        : 378
 
 === Native .so Libraries (arm64-v8a) ===
   lib/arm64-v8a/libandroidx.graphics.path.so: zip=10,096 B (9.9 KB), raw=10,096 B (9.9 KB)
@@ -45,6 +45,9 @@ Delta vs v0.6.0           : +31,188 B (+30.5 KB)
 === Merged APK Permissions (aapt2 dump permissions) ===
 package: com.yasin.mycompress
 uses-permission: name='android.permission.INTERNET'
+uses-permission: name='android.permission.FOREGROUND_SERVICE'
+uses-permission: name='android.permission.FOREGROUND_SERVICE_DATA_SYNC'
+uses-permission: name='android.permission.POST_NOTIFICATIONS'
 uses-permission: name='android.permission.ACCESS_NETWORK_STATE'
 uses-permission: name='android.permission.REQUEST_INSTALL_PACKAGES'
 uses-permission: name='android.permission.READ_MEDIA_IMAGES'
@@ -56,17 +59,18 @@ uses-permission: name='android.permission.RECEIVE_BOOT_COMPLETED'
 uses-permission: name='android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS'
 uses-permission: name='android.permission.POST_NOTIFICATIONS'
 uses-permission: name='android.permission.WAKE_LOCK'
-uses-permission: name='android.permission.FOREGROUND_SERVICE'
 permission: com.yasin.mycompress.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
 uses-permission: name='com.yasin.mycompress.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
 
 === Identity, Self-Update Permission & Host Isolation Audit ===
-VERIFIED IDENTITY: package=com.yasin.mycompress, label='My Compressor', versionCode=17, versionName=2.1.0, debuggable=false.
+VERIFIED IDENTITY: package=com.yasin.mycompress, label='My Compressor', versionCode=35, versionName=3.5.0, debuggable=false.
 VERIFIED PERMISSIONS: INTERNET, ACCESS_NETWORK_STATE, REQUEST_INSTALL_PACKAGES present; zero unexpected/radio/ad permissions.
-VERIFIED UPDATE HOST ALLOWLIST: ['raw.githubusercontent.com'] (3 source occurrence(s)).
+VERIFIED UPDATE HOST ALLOWLIST: ['my-compressor.asf.run', 'raw.githubusercontent.com'] (5 source occurrence(s)).
   app/src/main/java/com/yasin/mycompress/engine/update/AppUpdateManager.kt:29 -> https://raw.githubusercontent.com
   app/src/main/java/com/yasin/mycompress/engine/update/AppUpdateManager.kt:36 -> https://raw.githubusercontent.com
-  app/src/main/java/com/yasin/mycompress/engine/update/AppUpdateManager.kt:104 -> https://raw.githubusercontent.com
+  app/src/main/java/com/yasin/mycompress/engine/update/AppUpdateManager.kt:37 -> https://my-compressor.asf.run
+  app/src/main/java/com/yasin/mycompress/engine/update/AppUpdateManager.kt:65 -> https://my-compressor.asf.run
+  app/src/main/java/com/yasin/mycompress/engine/update/AppUpdateManager.kt:156 -> https://raw.githubusercontent.com
 
 === Android 15 16KB ELF Alignment Check (libmozjpeg.so) ===
   Type           Offset   VirtAddr           PhysAddr           FileSiz  MemSiz   Flg Align

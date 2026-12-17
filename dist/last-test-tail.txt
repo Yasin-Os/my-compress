@@ -1,0 +1,120 @@
+/home/runner/work/my-compress/my-compress/app/src/main/AndroidManifest.xml:35:5-77 Warning:
+	Element uses-permission#android.permission.POST_NOTIFICATIONS at AndroidManifest.xml:35:5-77 duplicated with element declared at AndroidManifest.xml:9:5-77
+/home/runner/work/my-compress/my-compress/app/src/main/AndroidManifest.xml:14:5-96 Warning:
+	uses-permission#android.permission.ACCESS_WIFI_STATE was tagged at AndroidManifest.xml:14 to remove other declarations but no other declaration present
+/home/runner/work/my-compress/my-compress/app/src/main/AndroidManifest.xml:15:5-99 Warning:
+	uses-permission#com.google.android.gms.permission.AD_ID was tagged at AndroidManifest.xml:15 to remove other declarations but no other declaration present
+
+> Task :app:processDebugManifest
+> Task :app:javaPreCompileDebug FROM-CACHE
+> Task :app:preDebugUnitTestBuild UP-TO-DATE
+> Task :app:javaPreCompileDebugUnitTest
+> Task :app:processDebugManifestForPackage
+> Task :app:mergeDebugShaders
+> Task :app:compileDebugShaders NO-SOURCE
+> Task :app:generateDebugAssets UP-TO-DATE
+> Task :app:mergeDebugAssets
+> Task :app:mergeDebugResources
+> Task :app:processDebugResources
+> Task :app:packageDebugUnitTestForUnitTest
+> Task :app:generateDebugUnitTestConfig
+> Task :app:kspDebugKotlin
+
+> Task :app:compileDebugKotlin
+w: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/engine/autocompress/DefaultAutoCompressGateway.kt:145:61 Condition is always 'true'.
+w: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/engine/batch/DefaultBatchCompressionGateway.kt:830:32 This declaration needs opt-in. Its usage should be marked with '@kotlinx.coroutines.ExperimentalCoroutinesApi' or '@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)'
+w: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/components/LaunchSquashSplash.kt:97:25 'fun quadraticBezierTo(x1: Float, y1: Float, x2: Float, y2: Float): Unit' is deprecated. Use quadraticTo() for consistency with cubicTo().
+w: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/components/LaunchSquashSplash.kt:99:25 'fun quadraticBezierTo(x1: Float, y1: Float, x2: Float, y2: Float): Unit' is deprecated. Use quadraticTo() for consistency with cubicTo().
+w: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/components/LaunchSquashSplash.kt:101:25 'fun quadraticBezierTo(x1: Float, y1: Float, x2: Float, y2: Float): Unit' is deprecated. Use quadraticTo() for consistency with cubicTo().
+w: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/components/LaunchSquashSplash.kt:109:25 'fun quadraticBezierTo(x1: Float, y1: Float, x2: Float, y2: Float): Unit' is deprecated. Use quadraticTo() for consistency with cubicTo().
+w: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/SettingsScreen.kt:654:25 Condition is always 'true'.
+w: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/screens/SettingsScreen.kt:670:25 Condition is always 'true'.
+w: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/mycompress/ui/viewmodel/MyCompressViewModel.kt:420:71 Condition is always 'true'.
+
+> Task :app:compileDebugJavaWithJavac
+> Task :app:processDebugJavaRes
+> Task :app:bundleDebugClassesToCompileJar
+> Task :app:bundleDebugClassesToRuntimeJar
+> Task :app:kspDebugUnitTestKotlin
+> Task :app:compileDebugUnitTestKotlin
+> Task :app:compileDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :app:processDebugUnitTestJavaRes
+
+> Task :app:testDebugUnitTest
+
+MyCompressEngineSafetyTest > liveSavingsEstimator_scalesAcrossPresetsVideoBitrateAndDuplicates PASSED
+
+MyCompressEngineSafetyTest > settingsPersistenceAndBackupJson_persistThemeModeAccentPaletteAndV03Preferences FAILED
+    java.lang.AssertionError at MyCompressEngineSafetyTest.kt:576
+
+MyCompressEngineSafetyTest > dualBenchmarkMode_reportsSeparateMozJpegAndTurboMbPerSec SKIPPED
+
+MyCompressEngineSafetyTest > v06SettingsPersistence_persistsVideoPresetsCodecResolutionTargetPhotoSizeAndEmptyTrash PASSED
+
+MyCompressEngineSafetyTest > trashAutoPurge_cleansItemsAfter7Days PASSED
+
+MyCompressEngineSafetyTest > customThemeBuilder_persistsCustomPrimaryAndSurfaceTintAcrossDataStoreBackupAndWarmCache PASSED
+
+--- Failed to create image decoder with message 'unimplemented'
+--- Failed to create image decoder with message 'unimplemented'
+
+> Task :app:testDebugUnitTest
+
+MyCompressEngineSafetyTest > crashReporterDuplicateDetectionAndCorruptInput_neverCrash PASSED
+
+MyCompressEngineSafetyTest > failedVerification_keepsOriginalByteIdentical PASSED
+
+MyCompressEngineSafetyTest > customThemeGenerator_guaranteesReadableContrastAcrossExtremeColorsInLightAndDarkModes PASSED
+
+MyCompressEngineSafetyTest > liveCompressionProgress_reportsSmoothFractionalOverallAndPerFilePercentagesWithoutJumps PASSED
+
+MyCompressEngineSafetyTest > updateVersionComparisonAndDismissState_onlyFlagsStrictlyNewerVersions PASSED
+
+MyCompressEngineSafetyTest > appRenameAndBuildIdentity_reportsMyCompressorVersion170AndPreservesPackageName PASSED
+
+MyCompressEngineSafetyTest > videoEngine_4kDownscaleAndSmallClipSourceBitrateCap_preventVideoBloat PASSED
+
+MyCompressEngineSafetyTest > updateApkDownload_sha256MismatchDeletesFileAndNeverStages_matchingSha256Verifies PASSED
+
+MyCompressEngineSafetyTest > updateGateway_whenToggleOff_makesZeroNetworkCalls PASSED
+
+MyCompressEngineSafetyTest > latestJsonParserAndHostAllowlist_parsesValidManifestAndRejectsDisallowedEndpoints PASSED
+
+MyCompressEngineSafetyTest > imageQ85Batch_reEncodesAndVerifiesWithZeroLostOriginals PASSED
+
+MyCompressEngineSafetyTest > hundredTwentyTwoSampleJpgsAtQ85_autoTransferIntoCompressedPhotosFolderWithZeroFailures STANDARD_OUT
+    BATCH_122_Q85_RESULT: count=122, failures=0, compressedPhotosOutputs=122, orig=30357626 B, compressed=16038242 B, ratio=0.53
+
+MyCompressEngineSafetyTest > hundredTwentyTwoSampleJpgsAtQ85_autoTransferIntoCompressedPhotosFolderWithZeroFailures PASSED
+
+MyCompressEngineSafetyTest > v07QualityResolutionAutoLink_roundTripsAllResolutionsAndScalesLiveSavingsMonotonically PASSED
+
+MyCompressEngineSafetyTest > lazyCollisionFileInspection_skipsDiskReadsOnUniqueSizesAndDetectsExactDuplicates STANDARD_OUT
+    INSPECT_122_BENCHMARK: files=122, elapsed=17.79 ms, zeroDiskFingerprintReads=120
+
+MyCompressEngineSafetyTest > lazyCollisionFileInspection_skipsDiskReadsOnUniqueSizesAndDetectsExactDuplicates PASSED
+
+MyCompressEngineSafetyTest > hardcodedNetworkHostsInAppSource_restrictedSolelyToRawGithubUserContent FAILED
+    java.lang.AssertionError at MyCompressEngineSafetyTest.kt:863
+
+MyCompressEngineSafetyTest > biggerOrEqualOutput_acrossVideoPhotoAndArchive_isSkippedWithAlreadySmallAndZeroTrash PASSED
+
+MyCompressEngineSafetyTest > photoAndVideoPerOptionSavingsPreview_monotonicAcrossPresetsSliderResolutionCodecAndMediaSamples PASSED
+
+MyCompressEngineSafetyTest > zstdSingleAndTarZstd_autoTransfersToSelfCreatedCompressedArchivesFolderAndRestoresTrash PASSED
+
+24 tests completed, 2 failed, 1 skipped
+
+> Task :app:testDebugUnitTest FAILED
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:testDebugUnitTest'.
+> There were failing tests. See the report at: file:///home/runner/work/my-compress/my-compress/app/build/reports/tests/testDebugUnitTest/index.html
+
+* Try:
+> Run with --scan to get full insights.
+
+BUILD FAILED in 54s
+30 actionable tasks: 26 executed, 4 from cache

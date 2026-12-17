@@ -57,9 +57,11 @@ to this project's gradle.properties.
 	uses-permission#com.google.android.gms.permission.AD_ID was tagged at AndroidManifest.xml:15 to remove other declarations but no other declaration present
 
 > Task :app:processReleaseManifest
-> Task :app:javaPreCompileRelease
 > Task :app:extractProguardFiles
+> Task :app:javaPreCompileRelease
+> Task :app:processReleaseManifestForPackage
 > Task :app:configureCMakeRelWithDebInfo[arm64-v8a]
+> Task :app:processReleaseResources
 > Task :app:buildCMakeRelWithDebInfo[arm64-v8a]
 > Task :app:configureCMakeRelWithDebInfo[armeabi-v7a]
 > Task :app:buildCMakeRelWithDebInfo[armeabi-v7a]
@@ -68,19 +70,17 @@ to this project's gradle.properties.
 > Task :app:mergeReleaseJniLibFolders
 > Task :app:mergeReleaseNativeLibs
 > Task :app:checkReleaseDuplicateClasses
-> Task :app:processReleaseManifestForPackage
-> Task :app:stripReleaseDebugSymbols
 > Task :app:mergeReleaseStartupProfile
 > Task :app:mergeReleaseArtProfile
-> Task :app:extractReleaseNativeSymbolTables
 > Task :app:mergeReleaseShaders
+> Task :app:stripReleaseDebugSymbols
 > Task :app:compileReleaseShaders NO-SOURCE
 > Task :app:generateReleaseAssets UP-TO-DATE
-> Task :app:mergeReleaseNativeDebugMetadata
 > Task :app:mergeReleaseAssets
+> Task :app:extractReleaseNativeSymbolTables
 > Task :app:compressReleaseAssets
+> Task :app:mergeReleaseNativeDebugMetadata
 > Task :app:extractReleaseVersionControlInfo
-> Task :app:processReleaseResources
 > Task :app:collectReleaseDependencies
 > Task :app:sdkReleaseDependencyData
 > Task :app:validateSigningRelease
@@ -116,5 +116,5 @@ w: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/
 > Task :app:createReleaseApkListingFileRedirect
 > Task :app:assembleRelease
 
-BUILD SUCCESSFUL in 3m 40s
+BUILD SUCCESSFUL in 3m 37s
 57 actionable tasks: 57 executed

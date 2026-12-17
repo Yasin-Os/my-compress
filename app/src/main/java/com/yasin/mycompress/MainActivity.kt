@@ -520,7 +520,7 @@ class MainActivity : ComponentActivity() {
         runCatching {
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "My Compressor v3.4.0 Diagnostic Crash Log")
+                putExtra(Intent.EXTRA_SUBJECT, "My Compressor v3.5.0 Diagnostic Crash Log")
                 putExtra(Intent.EXTRA_TEXT, logText)
             }
             startActivity(Intent.createChooser(intent, "Share crash log"))
@@ -641,8 +641,19 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestBatteryExemptionSafely() {
+        // Already unrestricted: the request dialog shows nothing, so open
+        // the system list where it can be turned OFF. Otherwise show the
+        // allow dialog to turn it ON.
+        val pm = getSystemService(android.os.PowerManager::class.java)
+        val alreadyIgnored = pm?.isIgnoringBatteryOptimizations(packageName) == true
         val launchedDirect = runCatching {
-            startActivity(BatteryOptimizationHelper.buildBatteryExemptionIntent(this))
+            startActivity(
+                if (alreadyIgnored) {
+                    BatteryOptimizationHelper.buildFallbackBatterySettingsIntent()
+                } else {
+                    BatteryOptimizationHelper.buildBatteryExemptionIntent(this)
+                }
+            )
             true
         }.getOrDefault(false)
         if (!launchedDirect) {

@@ -179,6 +179,7 @@ jobs:
               "android.permission.POST_NOTIFICATIONS",
               "android.permission.WAKE_LOCK",
               "android.permission.FOREGROUND_SERVICE",
+              "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
               "com.yasin.mycompress.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
           }
           forbidden_extra = set(uses_perms) - allowed_all_perms

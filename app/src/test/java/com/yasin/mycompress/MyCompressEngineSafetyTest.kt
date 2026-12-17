@@ -614,7 +614,7 @@ class MyCompressEngineSafetyTest {
         assertEquals(AccentPalette.OCEAN, restored.accentPalette)
         assertEquals(QualityPreset.HIGH, restored.defaultPreset)
         assertEquals(MaxResolution.FHD_1080P, restored.defaultMaxResolution)
-        assertEquals("bitrate ${restored.customVideoBitrateKbps}", 4_000, restored.customVideoBitrateKbps)
+        assertEquals("bitrate ${restored.videoCustomBitrateKbps}", 4_000, restored.videoCustomBitrateKbps)
         assertEquals("level ${restored.archiveLevel}", 6, restored.archiveLevel)
         assertEquals(ArchiveFormat.TAR_ZSTD, restored.archiveFormat)
         assertEquals(OriginalsPolicy.KEEP_ORIGINAL, restored.originalsPolicy)

@@ -1674,7 +1674,7 @@ private fun CompactAutoCompressCard(
                 onClick = { onRequestBatteryOptimizationExemption() },
                 label = {
                     Text(
-                        text = if (state.isBatteryOptimizationIgnored) "Battery: Unrestricted" else "Allow Background",
+                        text = if (state.isBatteryOptimizationIgnored) "Battery: Unrestricted ›" else "Allow Background ›",
                         style = MaterialTheme.typography.labelSmall
                     )
                 }

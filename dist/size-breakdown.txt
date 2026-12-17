@@ -1,27 +1,27 @@
-=== APK Size Progression (v0.1 -> v0.2 -> v0.3 -> v0.4.0 -> v0.5.0 -> v0.6.0 -> v3.4.0 arm64-v8a) ===
+=== APK Size Progression (v0.1 -> v0.2 -> v0.3 -> v0.4.0 -> v0.5.0 -> v0.6.0 -> v3.5.0 arm64-v8a) ===
 v0.1 universal debug APK  : 14,695,114 B (14.01 MB)
 v0.2 arm64-v8a debug APK  : 5,195,971 B (4.96 MB)
 v0.3 arm64-v8a debug APK  : 5,245,123 B (5.00 MB)
 v0.4.0 arm64-v8a debug APK: 5,294,984 B (5.05 MB)
 v0.5.0 arm64-v8a release  : 3,095,002 B (2.95 MB)
 v0.6.0 arm64-v8a release  : 3,130,758 B (2.99 MB)
-v3.4.0 arm64-v8a release  : 3,211,298 B (3.06 MB)
-Delta vs v0.6.0           : +80,540 B (+78.7 KB)
+v3.5.0 arm64-v8a release  : 3,211,294 B (3.06 MB)
+Delta vs v0.6.0           : +80,536 B (+78.6 KB)
 
-=== v3.4.0 APK Entry Breakdown (Compressed in ZIP / Uncompressed) ===
-  dex           :  2,197,157 B ( 2145.7 KB) | uncomp  4,759,580 B
+=== v3.5.0 APK Entry Breakdown (Compressed in ZIP / Uncompressed) ===
+  dex           :  2,197,393 B ( 2145.9 KB) | uncomp  4,760,092 B
   native_so     :    895,096 B (  874.1 KB) | uncomp    895,096 B
   res_arsc      :     28,761 B (   28.1 KB) | uncomp     40,255 B
-  baseline_prof :      4,869 B (    4.8 KB) | uncomp      4,869 B
-  meta_inf      :        268 B (    0.3 KB) | uncomp        282 B
-  other         :     41,671 B (   40.7 KB) | uncomp    122,783 B
+  baseline_prof :      4,883 B (    4.8 KB) | uncomp      4,883 B
+  meta_inf      :        269 B (    0.3 KB) | uncomp        282 B
+  other         :     41,668 B (   40.7 KB) | uncomp    122,783 B
 
-=== R8 Full-Mode DEX Comparison (v0.6.0 vs v3.4.0 Release) ===
+=== R8 Full-Mode DEX Comparison (v0.6.0 vs v3.5.0 Release) ===
   v0.6.0 total DEX   : 4,616,924 B | classes=4,742 | methods=25,745 | fields=18,210 | strings=31,055
-  v3.4.0 total DEX   : 4,759,580 B | classes=4,823 | methods=26,174 | fields=18,679 | strings=31,704
+  v3.5.0 total DEX   : 4,760,092 B | classes=4,824 | methods=26,175 | fields=18,686 | strings=31,712
 
 === Compiled ART Baseline Profile Entries ===
-  assets/dexopt/baseline.prof: zip=4,442 B, raw=4,442 B
+  assets/dexopt/baseline.prof: zip=4,456 B, raw=4,456 B
   assets/dexopt/baseline.profm: zip=427 B, raw=427 B
 
 === Compose Compiler Stability & Skippability Metrics ===

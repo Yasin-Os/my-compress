@@ -68,24 +68,24 @@ to this project's gradle.properties.
 > Task :app:mergeReleaseJniLibFolders
 > Task :app:mergeReleaseNativeLibs
 > Task :app:checkReleaseDuplicateClasses
-> Task :app:processReleaseManifestForPackage
-> Task :app:stripReleaseDebugSymbols
 > Task :app:mergeReleaseStartupProfile
-> Task :app:mergeReleaseShaders
 > Task :app:mergeReleaseArtProfile
-> Task :app:compileReleaseShaders NO-SOURCE
+> Task :app:stripReleaseDebugSymbols
+> Task :app:mergeReleaseShaders
+> Task :app:processReleaseManifestForPackage
 > Task :app:extractReleaseNativeSymbolTables
+> Task :app:compileReleaseShaders NO-SOURCE
 > Task :app:generateReleaseAssets UP-TO-DATE
 > Task :app:mergeReleaseNativeDebugMetadata
 > Task :app:mergeReleaseAssets
 > Task :app:compressReleaseAssets
 > Task :app:extractReleaseVersionControlInfo
 > Task :app:collectReleaseDependencies
-> Task :app:processReleaseResources
 > Task :app:sdkReleaseDependencyData
 > Task :app:validateSigningRelease
 > Task :app:writeReleaseAppMetadata
 > Task :app:writeReleaseSigningConfigVersions
+> Task :app:processReleaseResources
 > Task :app:kspReleaseKotlin
 
 > Task :app:compileReleaseKotlin
@@ -116,5 +116,5 @@ w: file:///home/runner/work/my-compress/my-compress/app/src/main/java/com/yasin/
 > Task :app:createReleaseApkListingFileRedirect
 > Task :app:assembleRelease
 
-BUILD SUCCESSFUL in 4m 10s
+BUILD SUCCESSFUL in 3m 33s
 57 actionable tasks: 57 executed

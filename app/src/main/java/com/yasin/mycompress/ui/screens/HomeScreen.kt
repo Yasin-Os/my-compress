@@ -183,6 +183,7 @@ fun HomeScreen(
                 AutoCompressHomeCard(
                     watchedFolders = state.watchedFolders,
                     isAutoScanRunning = state.isAutoScanRunning,
+                    progressFraction = state.progressFraction,
                     onAddAutoFolder = onAddAutoCompressFolder,
                     onScanAutoNow = onRunAutoScanNow
                 )
@@ -675,6 +676,7 @@ private fun CompactBatchStatusCard(
 private fun AutoCompressHomeCard(
     watchedFolders: List<WatchedFolderItem>,
     isAutoScanRunning: Boolean,
+    progressFraction: Float,
     onAddAutoFolder: () -> Unit,
     onScanAutoNow: () -> Unit
 ) {
@@ -791,7 +793,8 @@ private fun AutoCompressHomeCard(
             if (activeFolders.isNotEmpty()) {
                 AutoCompressLiveStrip(
                     folderName = activeFolders.first().displayName,
-                    isScanning = isAutoScanRunning
+                    isScanning = isAutoScanRunning,
+                    progressFraction = progressFraction
                 )
             }
         }
@@ -800,7 +803,7 @@ private fun AutoCompressHomeCard(
 
 /** Live squeeze animation: target folder being compressed. */
 @Composable
-private fun AutoCompressLiveStrip(folderName: String, isScanning: Boolean) {
+private fun AutoCompressLiveStrip(folderName: String, isScanning: Boolean, progressFraction: Float) {
     val transition = androidx.compose.animation.core.rememberInfiniteTransition(
         label = "autoStrip"
     )
@@ -885,7 +888,7 @@ private fun AutoCompressLiveStrip(folderName: String, isScanning: Boolean) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = if (isScanning) {
-                    "Compressing $folderName…"
+                    "Compressing $folderName… ${(progressFraction * 100).toInt()}%"
                 } else {
                     "Watching $folderName"
                 },
@@ -894,6 +897,7 @@ private fun AutoCompressLiveStrip(folderName: String, isScanning: Boolean) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            if (isScanning) {
             Spacer(modifier = Modifier.height(4.dp))
             androidx.compose.foundation.Canvas(
                 modifier = Modifier
@@ -907,11 +911,7 @@ private fun AutoCompressLiveStrip(folderName: String, isScanning: Boolean) {
                     size = size,
                     cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f, 3f)
                 )
-                val fill = if (isScanning) {
-                    (t * 1.4f) % 1f
-                } else {
-                    0.25f + 0.20f * (0.5f + 0.5f * kotlin.math.sin(t * 6.28318f).toFloat())
-                }
+                val fill = progressFraction.coerceIn(0.02f, 1f)
                 drawRoundRect(
                     color = primary,
                     topLeft = androidx.compose.ui.geometry.Offset.Zero,
@@ -920,6 +920,7 @@ private fun AutoCompressLiveStrip(folderName: String, isScanning: Boolean) {
                     ),
                     cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f, 3f)
                 )
+            }
             }
         }
     }
